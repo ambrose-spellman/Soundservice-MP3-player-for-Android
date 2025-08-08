@@ -1,0 +1,184 @@
+import 'package:flutter/foundation.dart';
+
+class Playlist {
+  final int id;
+  final String name;
+  final String startTime;
+  final String endTime;
+  final List<int> days;
+  final String startDate;
+  final String endDate;
+  final List<Track> tracks;
+
+  Playlist({
+    required this.id,
+    required this.name,
+    required this.startTime,
+    required this.endTime,
+    required this.days,
+    required this.startDate,
+    required this.endDate,
+    required this.tracks,
+  });
+
+  factory Playlist.fromJson(Map<String, dynamic> json) {
+    final days = (json['days'] as List<dynamic>?)?.cast<int>() ?? [];
+    final tracks =
+        (json['songs']
+                as List<dynamic>?) // API использует 'songs', а не 'tracks'
+            ?.map((track) => Track.fromJson(track))
+            .toList() ??
+        [];
+
+    return Playlist(
+      id: json['id'],
+      name: json['name'],
+      startTime: json['start_time'] ?? '00:00',
+      endTime: json['end_time'] ?? '23:59',
+      days: days,
+      startDate: json['start_date'] ?? '01.01.1970',
+      endDate: json['end_date'] ?? '31.12.2099',
+      tracks: tracks,
+    );
+  }
+
+  bool isActiveAt(DateTime time) {
+    // Проверяем время
+    int currentMinutes = time.hour * 60 + time.minute;
+    int startMinutes = _timeToMinutes(startTime);
+    int endMinutes = _timeToMinutes(endTime);
+
+    bool timeMatch;
+    if (endMinutes > startMinutes) {
+      // Обычный случай: startTime < endTime (например, 08:00 - 18:00)
+      timeMatch = currentMinutes >= startMinutes && currentMinutes < endMinutes;
+    } else {
+      // Переход через полночь: startTime > endTime (например, 22:00 - 06:00)
+      timeMatch = currentMinutes >= startMinutes || currentMinutes < endMinutes;
+    }
+
+    if (!timeMatch) {
+      return false;
+    }
+
+    // Проверка даты
+    DateTime start = _parseDate(startDate);
+    DateTime end = _parseDate(endDate);
+
+    // Проверяем корректность дат
+    if (end.isBefore(start)) {
+      // Если даты перевернуты, меняем их местами
+      final temp = start;
+      start = end;
+      end = DateTime(temp.year, temp.month, temp.day, 23, 59, 59);
+    }
+
+    if (time.isBefore(start) || time.isAfter(end)) {
+      return false;
+    }
+
+    // Проверка дня недели
+    int weekdayApi = time.weekday - 1; // 1->0, 2->1, ..., 7->6
+    bool dayMatch = days.contains(weekdayApi);
+
+    return dayMatch;
+  }
+
+  DateTime _parseDate(String date) {
+    // Формат: dd.MM.yyyy
+    final parts = date.split('.');
+    return DateTime(
+      int.parse(parts[2]),
+      int.parse(parts[1]),
+      int.parse(parts[0]),
+    );
+  }
+
+  int _timeToMinutes(String time) {
+    final parts = time.split(':');
+    return int.parse(parts[0]) * 60 + int.parse(parts[1]);
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'name': name,
+      'start_time': startTime,
+      'end_time': endTime,
+      'days': days,
+      'start_date': startDate,
+      'end_date': endDate,
+      'tracks': tracks.map((track) => track.toJson()).toList(),
+    };
+  }
+}
+
+class Track {
+  final int id;
+  final String title;
+  final String artist;
+  final String url;
+  final String? coverUrl;
+  final int duration;
+  final String? localPath;
+  final String? localCoverPath;
+
+  Track({
+    required this.id,
+    required this.title,
+    required this.artist,
+    required this.url,
+    this.coverUrl,
+    required this.duration,
+    this.localPath,
+    this.localCoverPath,
+  });
+
+  Track copyWith({
+    int? id,
+    String? title,
+    String? artist,
+    String? url,
+    String? coverUrl,
+    int? duration,
+    String? localPath,
+    String? localCoverPath,
+  }) {
+    return Track(
+      id: id ?? this.id,
+      title: title ?? this.title,
+      artist: artist ?? this.artist,
+      url: url ?? this.url,
+      coverUrl: coverUrl ?? this.coverUrl,
+      duration: duration ?? this.duration,
+      localPath: localPath ?? this.localPath,
+      localCoverPath: localCoverPath ?? this.localCoverPath,
+    );
+  }
+
+  factory Track.fromJson(Map<String, dynamic> json) {
+    return Track(
+      id: json['id'],
+      title: json['title'],
+      artist: json['artist'],
+      url: json['url'],
+      coverUrl: json['thumbnail'],
+      duration: json['duration'] ?? 0,
+      localPath: json['local_path'],
+      localCoverPath: json['local_cover_path'],
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'title': title,
+      'artist': artist,
+      'url': url,
+      'cover_url': coverUrl,
+      'duration': duration,
+      'local_path': localPath,
+      'local_cover_path': localCoverPath,
+    };
+  }
+}

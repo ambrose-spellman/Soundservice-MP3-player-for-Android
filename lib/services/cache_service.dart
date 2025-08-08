@@ -1,0 +1,145 @@
+import 'dart:convert';
+import 'package:sqflite/sqflite.dart';
+import 'package:path/path.dart';
+import '../models/playlist.dart';
+import 'package:dio/dio.dart';
+import 'package:path_provider/path_provider.dart';
+import 'dart:io';
+
+class CacheService {
+  static Database? _database;
+  static const String _tableName = 'playlists';
+
+  Future<Database> get database async {
+    if (_database != null) return _database!;
+    _database = await _initDatabase();
+    return _database!;
+  }
+
+  Future<Database> _initDatabase() async {
+    String path = join(await getDatabasesPath(), 'music_player.db');
+    return await openDatabase(
+      path,
+      version: 1,
+      onCreate: (Database db, int version) async {
+        await db.execute('''
+          CREATE TABLE $_tableName (
+            id INTEGER PRIMARY KEY,
+            name TEXT,
+            start_time TEXT,
+            end_time TEXT,
+            days TEXT,
+            start_date TEXT,
+            end_date TEXT,
+            tracks TEXT
+          )
+        ''');
+      },
+    );
+  }
+
+  Future<void> cachePlaylists(List<Playlist> playlists) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      // Очищаем старые данные
+      await txn.delete(_tableName);
+
+      // Сохраняем новые плейлисты
+      for (Playlist playlist in playlists) {
+        await txn.insert(_tableName, {
+          'id': playlist.id,
+          'name': playlist.name,
+          'start_time': playlist.startTime,
+          'end_time': playlist.endTime,
+          'days': jsonEncode(playlist.days),
+          'start_date': playlist.startDate,
+          'end_date': playlist.endDate,
+          'tracks': _tracksToJson(playlist.tracks),
+        });
+      }
+    });
+  }
+
+  Future<List<Playlist>> getCachedPlaylists() async {
+    final db = await database;
+    final List<Map<String, dynamic>> maps = await db.query(_tableName);
+
+    return maps.map((map) {
+      return Playlist(
+        id: map['id'],
+        name: map['name'],
+        startTime: map['start_time'],
+        endTime: map['end_time'],
+        days: map['days'] != null
+            ? List<int>.from(jsonDecode(map['days']))
+            : <int>[],
+        startDate: map['start_date'] ?? '01.01.1970',
+        endDate: map['end_date'] ?? '31.12.2099',
+        tracks: _tracksFromJson(map['tracks']),
+      );
+    }).toList();
+  }
+
+  Future<void> clearCache() async {
+    final db = await database;
+    await db.delete(_tableName);
+  }
+
+  String _tracksToJson(List<Track> tracks) {
+    return jsonEncode(tracks.map((track) => track.toJson()).toList());
+  }
+
+  List<Track> _tracksFromJson(String tracksJson) {
+    try {
+      final List<dynamic> tracksList = jsonDecode(tracksJson);
+      return tracksList.map((track) => Track.fromJson(track)).toList();
+    } catch (e) {
+      return [];
+    }
+  }
+
+  /// Скачивает аудиофайл по url, если его нет локально, и возвращает путь к файлу
+  Future<String?> downloadAndCacheAudio(String url, int trackId) async {
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      final filePath = join(dir.path, 'audio_cache', '$trackId.mp3');
+      final file = File(filePath);
+      if (await file.exists()) {
+        return filePath;
+      }
+      // Создаём папку, если нужно
+      await file.parent.create(recursive: true);
+      // Скачиваем файл
+      final dio = Dio();
+      await dio.download(url, filePath);
+      return filePath;
+    } catch (e) {
+      print('Ошибка скачивания аудио: $e');
+      return null;
+    }
+  }
+
+  /// Скачивает обложку по url, если её нет локально, и возвращает путь к файлу
+  Future<String?> downloadAndCacheCover(String url, int trackId) async {
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      final filePath = join(dir.path, 'cover_cache', '$trackId.jpg');
+      final file = File(filePath);
+      if (await file.exists()) {
+        print('[CacheService] Обложка уже существует: $filePath');
+        return filePath;
+      }
+      // Создаём папку, если нужно
+      await file.parent.create(recursive: true);
+      print('[CacheService] Скачиваем обложку: $url -> $filePath');
+      // Скачиваем файл
+      final dio = Dio();
+      await dio.download(url, filePath);
+      print('[CacheService] Обложка успешно скачана: $filePath');
+      return filePath;
+    } catch (e) {
+      print('[CacheService] Ошибка скачивания обложки: $e');
+      return null;
+    }
+  }
+}

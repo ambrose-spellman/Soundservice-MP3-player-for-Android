@@ -1,0 +1,55 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import 'providers/app_provider.dart';
+import 'constants/colors.dart';
+import 'screens/auth_screen.dart';
+import 'screens/player_screen.dart';
+
+void main() {
+  runApp(const MusicPlayerApp());
+}
+
+class MusicPlayerApp extends StatelessWidget {
+  const MusicPlayerApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return ChangeNotifierProvider(
+      create: (context) => AppProvider()..initialize(),
+      child: MaterialApp(
+        title: 'Sound Service',
+        theme: AppColors.darkTheme,
+        home: const AppRouter(),
+        debugShowCheckedModeBanner: false,
+      ),
+    );
+  }
+}
+
+class AppRouter extends StatelessWidget {
+  const AppRouter({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Consumer<AppProvider>(
+      builder: (context, provider, child) {
+        if (provider.isLoading) {
+          return const Scaffold(
+            backgroundColor: AppColors.primaryBackground,
+            body: Center(
+              child: CircularProgressIndicator(
+                valueColor: AlwaysStoppedAnimation<Color>(AppColors.accent),
+              ),
+            ),
+          );
+        }
+
+        if (provider.isAuthenticated) {
+          return const PlayerScreen();
+        }
+
+        return const AuthScreen();
+      },
+    );
+  }
+}
