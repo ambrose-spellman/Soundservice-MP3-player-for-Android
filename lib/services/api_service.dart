@@ -14,14 +14,22 @@ class ApiService {
 
   Future<List<Playlist>> getPlaylists(String code) async {
     try {
+      // Добавляем User-Agent для лучшей совместимости
+      _dio.options.headers['User-Agent'] = 'SoundService/1.0';
+
+      debugPrint(
+        '[ApiService] Making request to: $baseUrl/schedule/playlists?code=$code',
+      );
+
       final response = await _dio.get(
         '$baseUrl/schedule/playlists',
         queryParameters: {'code': code},
       );
 
       // Для отладки
-      debugPrint('API Response Status: ${response.statusCode}');
-      debugPrint('API Response Data: ${response.data}');
+      debugPrint('[ApiService] Response Status: ${response.statusCode}');
+      debugPrint('[ApiService] Response Headers: ${response.headers}');
+      debugPrint('[ApiService] Response Data: ${response.data}');
 
       if (response.statusCode == 200) {
         final Map<String, dynamic> data;
@@ -56,7 +64,15 @@ class ApiService {
         throw Exception('Ошибка сети: ${e.message}');
       }
     } catch (e) {
-      debugPrint('Неожиданная ошибка в getPlaylists: $e');
+      debugPrint('[ApiService] Unexpected error in getPlaylists: $e');
+      debugPrint('[ApiService] Error type: ${e.runtimeType}');
+
+      if (e is DioException) {
+        debugPrint('[ApiService] DioException type: ${e.type}');
+        debugPrint('[ApiService] DioException message: ${e.message}');
+        debugPrint('[ApiService] DioException response: ${e.response}');
+      }
+
       throw Exception('Неожиданная ошибка: $e');
     }
   }
