@@ -1,10 +1,11 @@
 import 'dart:convert';
-import 'package:sqflite/sqflite.dart';
-import 'package:path/path.dart';
-import '../models/playlist.dart';
-import 'package:dio/dio.dart';
-import 'package:path_provider/path_provider.dart';
 import 'dart:io';
+import 'package:path/path.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:sqflite/sqflite.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart'; // Добавляем этот импорт
+import '../models/playlist.dart';
 
 class CacheService {
   static Database? _database;
@@ -99,24 +100,50 @@ class CacheService {
   }
 
   /// Скачивает аудиофайл по url, если его нет локально, и возвращает путь к файлу
-  Future<String?> downloadAndCacheAudio(String url, int trackId) async {
-    try {
-      final dir = await getApplicationDocumentsDirectory();
-      final filePath = join(dir.path, 'audio_cache', '$trackId.mp3');
-      final file = File(filePath);
-      if (await file.exists()) {
-        return filePath;
+  Future<String?> downloadAndCacheAudio(
+    String url,
+    int trackId, {
+    int maxRetries = 3,
+  }) async {
+    for (int attempt = 1; attempt <= maxRetries; attempt++) {
+      try {
+        final dir = await getApplicationDocumentsDirectory();
+        final filePath = join(dir.path, 'audio_cache', '$trackId.mp3');
+        final file = File(filePath);
+
+        if (await file.exists()) {
+          return filePath;
+        }
+
+        // Создаём папку, если нужно
+        await file.parent.create(recursive: true);
+
+        // Скачиваем файл с таймаутом
+        final dio = Dio();
+        dio.options.connectTimeout = const Duration(seconds: 30);
+        dio.options.receiveTimeout = const Duration(seconds: 60);
+
+        await dio.download(url, filePath);
+
+        // Проверяем, что файл скачался
+        if (await file.exists() && await file.length() > 0) {
+          return filePath;
+        } else {
+          throw Exception('Файл не скачался или пустой');
+        }
+      } catch (e) {
+        debugPrint('Попытка $attempt скачивания аудио $trackId: $e');
+        if (attempt == maxRetries) {
+          debugPrint(
+            'Не удалось скачать аудио $trackId после $maxRetries попыток',
+          );
+          return null;
+        }
+        // Ждем перед следующей попыткой
+        await Future.delayed(Duration(seconds: attempt * 2));
       }
-      // Создаём папку, если нужно
-      await file.parent.create(recursive: true);
-      // Скачиваем файл
-      final dio = Dio();
-      await dio.download(url, filePath);
-      return filePath;
-    } catch (e) {
-      print('Ошибка скачивания аудио: $e');
-      return null;
     }
+    return null;
   }
 
   /// Скачивает обложку по url, если её нет локально, и возвращает путь к файлу

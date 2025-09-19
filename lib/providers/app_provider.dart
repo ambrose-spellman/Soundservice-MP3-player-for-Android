@@ -1,11 +1,13 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../services/schedule_service.dart';
+import '../services/blacklist_service.dart';
 import '../models/playlist.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 
 class AppProvider extends ChangeNotifier {
   final ScheduleService _scheduleService = ScheduleService();
+  final BlacklistService _blacklistService = BlacklistService();
   List<Playlist> _playlists = [];
   Playlist? _currentPlaylist;
   bool _isAuthenticated = false;
@@ -13,15 +15,58 @@ class AppProvider extends ChangeNotifier {
   bool _isLoading = false;
   String? _errorMessage;
 
+  // Флаг для отслеживания пользовательского выбора
+  bool _isUserSelectedPlaylist = false;
+
   AppProvider() {
     // Подписываемся на изменения в ScheduleService
     _scheduleService.addListener(_onScheduleServiceChanged);
+    // Подписываемся на изменения в BlacklistService
+    _blacklistService.addListener(_onBlacklistServiceChanged);
+
+    // Подписываемся на уведомления
+    _scheduleService.notificationStream.listen(_onNotificationReceived);
+
+    // Устанавливаем сервис черного списка в аудиосервис
+    _scheduleService.audioService.setBlacklistService(_blacklistService);
   }
 
   void _onScheduleServiceChanged() {
     // Обновляем плейлисты при изменении в ScheduleService
     _playlists = _scheduleService.playlists;
+
+    // Обновляем текущий плейлист из ScheduleService только если пользователь не выбрал плейлист вручную
+    if (!_isUserSelectedPlaylist) {
+      _currentPlaylist = _scheduleService.currentActivePlaylist;
+    }
+
     notifyListeners();
+  }
+
+  void _onBlacklistServiceChanged() {
+    // Перефильтровываем треки в текущем плейлисте при изменении черного списка
+    if (_currentPlaylist != null) {
+      _scheduleService.audioService.refilterCurrentPlaylist();
+    }
+
+    // Уведомляем об изменениях в черном списке
+    notifyListeners();
+  }
+
+  void _onNotificationReceived(String notification) {
+    switch (notification) {
+      case 'internet_lost':
+        _setError('Интернет отключен. Загрузка приостановлена.');
+        break;
+      case 'internet_restored':
+        _clearError();
+        break;
+      case 'playlist_ready':
+        _clearError(); // Убираем любые ошибки когда плейлист готов
+        // Можно добавить дополнительное уведомление о готовности
+        debugPrint('[AppProvider] Playlist is ready to play');
+        break;
+    }
   }
 
   // Геттеры
@@ -32,22 +77,26 @@ class AppProvider extends ChangeNotifier {
   List<Playlist> get playlists => _playlists;
   Playlist? get currentPlaylist => _currentPlaylist;
   ScheduleService get scheduleService => _scheduleService;
-  // Прогресс скачивания треков активного плейлиста
-  int? get downloadTotal => _scheduleService.downloadTotal;
-  int? get downloadCurrent => _scheduleService.downloadCurrent;
+  BlacklistService get blacklistService => _blacklistService;
+  bool get isUserSelectedPlaylist => _isUserSelectedPlaylist;
+
+  // Геттер для проверки загрузки
   bool get isDownloading => _scheduleService.isDownloading;
 
   // Инициализация приложения
   Future<void> initialize() async {
     _setLoading(true);
     try {
+      // Загружаем черный список
+      await _blacklistService.loadBlacklist();
+
       await _scheduleService.syncNtpTime(); // Синхронизация времени через NTP
       final prefs = await SharedPreferences.getInstance();
       final savedCode = prefs.getString('auth_code');
       if (savedCode != null) {
         // Проверяем интернет
         final connectivity = await Connectivity().checkConnectivity();
-        if (connectivity == ConnectivityResult.none) {
+        if (connectivity.contains(ConnectivityResult.none)) {
           // Оффлайн: пробуем загрузить из кэша
           await _scheduleService.loadFromCache();
           _playlists = _scheduleService.playlists;
@@ -55,16 +104,19 @@ class AppProvider extends ChangeNotifier {
           if (active != null) {
             _currentPlaylist = active;
             _isAuthenticated = true;
+            _isUserSelectedPlaylist = false; // Автоматический выбор
             // Инициализируем аудиосервис с активным плейлистом
             await _scheduleService.audioService.setPlaylist(active);
           } else if (_playlists.isNotEmpty) {
             _currentPlaylist = _playlists.first;
             _isAuthenticated = true;
+            _isUserSelectedPlaylist = false; // Автоматический выбор
             // Инициализируем аудиосервис с первым плейлистом
             await _scheduleService.audioService.setPlaylist(_playlists.first);
           } else {
             _currentPlaylist = null;
             _isAuthenticated = false;
+            _isUserSelectedPlaylist = false;
           }
         } else {
           // Онлайн: обычная авторизация
@@ -95,17 +147,20 @@ class AppProvider extends ChangeNotifier {
         Playlist? active = getActivePlaylistForTime(DateTime.now());
         if (active != null) {
           _currentPlaylist = active;
+          _isUserSelectedPlaylist = false; // Автоматический выбор по расписанию
           debugPrint(
             '[AppProvider] Set active playlist by schedule: ${active.name}',
           );
         } else if (_playlists.isNotEmpty) {
           // Если нет активного по расписанию, берем первый плейлист
           _currentPlaylist = _playlists.first;
+          _isUserSelectedPlaylist = false; // Автоматический выбор
           debugPrint(
             '[AppProvider] Set first playlist as current: ${_playlists.first.name}',
           );
         } else {
           _currentPlaylist = null;
+          _isUserSelectedPlaylist = false;
           debugPrint('[AppProvider] No playlists available');
         }
 
@@ -151,6 +206,7 @@ class AppProvider extends ChangeNotifier {
       _authCode = null;
       _playlists = [];
       _currentPlaylist = null;
+      _isUserSelectedPlaylist = false;
 
       // Удаляем сохраненный код
       final prefs = await SharedPreferences.getInstance();
@@ -172,22 +228,24 @@ class AppProvider extends ChangeNotifier {
       await _scheduleService.forceSync();
       _playlists = _scheduleService.playlists;
 
-      // Всегда обновляем активный плейлист по расписанию после обновления
-      final activeBySchedule = getActivePlaylistForTime(DateTime.now());
-      if (activeBySchedule != null) {
-        _currentPlaylist = activeBySchedule;
-        debugPrint(
-          '[AppProvider] Updated active playlist by schedule: ${activeBySchedule.name}',
-        );
-      } else if (_playlists.isNotEmpty) {
-        // Если нет активного по расписанию, берем первый плейлист
-        _currentPlaylist = _playlists.first;
-        debugPrint(
-          '[AppProvider] Set first playlist as current: ${_playlists.first.name}',
-        );
-      } else {
-        _currentPlaylist = null;
-        debugPrint('[AppProvider] No playlists available');
+      // Всегда обновляем активный плейлист по расписанию после обновления только если пользователь не выбрал плейлист
+      if (!_isUserSelectedPlaylist) {
+        final activeBySchedule = getActivePlaylistForTime(DateTime.now());
+        if (activeBySchedule != null) {
+          _currentPlaylist = activeBySchedule;
+          debugPrint(
+            '[AppProvider] Updated active playlist by schedule: ${activeBySchedule.name}',
+          );
+        } else if (_playlists.isNotEmpty) {
+          // Если нет активного по расписанию, берем первый плейлист
+          _currentPlaylist = _playlists.first;
+          debugPrint(
+            '[AppProvider] Set first playlist as current: ${_playlists.first.name}',
+          );
+        } else {
+          _currentPlaylist = null;
+          debugPrint('[AppProvider] No playlists available');
+        }
       }
 
       notifyListeners();
@@ -203,30 +261,73 @@ class AppProvider extends ChangeNotifier {
     );
 
     if (force != null) {
+      // Принудительно переключаемся на выбранный плейлист
+      debugPrint('[AppProvider] Force switching to playlist: ${force.name}');
+
+      // Устанавливаем флаг пользовательского выбора
+      _isUserSelectedPlaylist = true;
+
+      // Сначала обновляем UI немедленно
       _currentPlaylist = force;
+      notifyListeners();
+
+      // Затем вызываем метод переключения в ScheduleService
+      _scheduleService.switchToPlaylist(force);
+
       debugPrint('[AppProvider] Force set current playlist: ${force.name}');
     } else {
-      // Сначала пытаемся найти активный плейлист по расписанию
-      Playlist? active = getActivePlaylistForTime(DateTime.now());
-      if (active != null) {
-        _currentPlaylist = active;
-        debugPrint(
-          '[AppProvider] Set active playlist by schedule: ${active.name}',
-        );
-      } else if (_playlists.isNotEmpty) {
-        // Если нет активного по расписанию, берем первый плейлист
-        _currentPlaylist = _playlists.first;
-        debugPrint(
-          '[AppProvider] Set first playlist as current: ${_playlists.first.name}',
-        );
-      } else {
-        _currentPlaylist = null;
-        debugPrint('[AppProvider] No playlists available');
-      }
+      // Сброс пользовательского выбора - возвращаемся к автоматическому режиму
+      _isUserSelectedPlaylist = false;
+      _scheduleService.resetUserSelection(); // Используем новый метод
+
+      // Обновляем текущий плейлист из ScheduleService
+      _currentPlaylist = _scheduleService.currentActivePlaylist;
+      notifyListeners();
     }
-    debugPrint(
-      '[AppProvider] Final current playlist: ${_currentPlaylist?.name}',
-    );
+  }
+
+  // Методы для работы с черным списком
+  Future<void> addToBlacklist(int trackId) async {
+    await _blacklistService.addToBlacklist(trackId);
+  }
+
+  Future<void> removeFromBlacklist(int trackId) async {
+    await _blacklistService.removeFromBlacklist(trackId);
+  }
+
+  Future<void> clearBlacklist() async {
+    await _blacklistService.clearBlacklist();
+  }
+
+  bool isTrackBlacklisted(int trackId) {
+    return _blacklistService.isTrackBlacklisted(trackId);
+  }
+
+  List<Track> getBlacklistedTracks() {
+    List<Track> blacklistedTracks = [];
+    for (final playlist in _playlists) {
+      blacklistedTracks.addAll(
+        _blacklistService.getBlacklistedTracksFromPlaylist(playlist),
+      );
+    }
+    // Убираем дубликаты по ID
+    final uniqueTracks = <int, Track>{};
+    for (final track in blacklistedTracks) {
+      uniqueTracks[track.id] = track;
+    }
+    return uniqueTracks.values.toList();
+  }
+
+  // Добавление текущего трека в черный список
+  Future<void> addCurrentTrackToBlacklist() async {
+    await _scheduleService.audioService.addCurrentTrackToBlacklist();
+  }
+
+  // Сброс пользовательского выбора (можно вызвать при необходимости)
+  void resetUserSelection() {
+    _isUserSelectedPlaylist = false;
+    _scheduleService.resetUserSelection(); // Используем новый метод
+    _currentPlaylist = _scheduleService.currentActivePlaylist;
     notifyListeners();
   }
 
@@ -277,6 +378,11 @@ class AppProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  // Публичный метод для очистки ошибок
+  void clearError() {
+    _clearError();
+  }
+
   // Добавить публичный метод для реакции на полную загрузку плейлиста
   void onPlaylistFullyDownloaded() {
     updateCurrentPlaylist();
@@ -286,6 +392,7 @@ class AppProvider extends ChangeNotifier {
   @override
   void dispose() {
     _scheduleService.removeListener(_onScheduleServiceChanged);
+    _blacklistService.removeListener(_onBlacklistServiceChanged);
     _scheduleService.dispose();
     super.dispose();
   }

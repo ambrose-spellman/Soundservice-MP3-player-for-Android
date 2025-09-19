@@ -1,5 +1,3 @@
-import 'package:flutter/foundation.dart';
-
 class Playlist {
   final int id;
   final String name;
@@ -10,7 +8,7 @@ class Playlist {
   final String endDate;
   final List<Track> tracks;
 
-  Playlist({
+  const Playlist({
     required this.id,
     required this.name,
     required this.startTime,
