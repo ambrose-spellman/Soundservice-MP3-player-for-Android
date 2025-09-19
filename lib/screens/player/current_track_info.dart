@@ -150,30 +150,7 @@ class CurrentTrackInfo extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
           ),
 
-          const SizedBox(height: 8),
-
-          // Индикатор готовности
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-            decoration: BoxDecoration(
-              color: AppColors.accent.withValues(alpha: 0.2),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.check_circle, color: AppColors.accent, size: 16),
-                const SizedBox(width: 4),
-                Text(
-                  'Готов к воспроизведению',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: AppColors.accent,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ],
-            ),
-          ),
+          // Убираем индикатор готовности
         ],
       ),
     );

@@ -228,39 +228,50 @@ class _PlayerScreenState extends State<PlayerScreen> {
                         CurrentTrackInfo(audioService: audioService),
                         const SizedBox(height: 8),
 
-                        // Прогресс бар (только если есть трек)
-                        StreamBuilder<Track>(
-                          stream: audioService.currentTrackStream,
+                        // Прогресс бар (показываем всегда когда плейлист готов)
+                        StreamBuilder<PlayerState>(
+                          stream: audioService.playerStateStream,
                           builder: (context, snapshot) {
-                            final track = snapshot.data;
-                            if (track == null) {
-                              return const SizedBox(
-                                height: 60,
-                              ); // Заглушка для прогресс бара
-                            }
+                            final playerState =
+                                snapshot.data ??
+                                PlayerState(false, ProcessingState.idle);
 
-                            return StreamBuilder<Duration?>(
-                              stream: audioService.positionStream,
-                              initialData:
-                                  audioService.position ?? Duration.zero,
-                              builder: (context, snapshot) {
-                                final position = snapshot.data ?? Duration.zero;
-                                return StreamBuilder<Duration?>(
-                                  stream: audioService.durationStream,
-                                  initialData: audioService.duration,
-                                  builder: (context, durationSnapshot) {
-                                    final duration = durationSnapshot.data;
-                                    return PlayerProgressBar(
-                                      position: position,
-                                      duration: duration ?? Duration.zero,
-                                      onSeek: (newPosition) {
-                                        audioService.seek(newPosition);
-                                      },
-                                    );
-                                  },
+                            // Проверяем готовность плейлиста
+                            final isPlaylistReady =
+                                currentPlaylist != null &&
+                                provider.scheduleService.isPlaylistReadyToPlay(
+                                  currentPlaylist.id,
                                 );
-                              },
-                            );
+
+                            // Показываем прогресс бар если плейлист готов
+                            if (isPlaylistReady) {
+                              return StreamBuilder<Duration?>(
+                                stream: audioService.positionStream,
+                                initialData:
+                                    audioService.position ?? Duration.zero,
+                                builder: (context, snapshot) {
+                                  final position =
+                                      snapshot.data ?? Duration.zero;
+                                  return StreamBuilder<Duration?>(
+                                    stream: audioService.durationStream,
+                                    initialData: audioService.duration,
+                                    builder: (context, durationSnapshot) {
+                                      final duration = durationSnapshot.data;
+                                      return PlayerProgressBar(
+                                        position: position,
+                                        duration: duration ?? Duration.zero,
+                                        onSeek: (newPosition) {
+                                          audioService.seek(newPosition);
+                                        },
+                                      );
+                                    },
+                                  );
+                                },
+                              );
+                            } else {
+                              // Показываем заглушку для прогресс бара пока плейлист не готов
+                              return const SizedBox(height: 60);
+                            }
                           },
                         ),
 
