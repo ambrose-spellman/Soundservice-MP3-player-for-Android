@@ -1,250 +1,416 @@
 import 'dart:async';
 import 'dart:math';
+import 'dart:io';
 import 'package:just_audio/just_audio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import '../models/playlist.dart';
 import 'blacklist_service.dart';
+import 'cache_service.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:path/path.dart';
 
 class AudioPlayerService {
   final AudioPlayer _audioPlayer = AudioPlayer();
   Playlist? _currentPlaylist;
   List<Track> _currentShuffledTracks = [];
   int _currentTrackIndex = 0;
-  bool _isShuffled = false;
+
+  // Кеш локальных путей для треков
+  final Map<int, String> _localPathsCache = {};
 
   // Callback для уведомления о начале воспроизведения трека
   Function(int)? onTrackStarted;
 
-  // Сервис черного списка
+  // Callback для уведомления о том, что все треки заблокированы
+  Function(Playlist?)? onAllTracksBlacklisted;
+
   BlacklistService? _blacklistService;
-
-  // Stream контроллеры для уведомления о смене трека
-  final StreamController<Track> _currentTrackController =
-      StreamController<Track>.broadcast();
-
-  // Геттеры
-  Stream<Track> get currentTrackStream => _currentTrackController.stream;
-  Stream<PlayerState> get playerStateStream => _audioPlayer.playerStateStream;
-  Track? get currentTrack =>
-      _currentShuffledTracks.isNotEmpty &&
-          _currentTrackIndex < _currentShuffledTracks.length
-      ? _currentShuffledTracks[_currentTrackIndex]
-      : null;
-  Stream<Duration?> get positionStream => _audioPlayer.positionStream;
-  Stream<Duration?> get durationStream => _audioPlayer.durationStream;
-  Duration? get position => _audioPlayer.position;
-  Duration? get duration => _audioPlayer.duration;
-  PlayerState get playerState => _audioPlayer.playerState;
-  bool get playing => _audioPlayer.playing;
-
-  AudioPlayerService() {
-    // Слушаем изменения состояния плеера
-    _audioPlayer.playerStateStream.listen((state) {
-      if (state.processingState == ProcessingState.ready && state.playing) {
-        // Трек начал воспроизводиться
-        _onTrackStarted();
-      } else if (state.processingState == ProcessingState.completed) {
-        // Трек завершился
-        debugPrint("AudioService: Track completed, moving to next");
-        next();
-      }
-    });
-  }
-
-  // Обработка начала воспроизведения трека
-  void _onTrackStarted() {
-    if (_currentPlaylist != null && onTrackStarted != null) {
-      debugPrint("AudioService: Track started, notifying ScheduleService");
-      onTrackStarted!(_currentPlaylist!.id);
-    }
-  }
+  CacheService? _cacheService;
 
   // Установка сервиса черного списка
   void setBlacklistService(BlacklistService blacklistService) {
     _blacklistService = blacklistService;
   }
 
-  // Загрузка текущего трека с возможностью автозапуска
-  Future<void> _loadCurrentTrack({bool autoPlay = false}) async {
-    if (_currentShuffledTracks.isEmpty) return;
-
-    if (_currentTrackIndex >= _currentShuffledTracks.length) {
-      _shuffleTracks();
-    }
-
-    final track = _currentShuffledTracks[_currentTrackIndex];
-    try {
-      if (track.localPath != null && track.localPath!.isNotEmpty) {
-        debugPrint("AudioService: Loading local file: ${track.localPath!}");
-        await _audioPlayer.setFilePath(track.localPath!);
-      } else {
-        debugPrint("AudioService: Loading URL: ${track.url}");
-        await _audioPlayer.setUrl(track.url);
-      }
-
-      // Уведомляем о смене трека
-      _currentTrackController.add(track);
-
-      if (autoPlay) {
-        await _audioPlayer.play();
-      } else {
-        await _audioPlayer.pause();
-      }
-    } catch (e) {
-      debugPrint("AudioService: Error setting audio source: $e");
-    }
+  // Установка сервиса кеша
+  void setCacheService(CacheService cacheService) {
+    _cacheService = cacheService;
   }
 
-  // Инициализация плейлиста БЕЗ автопроигрывания
+  // Установка плейлиста с правильной последовательностью
   Future<void> setPlaylist(Playlist playlist) async {
-    _currentPlaylist = playlist;
-    _shuffleTracks(); // Это уже фильтрует треки по черному списку
-    await _loadCurrentTrack();
-  }
+    debugPrint('[AudioService] Setting playlist: ${playlist.name}');
 
-  // Рандомизация треков с учетом черного списка
-  void _shuffleTracks() {
-    if (_currentPlaylist == null || _currentPlaylist!.tracks.isEmpty) return;
+    // Останавливаем текущее воспроизведение
+    await _audioPlayer.stop();
 
-    List<Track> availableTracks = _currentPlaylist!.tracks;
-
-    // Фильтруем заблокированные треки
-    if (_blacklistService != null) {
-      availableTracks = _blacklistService!.filterPlaylistTracks(
-        availableTracks,
-      );
-    }
-
-    if (availableTracks.isEmpty) {
-      debugPrint("AudioService: No available tracks after blacklist filtering");
-      _currentShuffledTracks = [];
-      return;
-    }
-
-    _currentShuffledTracks = List.from(availableTracks);
-    _currentShuffledTracks.shuffle(Random());
+    // Очищаем текущее состояние
+    _currentPlaylist = null;
+    _currentShuffledTracks = [];
     _currentTrackIndex = 0;
-    _isShuffled = true;
+
+    // Устанавливаем новый плейлист
+    _currentPlaylist = playlist;
+
+    // Обновляем локальные пути для треков
+    await _updateLocalPaths();
+
+    // Сразу перемешиваем треки
+    _shuffleTracks();
+
+    // Устанавливаем первый трек (уже перемешанный)
+    if (_currentShuffledTracks.isNotEmpty) {
+      await _setCurrentTrack(0);
+    } else {
+      debugPrint('[AudioService] No tracks available for playback');
+    }
 
     debugPrint(
-      "AudioService: Shuffled ${_currentShuffledTracks.length} tracks (filtered from ${_currentPlaylist!.tracks.length})",
+      '[AudioService] Playlist set successfully with ${_currentShuffledTracks.length} tracks',
     );
   }
 
-  // Управление воспроизведением
-  Future<void> play() async {
-    debugPrint("AudioService: play() called");
-    if (_currentShuffledTracks.isEmpty) return;
-    await _audioPlayer.play();
-  }
+  // Обновление локальных путей для треков
+  Future<void> _updateLocalPaths() async {
+    if (_currentPlaylist == null || _cacheService == null) return;
 
-  Future<void> pause() async {
-    debugPrint("AudioService: pause() called");
-    await _audioPlayer.pause();
-  }
+    debugPrint(
+      '[AudioService] Updating local paths for playlist: ${_currentPlaylist!.name}',
+    );
 
-  Future<void> stop() async {
-    debugPrint("AudioService: stop() called");
-    await _audioPlayer.stop();
-  }
+    // Для отладки - показываем все локальные файлы
+    await _cacheService!.getAllLocalFiles();
 
-  Future<void> next() async {
-    debugPrint("AudioService: next() called");
-    if (_currentShuffledTracks.isEmpty) return;
-
-    _currentTrackIndex++;
-    if (_currentTrackIndex >= _currentShuffledTracks.length) {
-      _shuffleTracks(); // Новая перестановка
-    }
-    try {
-      await _loadCurrentTrack(autoPlay: true);
-      // Если не удалось проиграть трек, пробуем следующий
-      if (!_audioPlayer.playing) {
-        debugPrint("AudioService: Track did not start, trying next");
-        _currentTrackIndex++;
-        if (_currentTrackIndex >= _currentShuffledTracks.length) {
-          _shuffleTracks();
+    int foundFiles = 0;
+    for (final track in _currentPlaylist!.tracks) {
+      // Проверяем, есть ли уже локальный путь в кеше
+      if (_localPathsCache.containsKey(track.id)) {
+        final cachedPath = _localPathsCache[track.id]!;
+        final file = File(cachedPath);
+        if (await file.exists()) {
+          foundFiles++;
+          debugPrint('[AudioService] Using cached local path: $cachedPath');
+          continue;
+        } else {
+          // Файл не существует, удаляем из кеша
+          _localPathsCache.remove(track.id);
         }
-        await _loadCurrentTrack(autoPlay: true);
       }
-    } catch (e) {
-      debugPrint("AudioService: Error in next(): $e");
+
+      // Проверяем, есть ли уже локальный путь в треке
+      if (track.localPath != null && track.localPath!.isNotEmpty) {
+        final file = File(track.localPath!);
+        if (await file.exists()) {
+          _localPathsCache[track.id] = track.localPath!;
+          foundFiles++;
+          debugPrint(
+            '[AudioService] Using existing local path: ${track.localPath}',
+          );
+          continue;
+        }
+      }
+
+      // Пытаемся найти локальный файл через CacheService
+      final localPath = await _cacheService!.getTrackLocalPath(track.id);
+      if (localPath != null) {
+        final file = File(localPath);
+        if (await file.exists()) {
+          _localPathsCache[track.id] = localPath;
+          foundFiles++;
+          debugPrint(
+            '[AudioService] Found local path via CacheService: $localPath',
+          );
+        }
+      }
+    }
+
+    debugPrint(
+      '[AudioService] Found $foundFiles local files out of ${_currentPlaylist!.tracks.length} tracks',
+    );
+  }
+
+  // Получение локального пути для трека
+  String? _getLocalPathForTrack(Track track) {
+    // Сначала проверяем кеш
+    if (_localPathsCache.containsKey(track.id)) {
+      return _localPathsCache[track.id];
+    }
+
+    // Затем проверяем localPath в треке
+    if (track.localPath != null && track.localPath!.isNotEmpty) {
+      return track.localPath;
+    }
+
+    return null;
+  }
+
+  // Перемешивание треков
+  void _shuffleTracks() {
+    if (_currentPlaylist == null) return;
+
+    debugPrint(
+      '[AudioService] Shuffling tracks for playlist: ${_currentPlaylist!.name}',
+    );
+
+    // Получаем все треки плейлиста
+    List<Track> availableTracks = _currentPlaylist!.tracks.toList();
+
+    // Фильтруем заблокированные треки
+    if (_blacklistService != null) {
+      availableTracks = availableTracks
+          .where((track) => !_blacklistService!.isTrackBlacklisted(track.id))
+          .toList();
+    }
+
+    if (availableTracks.isEmpty) {
+      debugPrint(
+        '[AudioService] No available tracks after blacklist filtering',
+      );
+      _currentShuffledTracks = [];
+      _currentTrackIndex = 0;
+
+      // Уведомляем о том, что все треки заблокированы
+      onAllTracksBlacklisted?.call(_currentPlaylist);
+      return;
+    }
+
+    // Перемешиваем треки
+    final random = Random();
+    for (int i = availableTracks.length - 1; i > 0; i--) {
+      final j = random.nextInt(i + 1);
+      final temp = availableTracks[i];
+      availableTracks[i] = availableTracks[j];
+      availableTracks[j] = temp;
+    }
+
+    _currentShuffledTracks = availableTracks;
+    _currentTrackIndex = 0;
+
+    debugPrint(
+      '[AudioService] Shuffled ${_currentShuffledTracks.length} tracks',
+    );
+
+    // Логируем первый трек для отладки
+    if (_currentShuffledTracks.isNotEmpty) {
+      debugPrint(
+        '[AudioService] First track after shuffle: ${_currentShuffledTracks[0].title}',
+      );
     }
   }
 
-  Future<void> previous() async {
-    debugPrint("AudioService: previous() called");
+  // Установка текущего трека
+  Future<void> _setCurrentTrack(int index) async {
+    if (index < 0 || index >= _currentShuffledTracks.length) return;
+
+    _currentTrackIndex = index;
+    final track = _currentShuffledTracks[index];
+
+    debugPrint(
+      '[AudioService] Setting current track: ${track.title} (ID: ${track.id})',
+    );
+
+    // Определяем источник трека (локальный или URL)
+    String? audioSource;
+
+    // Сначала проверяем локальный файл
+    final localPath = _getLocalPathForTrack(track);
+    if (localPath != null) {
+      final file = File(localPath);
+      if (await file.exists()) {
+        audioSource = localPath;
+        debugPrint('[AudioService] Using local file: $audioSource');
+      } else {
+        debugPrint('[AudioService] Local file not found: $localPath');
+        // Удаляем из кеша, если файл не существует
+        _localPathsCache.remove(track.id);
+      }
+    }
+
+    // Если локальный файл не найден, проверяем интернет
+    if (audioSource == null) {
+      // Проверяем интернет
+      final connectivity = await Connectivity().checkConnectivity();
+      if (connectivity.contains(ConnectivityResult.none)) {
+        debugPrint(
+          '[AudioService] No internet and no local file for track: ${track.title}',
+        );
+        // Переходим к следующему треку
+        if (_currentShuffledTracks.length > 1) {
+          await next();
+        } else {
+          debugPrint('[AudioService] No more tracks available');
+        }
+        return;
+      } else {
+        audioSource = track.url;
+        debugPrint('[AudioService] Using URL: $audioSource');
+      }
+    }
+
+    if (audioSource == null) {
+      debugPrint(
+        '[AudioService] No audio source available for track: ${track.title}',
+      );
+      if (_currentShuffledTracks.length > 1) {
+        await next();
+      }
+      return;
+    }
+
+    try {
+      // Устанавливаем источник аудио
+      await _audioPlayer.setAudioSource(
+        AudioSource.uri(Uri.parse(audioSource)),
+      );
+
+      // Уведомляем о начале воспроизведения трека
+      onTrackStarted?.call(track.id);
+
+      debugPrint('[AudioService] Track set successfully');
+    } catch (e) {
+      debugPrint('[AudioService] Error setting track: $e');
+      // При ошибке переходим к следующему треку
+      if (_currentShuffledTracks.length > 1) {
+        await next();
+      }
+    }
+  }
+
+  // Перефильтрация текущего плейлиста (при изменении черного списка)
+  void refilterCurrentPlaylist() {
+    if (_currentPlaylist == null) return;
+
+    debugPrint(
+      '[AudioService] Refiltering current playlist due to blacklist changes',
+    );
+
+    // Перемешиваем треки заново с учетом изменений в черном списке
+    _shuffleTracks();
+
+    // Если текущий трек заблокирован, переходим к следующему
+    if (_currentShuffledTracks.isNotEmpty &&
+        _currentTrackIndex < _currentShuffledTracks.length) {
+      final currentTrack = _currentShuffledTracks[_currentTrackIndex];
+      if (_blacklistService != null &&
+          _blacklistService!.isTrackBlacklisted(currentTrack.id)) {
+        debugPrint(
+          '[AudioService] Current track is now blacklisted, moving to next',
+        );
+        next();
+      }
+    }
+  }
+
+  // Воспроизведение
+  Future<void> play() async {
+    try {
+      await _audioPlayer.play();
+      debugPrint('[AudioService] Playback started');
+    } catch (e) {
+      debugPrint('[AudioService] Error starting playback: $e');
+    }
+  }
+
+  // Пауза
+  Future<void> pause() async {
+    try {
+      await _audioPlayer.pause();
+      debugPrint('[AudioService] Playback paused');
+    } catch (e) {
+      debugPrint('[AudioService] Error pausing playback: $e');
+    }
+  }
+
+  // Остановка
+  Future<void> stop() async {
+    try {
+      await _audioPlayer.stop();
+      debugPrint('[AudioService] Playback stopped');
+    } catch (e) {
+      debugPrint('[AudioService] Error stopping playback: $e');
+    }
+  }
+
+  // Переход к определенной позиции
+  Future<void> seek(Duration position) async {
+    try {
+      await _audioPlayer.seek(position);
+      debugPrint('[AudioService] Seeked to position: $position');
+    } catch (e) {
+      debugPrint('[AudioService] Error seeking: $e');
+    }
+  }
+
+  // Следующий трек
+  Future<void> next() async {
     if (_currentShuffledTracks.isEmpty) return;
 
-    _currentTrackIndex--;
-    if (_currentTrackIndex < 0) {
-      _currentTrackIndex = _currentShuffledTracks.length - 1;
-    }
-    await _loadCurrentTrack(autoPlay: true);
+    _currentTrackIndex =
+        (_currentTrackIndex + 1) % _currentShuffledTracks.length;
+    await _setCurrentTrack(_currentTrackIndex);
+
+    debugPrint(
+      '[AudioService] Moved to next track: ${_currentShuffledTracks[_currentTrackIndex].title}',
+    );
   }
 
-  Future<void> seek(Duration position) async {
-    debugPrint("AudioService: seek($position) called");
-    await _audioPlayer.seek(position);
+  // Предыдущий трек
+  Future<void> previous() async {
+    if (_currentShuffledTracks.isEmpty) return;
+
+    _currentTrackIndex =
+        (_currentTrackIndex - 1 + _currentShuffledTracks.length) %
+        _currentShuffledTracks.length;
+    await _setCurrentTrack(_currentTrackIndex);
+
+    debugPrint(
+      '[AudioService] Moved to previous track: ${_currentShuffledTracks[_currentTrackIndex].title}',
+    );
   }
 
   // Добавление текущего трека в черный список
   Future<void> addCurrentTrackToBlacklist() async {
-    final currentTrack = this.currentTrack;
-    if (currentTrack != null && _blacklistService != null) {
+    final track = currentTrack;
+    if (track != null && _blacklistService != null) {
+      await _blacklistService!.addToBlacklist(track.id);
       debugPrint(
-        "AudioService: Adding track ${currentTrack.title} to blacklist",
+        '[AudioService] Added current track to blacklist: ${track.title}',
       );
-
-      // Добавляем в черный список
-      await _blacklistService!.addToBlacklist(currentTrack.id);
-
-      // Перемешиваем треки заново, исключая заблокированный
-      _shuffleTracks();
-
-      // Если есть доступные треки, переходим к следующему
-      if (_currentShuffledTracks.isNotEmpty &&
-          _currentTrackIndex < _currentShuffledTracks.length) {
-        debugPrint("AudioService: Moving to next track after blacklisting");
-        await _loadCurrentTrack(autoPlay: true);
-      } else if (_currentShuffledTracks.isNotEmpty) {
-        // Если индекс вышел за границы, начинаем сначала
-        _currentTrackIndex = 0;
-        await _loadCurrentTrack(autoPlay: true);
-      } else {
-        // Если больше нет треков, останавливаем воспроизведение
-        debugPrint("AudioService: No more tracks available, stopping");
-        await stop();
-      }
     }
   }
 
-  // Перефильтрация текущего плейлиста (вызывается при изменении черного списка)
-  void refilterCurrentPlaylist() {
-    if (_currentPlaylist != null) {
-      debugPrint(
-        "AudioService: Refiltering current playlist due to blacklist change",
-      );
-      _shuffleTracks();
+  // Геттеры
+  Playlist? get currentPlaylist => _currentPlaylist;
+  List<Track> get currentShuffledTracks => _currentShuffledTracks;
+  int get currentTrackIndex => _currentTrackIndex;
+  Track? get currentTrack =>
+      _currentShuffledTracks.isNotEmpty &&
+          _currentTrackIndex < _currentShuffledTracks.length
+      ? _currentShuffledTracks[_currentTrackIndex]
+      : null;
 
-      // Если текущий трек заблокирован, переходим к следующему
-      if (_currentShuffledTracks.isNotEmpty &&
-          _currentTrackIndex < _currentShuffledTracks.length) {
-        final currentTrack = _currentShuffledTracks[_currentTrackIndex];
-        if (_blacklistService != null &&
-            _blacklistService!.isTrackBlacklisted(currentTrack.id)) {
-          debugPrint(
-            "AudioService: Current track is blacklisted, skipping to next",
-          );
-          next();
-        }
-      }
+  bool get isPlaying => _audioPlayer.playing;
+  bool get isPaused => !_audioPlayer.playing;
+  bool get playing => _audioPlayer.playing;
+  Duration get position => _audioPlayer.position;
+  Duration get duration => _audioPlayer.duration ?? Duration.zero;
+
+  PlayerState get playerState => _audioPlayer.playerState;
+
+  Stream<Track?> get currentTrackStream async* {
+    while (true) {
+      yield currentTrack;
+      await Future.delayed(const Duration(milliseconds: 100));
     }
   }
 
-  // Очистка ресурсов
+  Stream<Duration> get positionStream => _audioPlayer.positionStream;
+  Stream<Duration?> get durationStream => _audioPlayer.durationStream;
+  Stream<PlayerState> get playerStateStream => _audioPlayer.playerStateStream;
+
+  // Освобождение ресурсов
   void dispose() {
     _audioPlayer.dispose();
-    _currentTrackController.close();
   }
 }

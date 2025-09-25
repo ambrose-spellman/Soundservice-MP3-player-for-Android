@@ -9,20 +9,29 @@ class LogoutDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      backgroundColor: AppColors.surface,
-      title: const Text('Выйти из аккаунта?'),
-      content: const Text('Вы уверены, что хотите выйти?'),
+      backgroundColor: AppColors.cardBackground,
+      title: const Text(
+        'Выйти из аккаунта',
+        style: TextStyle(color: AppColors.textPrimary),
+      ),
+      content: const Text(
+        'Вы уверены, что хотите выйти из аккаунта?',
+        style: TextStyle(color: AppColors.textSecondary),
+      ),
       actions: [
         TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Отмена'),
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text(
+            'Отмена',
+            style: TextStyle(color: AppColors.textSecondary),
+          ),
         ),
-        ElevatedButton(
+        TextButton(
           onPressed: () {
-            Navigator.pop(context);
+            Navigator.of(context).pop();
             onLogout();
           },
-          child: const Text('Выйти'),
+          child: const Text('Выйти', style: TextStyle(color: AppColors.accent)),
         ),
       ],
     );

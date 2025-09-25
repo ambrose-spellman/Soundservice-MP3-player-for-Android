@@ -169,4 +169,98 @@ class CacheService {
       return null;
     }
   }
+
+  // Получение локального пути для трека
+  Future<String?> getTrackLocalPath(int trackId) async {
+    try {
+      final directory = await getApplicationDocumentsDirectory();
+
+      debugPrint('[CacheService] Looking for track $trackId in cache...');
+
+      // Проверяем несколько возможных папок
+      final possibleDirs = [
+        join(directory.path, 'tracks'),
+        join(directory.path, 'audio_cache'),
+        join(directory.path, 'app_flutter', 'audio_cache'),
+      ];
+
+      for (final dirPath in possibleDirs) {
+        final tracksDir = Directory(dirPath);
+        if (await tracksDir.exists()) {
+          debugPrint('[CacheService] Checking directory: $dirPath');
+          final files = await tracksDir.list().toList();
+          debugPrint('[CacheService] Found ${files.length} files in $dirPath');
+
+          for (final file in files) {
+            if (file is File && file.path.contains('$trackId')) {
+              debugPrint('[CacheService] Found local file: ${file.path}');
+              return file.path;
+            }
+          }
+
+          // Дополнительный поиск по расширению .mp3
+          for (final file in files) {
+            if (file is File && file.path.endsWith('.mp3')) {
+              debugPrint('[CacheService] Found MP3 file: ${file.path}');
+              // Можно добавить дополнительную логику проверки
+            }
+          }
+        } else {
+          debugPrint('[CacheService] Directory does not exist: $dirPath');
+        }
+      }
+
+      debugPrint('[CacheService] No local file found for track $trackId');
+      return null;
+    } catch (e) {
+      debugPrint('[CacheService] Error getting track local path: $e');
+      return null;
+    }
+  }
+
+  // Проверка существования локального файла
+  Future<bool> hasLocalFile(int trackId) async {
+    final localPath = await getTrackLocalPath(trackId);
+    if (localPath != null) {
+      final file = File(localPath);
+      return await file.exists();
+    }
+    return false;
+  }
+
+  // Получение всех локальных файлов для отладки
+  Future<List<String>> getAllLocalFiles() async {
+    try {
+      final directory = await getApplicationDocumentsDirectory();
+      final possibleDirs = [
+        join(directory.path, 'tracks'),
+        join(directory.path, 'audio_cache'),
+        join(directory.path, 'app_flutter', 'audio_cache'),
+      ];
+
+      List<String> allFiles = [];
+
+      for (final dirPath in possibleDirs) {
+        final tracksDir = Directory(dirPath);
+        if (await tracksDir.exists()) {
+          final files = await tracksDir.list().toList();
+          for (final file in files) {
+            if (file is File && file.path.endsWith('.mp3')) {
+              allFiles.add(file.path);
+            }
+          }
+        }
+      }
+
+      debugPrint('[CacheService] Found ${allFiles.length} local audio files:');
+      for (final file in allFiles) {
+        debugPrint('[CacheService] - $file');
+      }
+
+      return allFiles;
+    } catch (e) {
+      debugPrint('[CacheService] Error getting all local files: $e');
+      return [];
+    }
+  }
 }

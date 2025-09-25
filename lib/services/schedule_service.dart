@@ -588,7 +588,7 @@ class ScheduleService extends ChangeNotifier {
     super.dispose();
   }
 
-  // Принудительная синхронизация
+  // Принудительная синхронизация с очисткой кеша (для полного обновления)
   Future<void> forceSync() async {
     // Проверяем интернет соединение
     final connectivityResult = await Connectivity().checkConnectivity();
@@ -604,6 +604,29 @@ class ScheduleService extends ChangeNotifier {
     notifyListeners();
 
     await _syncPlaylists();
+  }
+
+  // Обновление данных с API без очистки кеша (для кнопки "Обновить")
+  Future<void> refreshData() async {
+    // Проверяем интернет соединение
+    final connectivityResult = await Connectivity().checkConnectivity();
+    if (connectivityResult.contains(ConnectivityResult.none)) {
+      return;
+    }
+
+    debugPrint(
+      '[ScheduleService] Refreshing data from API without clearing cache...',
+    );
+
+    try {
+      // Загружаем свежие данные с API
+      await _loadPlaylistsFromApi();
+
+      debugPrint('[ScheduleService] Data refreshed successfully');
+    } catch (e) {
+      debugPrint('[ScheduleService] Error refreshing data: $e');
+      // При ошибке продолжаем работать с текущими данными
+    }
   }
 
   // Проверка авторизации
@@ -991,5 +1014,25 @@ class ScheduleService extends ChangeNotifier {
     } catch (e) {
       debugPrint('[ScheduleService] Error syncing playlists: $e');
     }
+  }
+
+  // Полная очистка кеша и синхронизация (для сброса приложения)
+  Future<void> clearCacheAndSync() async {
+    // Проверяем интернет соединение
+    final connectivityResult = await Connectivity().checkConnectivity();
+    if (connectivityResult.contains(ConnectivityResult.none)) {
+      return;
+    }
+
+    debugPrint('[ScheduleService] Clearing cache and syncing...');
+
+    // Очищаем кеш плейлистов для принудительной загрузки из API
+    await _cacheService.clearCache();
+
+    // Очищаем текущие плейлисты
+    _playlists = [];
+    notifyListeners();
+
+    await _syncPlaylists();
   }
 }

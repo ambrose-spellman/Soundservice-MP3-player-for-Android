@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/app_provider.dart';
 import '../constants/colors.dart';
+import '../widgets/loading_skeleton.dart';
 
 class AuthScreen extends StatefulWidget {
   const AuthScreen({super.key});
@@ -23,166 +24,179 @@ class _AuthScreenState extends State<AuthScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      decoration: const BoxDecoration(gradient: AppColors.accentGradient),
-      child: Scaffold(
-        backgroundColor: Colors.transparent,
-        resizeToAvoidBottomInset: true,
-        body: SafeArea(
-          child: SingleChildScrollView(
-            padding: EdgeInsets.only(
-              bottom: MediaQuery.of(context).viewInsets.bottom,
-            ),
-            child: Padding(
-              padding: const EdgeInsets.all(24.0),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  // Логотип/Иконка
-                  SizedBox(
-                    width: 160,
-                    height: 160,
-                    child: Padding(
-                      padding: const EdgeInsets.all(16.0),
-                      child: Image.asset(
-                        'assets/icon/main_logo.png',
-                        fit: BoxFit.contain,
+    return Consumer<AppProvider>(
+      builder: (context, provider, child) {
+        return Container(
+          decoration: const BoxDecoration(gradient: AppColors.accentGradient),
+          child: Scaffold(
+            backgroundColor: Colors.transparent,
+            resizeToAvoidBottomInset: true,
+            body: SafeArea(
+              child: SingleChildScrollView(
+                padding: EdgeInsets.only(
+                  bottom: MediaQuery.of(context).viewInsets.bottom,
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(24.0),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      // Логотип/Иконка
+                      SizedBox(
+                        width: 160,
+                        height: 160,
+                        child: Padding(
+                          padding: const EdgeInsets.all(16.0),
+                          child: Image.asset(
+                            'assets/icon/main_logo.png',
+                            fit: BoxFit.contain,
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
 
-                  const SizedBox(height: 32),
+                      const SizedBox(height: 32),
 
-                  // Заголовок
-                  // Логотип содержит надпись, поэтому текст не нужен
-                  const SizedBox(height: 8),
+                      // Заголовок
+                      const Text(
+                        'Добро пожаловать',
+                        style: TextStyle(
+                          fontSize: 28,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white,
+                        ),
+                        textAlign: TextAlign.center,
+                      ),
 
-                  const Text(
-                    'Введите код безопасности',
-                    style: TextStyle(fontSize: 16, color: Colors.white70),
-                    textAlign: TextAlign.center,
-                  ),
+                      const SizedBox(height: 8),
 
-                  const SizedBox(height: 48),
+                      const Text(
+                        'Введите код доступа для продолжения',
+                        style: TextStyle(fontSize: 16, color: Colors.white70),
+                        textAlign: TextAlign.center,
+                      ),
 
-                  // Поле ввода кода
-                  Consumer<AppProvider>(
-                    builder: (context, provider, child) {
-                      return Column(
-                        children: [
-                          TextField(
+                      const SizedBox(height: 48),
+
+                      // Поле ввода кода с скелетоном
+                      LoadingSkeleton(
+                        isLoading: provider.isLoading,
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: Colors.white.withOpacity(0.1),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: Colors.white.withOpacity(0.2),
+                              width: 1,
+                            ),
+                          ),
+                          child: TextField(
                             controller: _codeController,
                             focusNode: _codeFocusNode,
-                            maxLength: 6,
                             textAlign: TextAlign.center,
                             style: const TextStyle(
-                              fontSize: 24,
-                              fontWeight: FontWeight.bold,
+                              fontSize: 18,
+                              fontWeight: FontWeight.w600,
                               color: Colors.white,
-                              letterSpacing: 8,
+                              letterSpacing: 2,
                             ),
-                            decoration: InputDecoration(
-                              hintText: '______',
-                              hintStyle: const TextStyle(
+                            decoration: const InputDecoration(
+                              hintText: 'Введите код',
+                              hintStyle: TextStyle(
                                 color: Colors.white54,
-                                letterSpacing: 8,
+                                letterSpacing: 1,
                               ),
-                              counterText: '',
-                              filled: true,
-                              fillColor: Colors.white.withAlpha(
-                                (0.2 * 255).toInt(),
-                              ),
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(12),
-                                borderSide: BorderSide(
-                                  color: Colors.white70,
-                                  width: 2,
-                                ),
-                              ),
-                              enabledBorder: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(12),
-                                borderSide: BorderSide(
-                                  color: Colors.white70,
-                                  width: 2,
-                                ),
-                              ),
-                              focusedBorder: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(12),
-                                borderSide: BorderSide(
-                                  color: Colors.white,
-                                  width: 2,
-                                ),
-                              ),
-                              contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 20,
+                              border: InputBorder.none,
+                              contentPadding: EdgeInsets.symmetric(
+                                horizontal: 24,
                                 vertical: 16,
                               ),
                             ),
+                            maxLength: 6,
                             onChanged: (value) {
-                              // Автоматическая авторизация при вводе 6 символов
-                              if (value.length == 6) {
-                                _authenticate(value);
-                              }
-                            },
-                            textInputAction: TextInputAction.done,
-                            onSubmitted: (value) {
                               if (value.length == 6) {
                                 _authenticate(value);
                               }
                             },
                           ),
+                        ),
+                      ),
 
-                          const SizedBox(height: 16),
+                      const SizedBox(height: 24),
 
-                          // Удаляем кнопку входа и просто оставляем SizedBox(height: 16) между полем и ошибкой
-                          const SizedBox(height: 16),
-                          // Сообщение об ошибке
-                          if (provider.errorMessage != null) ...[
-                            Container(
-                              padding: const EdgeInsets.all(12),
-                              decoration: BoxDecoration(
-                                color: Colors.black.withAlpha(
-                                  (0.1 * 255).toInt(),
-                                ),
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: Text(
-                                provider.errorMessage!,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                                textAlign: TextAlign.center,
+                      // Кнопка входа
+                      LoadingSkeleton(
+                        isLoading: provider.isLoading,
+                        child: SizedBox(
+                          width: double.infinity,
+                          child: ElevatedButton(
+                            onPressed: provider.isLoading
+                                ? null
+                                : () => _authenticate(_codeController.text),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: Colors.white,
+                              foregroundColor: AppColors.accent,
+                              padding: const EdgeInsets.symmetric(vertical: 16),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
                               ),
                             ),
-                          ],
-                        ],
-                      );
-                    },
-                  ),
+                            child: const Text(
+                              'Войти',
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
 
-                  const SizedBox(height: 32),
-                ],
+                      if (provider.errorMessage != null) ...[
+                        const SizedBox(height: 16),
+                        Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: AppColors.error.withOpacity(0.1),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: AppColors.error.withOpacity(0.3),
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(
+                                Icons.error_outline,
+                                color: AppColors.error,
+                                size: 20,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  provider.errorMessage!,
+                                  style: const TextStyle(
+                                    color: AppColors.error,
+                                    fontSize: 14,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
               ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 
   void _authenticate(String code) {
-    final provider = context.read<AppProvider>();
-
-    if (code.length != 6) {
-      return;
+    if (code.length == 6) {
+      Provider.of<AppProvider>(context, listen: false).authenticate(code);
     }
-
-    // Убираем фокус с поля ввода
-    _codeFocusNode.unfocus();
-
-    // Авторизуемся
-    provider.authenticate(code.toUpperCase());
   }
 }

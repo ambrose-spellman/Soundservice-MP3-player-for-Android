@@ -10,6 +10,7 @@ class AppColors {
 
   // Дополнительные цвета
   static const Color surface = Color(0xFF1E1E1E); // Поверхность карточек
+  static const Color cardBackground = Color(0xFF1E1E1E); // Фон карточек
   static const Color divider = Color(0xFF2C2C2C); // Разделители
   static const Color error = Color(0xFFE57373); // Ошибка
   static const Color success = Color(0xFF81C784); // Успех
