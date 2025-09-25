@@ -306,7 +306,7 @@ class ScheduleService extends ChangeNotifier {
   }
 
   // Переключение на плейлист
-  void _switchToPlaylist(Playlist? playlist) {
+  Future<void> _switchToPlaylist(Playlist? playlist) async {
     debugPrint(
       '[ScheduleService] _switchToPlaylist called for: ${playlist?.name}',
     );
@@ -330,21 +330,58 @@ class ScheduleService extends ChangeNotifier {
     if (playlist != null) {
       debugPrint('[ScheduleService] Switching to playlist: ${playlist.name}');
 
-      // Сначала проверяем готовность плейлиста
-      _checkPlaylistReadiness(playlist).then((_) {
-        // После проверки готовности устанавливаем плейлист в аудиосервис
-        if (isPlaylistReadyToPlay(playlist.id)) {
-          debugPrint(
-            '[ScheduleService] Playlist ready, setting in audio service',
-          );
-          _audioService.setPlaylist(playlist);
+      // Проверяем готовность плейлиста
+      await _checkPlaylistReadiness(playlist);
+
+      final isReady = isPlaylistReadyToPlay(playlist.id);
+      final downloadedCount = getPlaylistDownloadedCount(playlist.id);
+
+      debugPrint(
+        '[ScheduleService] Playlist readiness: $isReady, downloaded: $downloadedCount',
+      );
+
+      if (isReady) {
+        // Плейлист готов - устанавливаем и начинаем воспроизведение
+        debugPrint(
+          '[ScheduleService] Playlist ready, setting in audio service',
+        );
+        await _audioService.setPlaylist(playlist);
+        await _audioService.play();
+      } else {
+        // Плейлист не готов - проверяем офлайн режим
+        final connectivityResult = await Connectivity().checkConnectivity();
+
+        if (connectivityResult.contains(ConnectivityResult.none)) {
+          // Офлайн режим - проверяем кеш
+          debugPrint('[ScheduleService] Offline mode, checking cache');
+
+          if (downloadedCount > 0) {
+            // Есть скачанные треки - устанавливаем плейлист и начинаем воспроизведение
+            debugPrint(
+              '[ScheduleService] Found cached tracks, starting playback',
+            );
+            await _audioService.setPlaylist(playlist);
+            await _audioService.play();
+          } else {
+            // Нет скачанных треков - показываем ошибку
+            debugPrint('[ScheduleService] No cached tracks available');
+            _notificationController.add('no_cached_tracks');
+          }
         } else {
-          debugPrint(
-            '[ScheduleService] Playlist not ready, starting progressive download',
-          );
-          startProgressiveDownload(playlist);
+          // Есть интернет - начинаем прогрессивное скачивание
+          debugPrint('[ScheduleService] Starting progressive download');
+          await startProgressiveDownload(playlist);
+
+          // Если есть хотя бы один скачанный трек, начинаем воспроизведение
+          if (downloadedCount > 0) {
+            debugPrint(
+              '[ScheduleService] Starting playback with available tracks',
+            );
+            await _audioService.setPlaylist(playlist);
+            await _audioService.play();
+          }
         }
-      });
+      }
     } else {
       debugPrint('[ScheduleService] No playlist, pausing audio');
       _audioService.pause();
@@ -1016,23 +1053,6 @@ class ScheduleService extends ChangeNotifier {
     }
   }
 
-  // Полная очистка кеша и синхронизация (для сброса приложения)
-  Future<void> clearCacheAndSync() async {
-    // Проверяем интернет соединение
-    final connectivityResult = await Connectivity().checkConnectivity();
-    if (connectivityResult.contains(ConnectivityResult.none)) {
-      return;
-    }
-
-    debugPrint('[ScheduleService] Clearing cache and syncing...');
-
-    // Очищаем кеш плейлистов для принудительной загрузки из API
-    await _cacheService.clearCache();
-
-    // Очищаем текущие плейлисты
-    _playlists = [];
-    notifyListeners();
-
-    await _syncPlaylists();
-  }
+  // Убираем метод clearCacheAndSync - он больше не нужен
+  // Future<void> clearCacheAndSync() async { ... }
 }

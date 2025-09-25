@@ -70,6 +70,11 @@ class AppRouter extends StatelessWidget {
           );
         }
 
+        // Переключение плейлистов - показываем скелетон плеера
+        if (provider.isPlaylistSwitching) {
+          return const LoadingSkeleton(isLoading: true, child: PlayerScreen());
+        }
+
         // Загрузка первых треков плейлиста - показываем скелетон плеера
         if (provider.isPlaylistLoading) {
           return const LoadingSkeleton(isLoading: true, child: PlayerScreen());

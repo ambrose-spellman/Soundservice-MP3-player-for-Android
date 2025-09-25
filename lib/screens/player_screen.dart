@@ -24,30 +24,23 @@ class PlayerScreen extends StatelessWidget {
             appBar: AppBar(
               backgroundColor: AppColors.primaryBackground,
               elevation: 0,
-              leading: IconButton(
-                icon: const Icon(
-                  Icons.arrow_back,
-                  color: AppColors.textPrimary,
+              // 1. Убираем стрелку назад - заменяем на логотип
+              leading: Padding(
+                padding: const EdgeInsets.all(8.0),
+                child: Image.asset(
+                  'assets/icon/app_icon.png',
+                  width: 32,
+                  height: 32,
                 ),
-                onPressed: () => Navigator.of(context).pop(),
               ),
-              title: Row(
-                children: [
-                  Image.asset(
-                    'assets/icon/main_logo.png',
-                    width: 32,
-                    height: 32,
-                  ),
-                  const SizedBox(width: 12),
-                  const Text(
-                    'Sound Service',
-                    style: TextStyle(
-                      color: AppColors.textPrimary,
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ],
+              // 2. Убираем overflow - упрощаем title
+              title: const Text(
+                'Sound Service',
+                style: TextStyle(
+                  color: AppColors.textPrimary,
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                ),
               ),
               actions: [
                 IconButton(
@@ -119,23 +112,23 @@ class PlayerScreen extends StatelessWidget {
           appBar: AppBar(
             backgroundColor: AppColors.primaryBackground,
             elevation: 0,
-            leading: IconButton(
-              icon: const Icon(Icons.arrow_back, color: AppColors.textPrimary),
-              onPressed: () => Navigator.of(context).pop(),
+            // 1. Убираем стрелку назад - заменяем на логотип
+            leading: Padding(
+              padding: const EdgeInsets.all(8.0),
+              child: Image.asset(
+                'assets/icon/app_icon.png',
+                width: 32,
+                height: 32,
+              ),
             ),
-            title: Row(
-              children: [
-                Image.asset('assets/icon/main_logo.png', width: 32, height: 32),
-                const SizedBox(width: 12),
-                const Text(
-                  'Sound Service',
-                  style: TextStyle(
-                    color: AppColors.textPrimary,
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ],
+            // 2. Убираем overflow - упрощаем title
+            title: const Text(
+              'Sound Service',
+              style: TextStyle(
+                color: AppColors.textPrimary,
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
+              ),
             ),
             actions: [
               IconButton(
@@ -205,16 +198,7 @@ class PlayerScreen extends StatelessWidget {
                                 audioService.playerState.processingState,
                           ),
 
-                          // Кнопка следующий трек
-                          IconButton(
-                            onPressed: () => audioService.next(),
-                            icon: const Icon(Icons.skip_next),
-                            iconSize: 32,
-                            color: AppColors.textPrimary,
-                            tooltip: 'Следующий трек',
-                          ),
-
-                          // Кнопка добавления в черный список
+                          // 3. Убираем кнопку следующий трек - оставляем только черный список
                           IconButton(
                             onPressed: () => _addToBlacklist(context),
                             icon: const Icon(Icons.block),
@@ -252,7 +236,15 @@ class PlayerScreen extends StatelessWidget {
 
   void _addToBlacklist(BuildContext context) {
     final provider = Provider.of<AppProvider>(context, listen: false);
+    final audioService = provider.scheduleService.audioService;
+
+    // Добавляем трек в черный список
     provider.addCurrentTrackToBlacklist();
+
+    // Останавливаем текущий трек и переключаемся на следующий
+    audioService.pause();
+    audioService.next();
+    audioService.play();
 
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(

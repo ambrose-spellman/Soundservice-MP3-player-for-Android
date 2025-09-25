@@ -13,6 +13,16 @@ class PlaylistsScreen extends StatefulWidget {
 
 class _PlaylistsScreenState extends State<PlaylistsScreen> {
   @override
+  void initState() {
+    super.initState();
+    // Обновляем статус кеша при открытии экрана
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final provider = Provider.of<AppProvider>(context, listen: false);
+      provider.scheduleService.refreshAllPlaylistsCacheStatus();
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppColors.primaryBackground,
@@ -79,18 +89,14 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
               );
             },
           ),
-          // Кнопка очистки кеша
-          IconButton(
-            icon: const Icon(Icons.clear_all, color: AppColors.textPrimary),
-            onPressed: () => _showClearCacheDialog(context),
-            tooltip: 'Очистить кеш',
-          ),
+          // Убираем кнопку очистки кеша
         ],
       ),
       body: Consumer<AppProvider>(
         builder: (context, provider, child) {
           final playlists = provider.playlists;
           final currentPlaylist = provider.currentPlaylist;
+          final scheduleService = provider.scheduleService;
 
           if (playlists.isEmpty) {
             return const Center(
@@ -109,11 +115,27 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
               final isCurrent = currentPlaylist?.id == playlist.id;
               final isActive = playlist.isActiveAt(DateTime.now());
 
+              // Получаем информацию о прогрессе скачивания
+              final downloadedCount = scheduleService
+                  .getPlaylistDownloadedCount(playlist.id);
+              final totalCount = playlist.tracks.length;
+              final progress = totalCount > 0
+                  ? downloadedCount / totalCount
+                  : 0.0;
+
               return Card(
                 margin: const EdgeInsets.only(bottom: 12),
+                // Обводка плейлиста как индикатор активности
                 color: isCurrent
                     ? AppColors.accent.withOpacity(0.2)
                     : AppColors.cardBackground,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  side: BorderSide(
+                    color: isCurrent ? AppColors.accent : Colors.transparent,
+                    width: 2,
+                  ),
+                ),
                 child: ListTile(
                   title: Text(
                     playlist.name,
@@ -127,6 +149,7 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
                   subtitle: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      // Время работы
                       Text(
                         '${playlist.startTime} - ${playlist.endTime}',
                         style: const TextStyle(
@@ -134,20 +157,63 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
                           fontSize: 12,
                         ),
                       ),
-                      if (isActive)
-                        const Text(
-                          'Активен сейчас',
+                      const SizedBox(height: 4),
+
+                      // Статус активности
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: isActive
+                              ? AppColors.accent.withOpacity(0.2)
+                              : AppColors.textSecondary.withOpacity(0.2),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          isActive ? 'Активен сейчас' : 'Не активен',
                           style: TextStyle(
-                            color: AppColors.accent,
-                            fontSize: 12,
+                            color: isActive
+                                ? AppColors.accent
+                                : AppColors.textSecondary,
+                            fontSize: 10,
                             fontWeight: FontWeight.bold,
                           ),
                         ),
+                      ),
+
+                      const SizedBox(height: 8),
+
+                      // Прогресс бар скачивания
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          // Только счетчик без процентов
+                          Text(
+                            'Скачано: $downloadedCount из $totalCount',
+                            style: const TextStyle(
+                              color: AppColors.textSecondary,
+                              fontSize: 11,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+
+                          // Прогресс бар
+                          LinearProgressIndicator(
+                            value: progress,
+                            backgroundColor: AppColors.textSecondary
+                                .withOpacity(0.2),
+                            valueColor: AlwaysStoppedAnimation<Color>(
+                              AppColors.accent,
+                            ),
+                            minHeight: 4,
+                          ),
+                        ],
+                      ),
                     ],
                   ),
-                  trailing: isCurrent
-                      ? const Icon(Icons.play_arrow, color: AppColors.accent)
-                      : null,
+                  // Убираем trailing полностью
                   onTap: () {
                     if (isActive || isCurrent) {
                       // Используем правильный метод
@@ -170,99 +236,5 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
         },
       ),
     );
-  }
-
-  // Диалог подтверждения очистки кеша
-  void _showClearCacheDialog(BuildContext context) {
-    showDialog(
-      context: context,
-      builder: (BuildContext context) {
-        return AlertDialog(
-          backgroundColor: AppColors.cardBackground,
-          title: const Text(
-            'Очистить кеш',
-            style: TextStyle(color: AppColors.textPrimary),
-          ),
-          content: const Text(
-            'Это действие удалит все скачанные треки и заново загрузит плейлисты с сервера. Продолжить?',
-            style: TextStyle(color: AppColors.textSecondary),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text(
-                'Отмена',
-                style: TextStyle(color: AppColors.textSecondary),
-              ),
-            ),
-            TextButton(
-              onPressed: () async {
-                Navigator.of(context).pop();
-                await _clearCache(context);
-              },
-              child: const Text(
-                'Очистить',
-                style: TextStyle(color: AppColors.accent),
-              ),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  // Очистка кеша
-  Future<void> _clearCache(BuildContext context) async {
-    final provider = Provider.of<AppProvider>(context, listen: false);
-
-    try {
-      // Показываем индикатор загрузки
-      showDialog(
-        context: context,
-        barrierDismissible: false,
-        builder: (BuildContext context) {
-          return const AlertDialog(
-            backgroundColor: AppColors.cardBackground,
-            content: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                CircularProgressIndicator(color: AppColors.accent),
-                SizedBox(width: 16),
-                Text(
-                  'Очистка кеша...',
-                  style: TextStyle(color: AppColors.textPrimary),
-                ),
-              ],
-            ),
-          );
-        },
-      );
-
-      await provider.clearCacheAndSync();
-
-      // Закрываем диалог загрузки
-      Navigator.of(context).pop();
-
-      // Показываем сообщение об успехе
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Кеш очищен успешно'),
-          backgroundColor: AppColors.accent,
-          duration: Duration(seconds: 2),
-        ),
-      );
-    } catch (e) {
-      // Закрываем диалог загрузки
-      Navigator.of(context).pop();
-
-      // Показываем ошибку
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Ошибка очистки кеша: $e'),
-          backgroundColor: Colors.red,
-          duration: const Duration(seconds: 3),
-        ),
-      );
-    }
   }
 }

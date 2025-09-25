@@ -267,6 +267,9 @@ class AudioPlayerService {
       // Уведомляем о начале воспроизведения трека
       onTrackStarted?.call(track.id);
 
+      // Обновляем localCoverPath для трека, если есть кешированная обложка
+      await _updateTrackCoverPath(track);
+
       debugPrint('[AudioService] Track set successfully');
     } catch (e) {
       debugPrint('[AudioService] Error setting track: $e');
@@ -274,6 +277,73 @@ class AudioPlayerService {
       if (_currentShuffledTracks.length > 1) {
         await next();
       }
+    }
+  }
+
+  // Обновление localCoverPath для трека
+  Future<void> _updateTrackCoverPath(Track track) async {
+    if (_cacheService == null || track.coverUrl == null) return;
+
+    try {
+      // Проверяем, есть ли уже локальная обложка
+      final dir = await getApplicationDocumentsDirectory();
+      final coverPath = join(dir.path, 'cover_cache', '${track.id}.jpg');
+      final coverFile = File(coverPath);
+
+      if (await coverFile.exists()) {
+        // Обновляем localCoverPath в треке
+        final trackIndex = _currentShuffledTracks.indexWhere(
+          (t) => t.id == track.id,
+        );
+        if (trackIndex != -1) {
+          final updatedTrack = Track(
+            id: track.id,
+            title: track.title,
+            artist: track.artist,
+            url: track.url,
+            localPath: track.localPath,
+            coverUrl: track.coverUrl,
+            localCoverPath: coverPath,
+            duration: track.duration,
+          );
+          _currentShuffledTracks[trackIndex] = updatedTrack;
+          debugPrint(
+            '[AudioService] Updated localCoverPath for track ${track.id}: $coverPath',
+          );
+        }
+      } else {
+        // Если локальной обложки нет, пытаемся скачать
+        final downloadedPath = await _cacheService!.downloadAndCacheCover(
+          track.coverUrl!,
+          track.id,
+        );
+        if (downloadedPath != null) {
+          // Обновляем localCoverPath в треке
+          final trackIndex = _currentShuffledTracks.indexWhere(
+            (t) => t.id == track.id,
+          );
+          if (trackIndex != -1) {
+            final updatedTrack = Track(
+              id: track.id,
+              title: track.title,
+              artist: track.artist,
+              url: track.url,
+              localPath: track.localPath,
+              coverUrl: track.coverUrl,
+              localCoverPath: downloadedPath,
+              duration: track.duration,
+            );
+            _currentShuffledTracks[trackIndex] = updatedTrack;
+            debugPrint(
+              '[AudioService] Downloaded and set localCoverPath for track ${track.id}: $downloadedPath',
+            );
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint(
+        '[AudioService] Error updating cover path for track ${track.id}: $e',
+      );
     }
   }
 

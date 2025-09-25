@@ -4,6 +4,7 @@ import '../../providers/app_provider.dart';
 import '../../constants/colors.dart';
 import '../../models/playlist.dart';
 import 'playlist_tracks_modal.dart';
+import 'track_cover.dart';
 
 class CurrentTrackInfo extends StatelessWidget {
   const CurrentTrackInfo({super.key});
@@ -42,6 +43,8 @@ class CurrentTrackInfo extends StatelessWidget {
                     fontSize: 16,
                     fontWeight: FontWeight.bold,
                   ),
+                  overflow: TextOverflow.ellipsis,
+                  maxLines: 1,
                 ),
               ),
             ),
@@ -57,75 +60,43 @@ class CurrentTrackInfo extends StatelessWidget {
             ),
             const SizedBox(height: 24),
 
-            // Обложка трека
-            Container(
-              width: 200,
-              height: 200,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(12),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.3),
-                    blurRadius: 20,
-                    offset: const Offset(0, 10),
+            // Обложка трека - используем TrackCover компонент
+            TrackCover(track: currentTrack, size: 200),
+            const SizedBox(height: 24),
+
+            // Информация о треке - добавляем overflow protection
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Column(
+                children: [
+                  Text(
+                    currentTrack.title,
+                    style: const TextStyle(
+                      color: AppColors.textPrimary,
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                    ),
+                    textAlign: TextAlign.center,
+                    overflow: TextOverflow.ellipsis,
+                    maxLines: 2,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    currentTrack.artist,
+                    style: const TextStyle(
+                      color: AppColors.textSecondary,
+                      fontSize: 16,
+                    ),
+                    textAlign: TextAlign.center,
+                    overflow: TextOverflow.ellipsis,
+                    maxLines: 1,
                   ),
                 ],
               ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: _buildTrackCover(currentTrack),
-              ),
-            ),
-            const SizedBox(height: 24),
-
-            // Информация о треке
-            Text(
-              currentTrack.title,
-              style: const TextStyle(
-                color: AppColors.textPrimary,
-                fontSize: 20,
-                fontWeight: FontWeight.bold,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 8),
-            Text(
-              currentTrack.artist,
-              style: const TextStyle(
-                color: AppColors.textSecondary,
-                fontSize: 16,
-              ),
-              textAlign: TextAlign.center,
             ),
           ],
         );
       },
-    );
-  }
-
-  Widget _buildTrackCover(Track track) {
-    // Проверяем, есть ли URL обложки
-    if (track.coverUrl != null && track.coverUrl!.isNotEmpty) {
-      return Image.network(
-        track.coverUrl!,
-        fit: BoxFit.cover,
-        errorBuilder: (context, error, stackTrace) {
-          return _buildDefaultCover();
-        },
-      );
-    } else {
-      return _buildDefaultCover();
-    }
-  }
-
-  Widget _buildDefaultCover() {
-    return Container(
-      color: AppColors.surface,
-      child: const Icon(
-        Icons.music_note,
-        size: 80,
-        color: AppColors.textSecondary,
-      ),
     );
   }
 
