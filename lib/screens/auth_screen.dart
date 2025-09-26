@@ -77,15 +77,19 @@ class _AuthScreenState extends State<AuthScreen> {
 
                       const SizedBox(height: 48),
 
-                      // Поле ввода кода с скелетоном
+                      // Поле ввода кода с скелетоном - оранжевый цвет на 10% темнее
                       LoadingSkeleton(
                         isLoading: provider.isLoading,
                         child: Container(
                           decoration: BoxDecoration(
-                            color: Colors.white.withOpacity(0.1),
+                            color: const Color(0xFFe85d04).withOpacity(
+                              0.3,
+                            ), // Оранжевый на 10% темнее с прозрачностью
                             borderRadius: BorderRadius.circular(12),
                             border: Border.all(
-                              color: Colors.white.withOpacity(0.2),
+                              color: const Color(
+                                0xFFe85d04,
+                              ).withOpacity(0.5), // Граница того же цвета
                               width: 1,
                             ),
                           ),
@@ -102,7 +106,7 @@ class _AuthScreenState extends State<AuthScreen> {
                             decoration: const InputDecoration(
                               hintText: 'Введите код',
                               hintStyle: TextStyle(
-                                color: Colors.white54,
+                                color: Colors.white70,
                                 letterSpacing: 1,
                               ),
                               border: InputBorder.none,
@@ -117,36 +121,6 @@ class _AuthScreenState extends State<AuthScreen> {
                                 _authenticate(value);
                               }
                             },
-                          ),
-                        ),
-                      ),
-
-                      const SizedBox(height: 24),
-
-                      // Кнопка входа
-                      LoadingSkeleton(
-                        isLoading: provider.isLoading,
-                        child: SizedBox(
-                          width: double.infinity,
-                          child: ElevatedButton(
-                            onPressed: provider.isLoading
-                                ? null
-                                : () => _authenticate(_codeController.text),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: Colors.white,
-                              foregroundColor: AppColors.accent,
-                              padding: const EdgeInsets.symmetric(vertical: 16),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                            ),
-                            child: const Text(
-                              'Войти',
-                              style: TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
                           ),
                         ),
                       ),

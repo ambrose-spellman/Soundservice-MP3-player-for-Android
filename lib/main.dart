@@ -40,34 +40,9 @@ class AppRouter extends StatelessWidget {
           return const SplashScreen();
         }
 
-        // Загрузка с API - показываем скелетон
-        if (provider.isApiLoading) {
-          return const LoadingSkeleton(
-            isLoading: true,
-            child: Scaffold(
-              backgroundColor: AppColors.primaryBackground,
-              body: Center(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    CircularProgressIndicator(
-                      valueColor: AlwaysStoppedAnimation<Color>(
-                        AppColors.accent,
-                      ),
-                    ),
-                    SizedBox(height: 16),
-                    Text(
-                      'Загрузка плейлистов...',
-                      style: TextStyle(
-                        color: AppColors.textSecondary,
-                        fontSize: 16,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
+        // Загрузка после авторизации - показываем скелетон плеера
+        if (provider.isPlaylistLoading || provider.isSkeletonLoading) {
+          return const LoadingSkeleton(isLoading: true, child: PlayerScreen());
         }
 
         // Переключение плейлистов - показываем скелетон плеера
@@ -75,12 +50,7 @@ class AppRouter extends StatelessWidget {
           return const LoadingSkeleton(isLoading: true, child: PlayerScreen());
         }
 
-        // Загрузка первых треков плейлиста - показываем скелетон плеера
-        if (provider.isPlaylistLoading) {
-          return const LoadingSkeleton(isLoading: true, child: PlayerScreen());
-        }
-
-        // Обычная загрузка
+        // Обычная загрузка - показываем простой лоадер
         if (provider.isLoading) {
           return const Scaffold(
             backgroundColor: AppColors.primaryBackground,

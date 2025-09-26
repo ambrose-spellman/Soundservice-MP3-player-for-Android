@@ -384,22 +384,7 @@ class AppProvider extends ChangeNotifier {
   // Авторизация по коду
   Future<bool> authenticate(String code) async {
     _setLoading(true);
-
-    // Запускаем таймаут для обычного лоадера на 10 секунд
-    Timer? loadingTimer;
-    loadingTimer = Timer(const Duration(seconds: 10), () {
-      _setLoading(false);
-      debugPrint('[AppProvider] Loading timeout after 10 seconds');
-    });
-
-    // Запускаем фиксированный скелетон на 5 секунд
-    _skeletonTimer?.cancel(); // Отменяем предыдущий таймер если есть
-    _isSkeletonLoading = true;
-    _skeletonTimer = Timer(const Duration(seconds: 5), () {
-      _isSkeletonLoading = false;
-      debugPrint('[AppProvider] Skeleton timeout after 5 seconds');
-      notifyListeners();
-    });
+    _isInitialLoading = true; // Показываем splash screen
 
     try {
       final success = await _scheduleService.initialize(code);
@@ -408,6 +393,19 @@ class AppProvider extends ChangeNotifier {
         _authCode = code;
         _isAuthenticated = true;
         _playlists = _scheduleService.playlists;
+
+        // Переходим к скелетону плеера
+        _isInitialLoading = false;
+        _isSkeletonLoading = true;
+        _setLoading(false);
+
+        // Запускаем таймер для скелетона на 5 секунд
+        _skeletonTimer?.cancel();
+        _skeletonTimer = Timer(const Duration(seconds: 5), () {
+          _isSkeletonLoading = false;
+          debugPrint('[AppProvider] Skeleton timeout after 5 seconds');
+          notifyListeners();
+        });
 
         // Сначала пытаемся найти активный плейлист по расписанию
         Playlist? active = getActivePlaylistForTime(DateTime.now());
@@ -418,7 +416,7 @@ class AppProvider extends ChangeNotifier {
             '[AppProvider] Set active playlist by schedule: ${active.name}',
           );
 
-          // Убираем _isPlaylistLoading = true - скелетон работает по таймеру
+          // Устанавливаем плейлист в аудиосервис
           await _scheduleService.audioService.setPlaylist(active);
         } else if (_playlists.isNotEmpty) {
           // Если нет активного по расписанию, берем первый плейлист
@@ -428,7 +426,7 @@ class AppProvider extends ChangeNotifier {
             '[AppProvider] Set first playlist as current: ${_playlists.first.name}',
           );
 
-          // Убираем _isPlaylistLoading = true - скелетон работает по таймеру
+          // Устанавливаем плейлист в аудиосервис
           await _scheduleService.audioService.setPlaylist(_playlists.first);
         } else {
           _currentPlaylist = null;
@@ -440,15 +438,11 @@ class AppProvider extends ChangeNotifier {
         final prefs = await SharedPreferences.getInstance();
         await prefs.setString('auth_code', code);
 
-        // Отменяем таймаут лоадера
-        loadingTimer?.cancel();
-        _setLoading(false);
-
         notifyListeners();
         return true;
       } else {
         _setError('Не удалось загрузить плейлисты, проверьте подключение');
-        loadingTimer?.cancel();
+        _isInitialLoading = false;
         _setLoading(false);
         return false;
       }
@@ -466,7 +460,7 @@ class AppProvider extends ChangeNotifier {
         _setError('Ошибка авторизации: $e');
       }
 
-      loadingTimer?.cancel();
+      _isInitialLoading = false;
       _setLoading(false);
       return false;
     }
