@@ -3,7 +3,7 @@ import 'package:provider/provider.dart';
 import '../constants/colors.dart';
 import '../providers/app_provider.dart';
 import '../screens/player/play_pause_button.dart';
-import '../screens/player/player_progress_bar.dart';
+import '../screens/player/streaming_player_progress_bar.dart'; // Импортируем новый виджет
 import '../screens/player/current_track_info.dart';
 import '../screens/player/logout_dialog.dart';
 import '../screens/playlists_screen.dart';
@@ -169,9 +169,9 @@ class PlayerScreen extends StatelessWidget {
                       const SizedBox(height: 32),
 
                       // Прогресс бар
-                      PlayerProgressBar(
-                        position: audioService.position,
-                        duration: audioService.duration,
+                      StreamingPlayerProgressBar(
+                        positionStream: audioService.positionStream,
+                        durationStream: audioService.durationStream,
                         onSeek: (position) => audioService.seek(position),
                       ),
                       const SizedBox(height: 32),
