@@ -1,9 +1,9 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'providers/app_provider.dart';
 import 'constants/colors.dart';
 import 'screens/auth_screen.dart';
-import 'screens/player_screen.dart';
+import 'screens/navigation_panel.dart';
 import 'widgets/splash_screen.dart';
 import 'widgets/loading_skeleton.dart';
 
@@ -42,12 +42,12 @@ class AppRouter extends StatelessWidget {
 
         // Загрузка после авторизации - показываем скелетон плеера
         if (provider.isPlaylistLoading || provider.isSkeletonLoading) {
-          return const LoadingSkeleton(isLoading: true, child: PlayerScreen());
+          return const LoadingSkeleton(isLoading: true, child: NavigationPanel());
         }
 
         // Переключение плейлистов - показываем скелетон плеера
         if (provider.isPlaylistSwitching) {
-          return const LoadingSkeleton(isLoading: true, child: PlayerScreen());
+          return const LoadingSkeleton(isLoading: true, child: NavigationPanel());
         }
 
         // Обычная загрузка - показываем простой лоадер
@@ -63,7 +63,7 @@ class AppRouter extends StatelessWidget {
         }
 
         if (provider.isAuthenticated) {
-          return const PlayerScreen();
+          return const NavigationPanel();
         }
 
         return const AuthScreen();

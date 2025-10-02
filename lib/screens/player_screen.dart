@@ -3,7 +3,7 @@ import 'package:provider/provider.dart';
 import '../constants/colors.dart';
 import '../providers/app_provider.dart';
 import '../screens/player/play_pause_button.dart';
-import '../screens/player/streaming_player_progress_bar.dart'; // Импортируем новый виджет
+import '../screens/player/streaming_player_progress_bar.dart'; // Используем потоковый прогресс-бар
 import '../screens/player/current_track_info.dart';
 import '../screens/player/logout_dialog.dart';
 import '../screens/playlists_screen.dart';
@@ -16,6 +16,7 @@ class PlayerScreen extends StatelessWidget {
     return Consumer<AppProvider>(
       builder: (context, provider, child) {
         final audioService = provider.scheduleService.audioService;
+        final isPlaylistSwitching = provider.isPlaylistSwitching;
 
         // Показываем сообщение об отсутствии интернета и треков
         if (provider.isOfflineMode && provider.errorMessage != null) {
@@ -24,7 +25,6 @@ class PlayerScreen extends StatelessWidget {
             appBar: AppBar(
               backgroundColor: AppColors.primaryBackground,
               elevation: 0,
-              // 1. Убираем стрелку назад - заменяем на логотип
               leading: Padding(
                 padding: const EdgeInsets.all(8.0),
                 child: Image.asset(
@@ -33,7 +33,6 @@ class PlayerScreen extends StatelessWidget {
                   height: 32,
                 ),
               ),
-              // 2. Убираем overflow - упрощаем title
               title: const Text(
                 'Sound Service',
                 style: TextStyle(
@@ -43,11 +42,6 @@ class PlayerScreen extends StatelessWidget {
                 ),
               ),
               actions: [
-                IconButton(
-                  icon: const Icon(Icons.refresh, color: AppColors.textPrimary),
-                  onPressed: () => _refreshPlaylists(context),
-                  tooltip: 'Обновить',
-                ),
                 IconButton(
                   icon: const Icon(Icons.logout, color: AppColors.textPrimary),
                   onPressed: () => _showLogoutDialog(context),
@@ -87,9 +81,15 @@ class PlayerScreen extends StatelessWidget {
                     ),
                     const SizedBox(height: 32),
                     ElevatedButton.icon(
-                      onPressed: () => _refreshPlaylists(context),
-                      icon: const Icon(Icons.refresh),
-                      label: const Text('Попробовать снова'),
+                      onPressed: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (context) => const PlaylistsScreen(),
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.queue_music),
+                      label: const Text('Открыть плейлисты'),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: AppColors.accent,
                         foregroundColor: AppColors.textPrimary,
@@ -112,7 +112,6 @@ class PlayerScreen extends StatelessWidget {
           appBar: AppBar(
             backgroundColor: AppColors.primaryBackground,
             elevation: 0,
-            // 1. Убираем стрелку назад - заменяем на логотип
             leading: Padding(
               padding: const EdgeInsets.all(8.0),
               child: Image.asset(
@@ -121,7 +120,6 @@ class PlayerScreen extends StatelessWidget {
                 height: 32,
               ),
             ),
-            // 2. Убираем overflow - упрощаем title
             title: const Text(
               'Sound Service',
               style: TextStyle(
@@ -146,11 +144,6 @@ class PlayerScreen extends StatelessWidget {
                 tooltip: 'Плейлисты',
               ),
               IconButton(
-                icon: const Icon(Icons.refresh, color: AppColors.textPrimary),
-                onPressed: () => _refreshPlaylists(context),
-                tooltip: 'Обновить',
-              ),
-              IconButton(
                 icon: const Icon(Icons.logout, color: AppColors.textPrimary),
                 onPressed: () => _showLogoutDialog(context),
                 tooltip: 'Выйти',
@@ -168,46 +161,58 @@ class PlayerScreen extends StatelessWidget {
                       const CurrentTrackInfo(),
                       const SizedBox(height: 32),
 
-                      // Прогресс бар
-                      StreamingPlayerProgressBar(
-                        positionStream: audioService.positionStream,
-                        durationStream: audioService.durationStream,
-                        onSeek: (position) => audioService.seek(position),
-                      ),
-                      const SizedBox(height: 32),
+                      // Прогресс бар - показываем только если не переключаемся
+                      if (!isPlaylistSwitching) ...[
+                        StreamingPlayerProgressBar(
+                          positionStream: audioService.positionStream,
+                          durationStream: audioService.durationStream,
+                          onSeek: (position) => audioService.seek(position),
+                        ),
+                        const SizedBox(height: 32),
+                      ],
 
-                      // Кнопки управления
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                        children: [
-                          // Кнопка предыдущий трек
-                          IconButton(
-                            onPressed: () => audioService.previous(),
-                            icon: const Icon(Icons.skip_previous),
-                            iconSize: 32,
-                            color: AppColors.textPrimary,
-                            tooltip: 'Предыдущий трек',
-                          ),
+                      // Кнопки управления - показываем только если не переключаемся
+                      if (!isPlaylistSwitching) ...[
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                          children: [
+                            // Кнопка предыдущий трек
+                            IconButton(
+                              onPressed: () => audioService.previous(),
+                              icon: const Icon(Icons.skip_previous),
+                              iconSize: 32,
+                              color: AppColors.textPrimary,
+                              tooltip: 'Предыдущий трек',
+                            ),
 
-                          // Кнопка плей/пауза
-                          PlayPauseButton(
-                            audioService: audioService,
-                            onPlay: () => audioService.play(),
-                            onPause: () => audioService.pause(),
-                            processingState:
-                                audioService.playerState.processingState,
-                          ),
+                            // Кнопка плей/пауза
+                            PlayPauseButton(
+                              audioService: audioService,
+                              onPlay: () => audioService.play(),
+                              onPause: () => audioService.pause(),
+                              processingState:
+                                  audioService.playerState.processingState,
+                            ),
 
-                          // 3. Убираем кнопку следующий трек - оставляем только черный список
-                          IconButton(
-                            onPressed: () => _addToBlacklist(context),
-                            icon: const Icon(Icons.block),
-                            iconSize: 32,
-                            color: AppColors.textPrimary,
-                            tooltip: 'Добавить в черный список',
+                            // Кнопка добавления в черный список
+                            IconButton(
+                              onPressed: () => _addToBlacklist(context),
+                              icon: const Icon(Icons.block),
+                              iconSize: 32,
+                              color: AppColors.textPrimary,
+                              tooltip: 'Добавить в черный список',
+                            ),
+                          ],
+                        ),
+                      ] else ...[
+                        // Показываем индикатор загрузки при переключении
+                        const SizedBox(height: 32),
+                        const CircularProgressIndicator(
+                          valueColor: AlwaysStoppedAnimation<Color>(
+                            AppColors.accent,
                           ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -217,21 +222,6 @@ class PlayerScreen extends StatelessWidget {
         );
       },
     );
-  }
-
-  void _refreshPlaylists(BuildContext context) async {
-    final provider = Provider.of<AppProvider>(context, listen: false);
-    await provider.refreshPlaylists();
-
-    if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Плейлисты обновлены'),
-          backgroundColor: AppColors.accent,
-          duration: Duration(seconds: 2),
-        ),
-      );
-    }
   }
 
   void _addToBlacklist(BuildContext context) {

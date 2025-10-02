@@ -16,6 +16,12 @@ class CurrentTrackInfo extends StatelessWidget {
         final audioService = provider.scheduleService.audioService;
         final currentTrack = audioService.currentTrack;
         final currentPlaylist = provider.currentPlaylist;
+        final isPlaylistSwitching = provider.isPlaylistSwitching;
+
+        // Если переключаемся между плейлистами, показываем fallback
+        if (isPlaylistSwitching) {
+          return _buildSwitchingState(currentPlaylist);
+        }
 
         if (currentTrack == null || currentPlaylist == null) {
           return const SizedBox.shrink();
@@ -60,11 +66,11 @@ class CurrentTrackInfo extends StatelessWidget {
             ),
             const SizedBox(height: 24),
 
-            // Обложка трека - используем TrackCover компонент
+            // Обложка трека
             TrackCover(track: currentTrack, size: 200),
             const SizedBox(height: 24),
 
-            // Информация о треке - добавляем overflow protection
+            // Информация о треке
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Column(
@@ -97,6 +103,101 @@ class CurrentTrackInfo extends StatelessWidget {
           ],
         );
       },
+    );
+  }
+
+  Widget _buildSwitchingState(Playlist? currentPlaylist) {
+    return Column(
+      children: [
+        // Название плейлиста (если есть)
+        if (currentPlaylist != null) ...[
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            decoration: BoxDecoration(
+              color: AppColors.accent.withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Text(
+              currentPlaylist.name,
+              style: const TextStyle(
+                color: AppColors.accent,
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+              ),
+              overflow: TextOverflow.ellipsis,
+              maxLines: 1,
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          // Время расписания
+          Text(
+            '${currentPlaylist.startTime} - ${currentPlaylist.endTime}',
+            style: const TextStyle(
+              color: AppColors.textSecondary,
+              fontSize: 14,
+            ),
+          ),
+          const SizedBox(height: 24),
+        ],
+
+        // Fallback обложка
+        _buildFallbackCover(),
+        const SizedBox(height: 24),
+
+        // Fallback информация о треке
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Column(
+            children: [
+              Text(
+                'Загрузка плейлиста...',
+                style: const TextStyle(
+                  color: AppColors.textPrimary,
+                  fontSize: 20,
+                  fontWeight: FontWeight.bold,
+                ),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 16),
+              // Показываем только индикатор загрузки
+              const SizedBox(
+                width: 24,
+                height: 24,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  valueColor: AlwaysStoppedAnimation<Color>(AppColors.accent),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildFallbackCover() {
+    return Center(
+      child: Container(
+        width: 200,
+        height: 200,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(20),
+          color: AppColors.surface,
+          boxShadow: [
+            BoxShadow(
+              color: AppColors.accent.withAlpha((0.3 * 255).toInt()),
+              blurRadius: 20,
+              offset: const Offset(0, 10),
+            ),
+          ],
+        ),
+        child: const Icon(
+          Icons.music_note,
+          size: 80,
+          color: AppColors.textSecondary,
+        ),
+      ),
     );
   }
 
