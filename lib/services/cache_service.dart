@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:async';
 import 'package:path/path.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
@@ -10,6 +11,16 @@ import '../models/playlist.dart';
 class CacheService {
   static Database? _database;
   static const String _tableName = 'playlists';
+
+  // Map для отслеживания текущих скачиваний треков
+  final Map<int, bool> _downloadingTracks = {}; // trackId -> isDownloading
+
+  // Stream для уведомления об изменении статуса скачивания
+  final StreamController<Map<int, bool>> _downloadStatusController =
+      StreamController<Map<int, bool>>.broadcast();
+
+  Stream<Map<int, bool>> get downloadStatusStream =>
+      _downloadStatusController.stream;
 
   Future<Database> get database async {
     if (_database != null) return _database!;
@@ -105,16 +116,21 @@ class CacheService {
     int trackId, {
     int maxRetries = 3,
   }) async {
+    // Проверяем, скачан ли уже файл
+    final dir = await getApplicationDocumentsDirectory();
+    final filePath = join(dir.path, 'audio_cache', '$trackId.mp3');
+    final file = File(filePath);
+
+    if (await file.exists()) {
+      return filePath;
+    }
+
+    // Помечаем трек как скачиваемый
+    _downloadingTracks[trackId] = true;
+    _downloadStatusController.add(Map.from(_downloadingTracks));
+
     for (int attempt = 1; attempt <= maxRetries; attempt++) {
       try {
-        final dir = await getApplicationDocumentsDirectory();
-        final filePath = join(dir.path, 'audio_cache', '$trackId.mp3');
-        final file = File(filePath);
-
-        if (await file.exists()) {
-          return filePath;
-        }
-
         // Создаём папку, если нужно
         await file.parent.create(recursive: true);
 
@@ -127,6 +143,9 @@ class CacheService {
 
         // Проверяем, что файл скачался
         if (await file.exists() && await file.length() > 0) {
+          // Убираем трек из списка скачиваемых
+          _downloadingTracks.remove(trackId);
+          _downloadStatusController.add(Map.from(_downloadingTracks));
           return filePath;
         } else {
           throw Exception('Файл не скачался или пустой');
@@ -137,12 +156,19 @@ class CacheService {
           debugPrint(
             'Не удалось скачать аудио $trackId после $maxRetries попыток',
           );
+          // Убираем трек из списка скачиваемых
+          _downloadingTracks.remove(trackId);
+          _downloadStatusController.add(Map.from(_downloadingTracks));
           return null;
         }
         // Ждем перед следующей попыткой
         await Future.delayed(Duration(seconds: attempt * 2));
       }
     }
+
+    // Убираем трек из списка скачиваемых
+    _downloadingTracks.remove(trackId);
+    _downloadStatusController.add(Map.from(_downloadingTracks));
     return null;
   }
 
@@ -262,5 +288,20 @@ class CacheService {
       debugPrint('[CacheService] Error getting all local files: $e');
       return [];
     }
+  }
+
+  // Проверка, скачивается ли трек в данный момент
+  bool isTrackDownloading(int trackId) {
+    return _downloadingTracks[trackId] ?? false;
+  }
+
+  // Получение всех скачиваемых треков
+  Map<int, bool> getDownloadingTracks() {
+    return Map.from(_downloadingTracks);
+  }
+
+  // Очистка ресурсов
+  void dispose() {
+    _downloadStatusController.close();
   }
 }

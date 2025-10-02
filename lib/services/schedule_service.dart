@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:ntp/ntp.dart';
+import 'timezone_service.dart';
 
 class ScheduleService extends ChangeNotifier {
   final ApiService _apiService = ApiService();
@@ -257,20 +258,26 @@ class ScheduleService extends ChangeNotifier {
     _playlists = await _cacheService.getCachedPlaylists();
   }
 
-  // Запуск таймера расписания (проверка каждую минуту)
+  // Запуск таймера расписания (ОТКЛЮЧЕНО - переключение только при запуске/обновлении)
   void _startScheduleTimer() {
+    // УБРАНО: Автоматическое переключение по таймеру
+    // Теперь расписание проверяется только:
+    // 1. При запуске приложения (initialize)
+    // 2. При обновлении пользователем (refreshPlaylists)
     _scheduleTimer?.cancel();
-    _scheduleTimer = Timer.periodic(const Duration(minutes: 1), (timer) {
-      _checkAndSwitchPlaylist();
-    });
+    debugPrint(
+      '[ScheduleService] Schedule timer disabled - no automatic switching',
+    );
   }
 
-  // Запуск таймера синхронизации (каждые 10 минут)
+  // Запуск таймера синхронизации (ОТКЛЮЧЕНО - синхронизация только по кнопке)
   void _startSyncTimer() {
+    // УБРАНО: Автоматическая синхронизация каждые 10 минут
+    // Теперь синхронизация происходит только при нажатии кнопки "Обновить"
     _syncTimer?.cancel();
-    _syncTimer = Timer.periodic(const Duration(minutes: 10), (timer) async {
-      await _syncPlaylists();
-    });
+    debugPrint(
+      '[ScheduleService] Sync timer disabled - sync only on user request',
+    );
   }
 
   // Проверка и переключение плейлиста
@@ -441,7 +448,24 @@ class ScheduleService extends ChangeNotifier {
         }
       }
 
-      // Создаем обновленный трек с правильным локальным путем
+      // Проверяем, есть ли локальная обложка
+      String? localCoverPath = track.localCoverPath;
+      if (localCoverPath == null || localCoverPath.isEmpty) {
+        try {
+          final dir = await getApplicationDocumentsDirectory();
+          final coverPath = join(dir.path, 'cover_cache', '${track.id}.jpg');
+          final coverFile = File(coverPath);
+          if (await coverFile.exists()) {
+            localCoverPath = coverPath;
+          }
+        } catch (e) {
+          debugPrint(
+            '[ScheduleService] Error checking cover for track ${track.id}: $e',
+          );
+        }
+      }
+
+      // Создаем обновленный трек с правильным локальным путем И обложкой
       final updatedTrack = Track(
         id: track.id,
         title: track.title,
@@ -449,6 +473,7 @@ class ScheduleService extends ChangeNotifier {
         url: track.url,
         localPath: localPath,
         coverUrl: track.coverUrl,
+        localCoverPath: localCoverPath,
         duration: track.duration,
       );
 
@@ -557,14 +582,11 @@ class ScheduleService extends ChangeNotifier {
       // Загружаем новые плейлисты с сервера
       await _loadPlaylistsFromApi();
 
-      // Проверяем и переключаемся только если пользователь не выбрал плейлист
-      if (!_isUserSelectedPlaylist) {
-        _checkAndSwitchPlaylist();
-      } else {
-        debugPrint(
-          '[ScheduleService] Skipping automatic playlist check - user has selected playlist',
-        );
-      }
+      // УБРАНО: Автоматическое переключение плейлистов при синхронизации
+      // Синхронизация теперь только обновляет данные, но не переключает плейлисты
+      debugPrint(
+        '[ScheduleService] Playlists synced, but not switching automatically',
+      );
     } catch (e) {
       debugPrint('[ScheduleService] Ошибка синхронизации: $e');
       // Ошибка синхронизации - продолжаем работать с кэшем
@@ -767,14 +789,27 @@ class ScheduleService extends ChangeNotifier {
       final ntpTime = await NTP.now();
       _serverTimeDelta = ntpTime.difference(DateTime.now());
       debugPrint('[NTP] Server time: $ntpTime, delta: $_serverTimeDelta');
+
+      // Логируем информацию о часовых поясах
+      TimezoneService.logTimezoneInfo();
     } catch (e) {
       debugPrint('[NTP] Error syncing time: $e');
       _serverTimeDelta = null;
     }
   }
 
-  DateTime getNowSynced() =>
-      DateTime.now().add(_serverTimeDelta ?? Duration.zero);
+  DateTime getNowSynced() {
+    // Если NTP синхронизация не удалась, используем TimezoneService
+    if (_serverTimeDelta == null) {
+      debugPrint('[ScheduleService] Using TimezoneService for time sync');
+      return TimezoneService.getServerTime();
+    }
+
+    // Используем NTP синхронизированное время
+    final ntpTime = DateTime.now().add(_serverTimeDelta!);
+    debugPrint('[ScheduleService] Using NTP synced time: $ntpTime');
+    return ntpTime;
+  }
 
   // Новая логика прогрессивной загрузки
   Future<void> startProgressiveDownload(Playlist playlist) async {
@@ -813,7 +848,7 @@ class ScheduleService extends ChangeNotifier {
 
     notifyListeners();
 
-    // Если плейлист еще не готов, скачиваем недостающие треки
+    // Если плейлист еще не готов, скачиваем первые 2 трека
     final downloadedCount = _playlistDownloadedCount[playlist.id] ?? 0;
     debugPrint('[ScheduleService] Current downloaded count: $downloadedCount');
 
@@ -827,6 +862,10 @@ class ScheduleService extends ChangeNotifier {
           await _downloadNextTrack(playlist.id);
         }
       }
+    } else {
+      debugPrint(
+        '[ScheduleService] Playlist already has enough tracks to start',
+      );
     }
   }
 
@@ -838,6 +877,9 @@ class ScheduleService extends ChangeNotifier {
     if (shuffledTracks == null ||
         _currentDownloadingTrackIndex >= shuffledTracks.length) {
       debugPrint('[ScheduleService] Все треки плейлиста $playlistId скачаны');
+      _isDownloading = false;
+      _currentDownloadingPlaylist = null;
+      notifyListeners();
       return;
     }
 
@@ -855,8 +897,11 @@ class ScheduleService extends ChangeNotifier {
       }
     }
 
-    debugPrint('[ScheduleService] Скачиваем трек: ${track.title}');
+    debugPrint(
+      '[ScheduleService] Скачиваем трек ${_currentDownloadingTrackIndex + 1}/${shuffledTracks.length}: ${track.title}',
+    );
 
+    // Скачиваем трек (аудио)
     String? localPath;
     int retryCount = 0;
     const maxRetries = 2;
@@ -897,9 +942,27 @@ class ScheduleService extends ChangeNotifier {
       );
     }
 
+    // Скачиваем обложку трека
+    if (track.coverUrl != null && track.coverUrl!.isNotEmpty) {
+      try {
+        debugPrint('[ScheduleService] Скачиваем обложку для ${track.title}');
+        await _cacheService.downloadAndCacheCover(track.coverUrl!, track.id);
+        debugPrint(
+          '[ScheduleService] Обложка для ${track.title} успешно скачана',
+        );
+      } catch (e) {
+        debugPrint(
+          '[ScheduleService] Ошибка скачивания обложки для ${track.title}: $e',
+        );
+      }
+    }
+
     _currentDownloadingTrackIndex++;
     _playlistDownloadedCount[playlistId] =
         (_playlistDownloadedCount[playlistId] ?? 0) + 1;
+
+    // Обновляем плейлист с новыми локальными путями
+    await _updatePlaylistDownloadProgress(playlistId);
 
     // Уведомляем об обновлении прогресса
     _downloadProgressController.add(Map.from(_playlistDownloadedCount));
@@ -923,6 +986,7 @@ class ScheduleService extends ChangeNotifier {
 
     if (playlist.id != -1) {
       final downloadedCount = _playlistDownloadedCount[playlistId] ?? 0;
+
       if (downloadedCount >= 2 && !_playlistReadyToPlay[playlistId]!) {
         debugPrint(
           '[ScheduleService] Playlist ${playlist.name} is now ready with $downloadedCount tracks',
@@ -962,14 +1026,49 @@ class ScheduleService extends ChangeNotifier {
   }
 
   // Обработка начала воспроизведения трека
-  void onTrackStarted(int playlistId) {
-    debugPrint('[ScheduleService] Track started for playlist $playlistId');
-    if (_currentDownloadingPlaylist?.id == playlistId && !_isDownloadPaused) {
+  void onTrackStarted(int trackId) {
+    debugPrint('[ScheduleService] Track started: $trackId');
+
+    // Находим плейлист, к которому принадлежит трек
+    Playlist? playlist;
+    for (final p in _playlists) {
+      if (p.tracks.any((track) => track.id == trackId)) {
+        playlist = p;
+        break;
+      }
+    }
+
+    if (playlist == null) {
+      debugPrint('[ScheduleService] Playlist not found for track $trackId');
+      return;
+    }
+
+    debugPrint('[ScheduleService] Track started for playlist ${playlist.name}');
+
+    // Проверяем, нужно ли продолжить загрузку
+    final downloadedCount = _playlistDownloadedCount[playlist.id] ?? 0;
+    final totalCount = playlist.tracks.length;
+
+    debugPrint('[ScheduleService] Downloaded: $downloadedCount/$totalCount');
+
+    // Если еще не все треки скачаны, продолжаем загрузку
+    if (downloadedCount < totalCount) {
+      debugPrint('[ScheduleService] Continuing progressive download');
+
+      // Устанавливаем текущий загружаемый плейлист
+      _currentDownloadingPlaylist = playlist;
+      _isDownloading = true;
+      _isDownloadPaused = false;
+
       // Скачиваем следующий трек в фоне
+      _downloadNextTrack(playlist.id);
+    } else {
       debugPrint(
-        '[ScheduleService] Starting background download for next track',
+        '[ScheduleService] All tracks downloaded (${downloadedCount}/${totalCount})',
       );
-      _downloadNextTrack(playlistId);
+      _isDownloading = false;
+      _currentDownloadingPlaylist = null;
+      notifyListeners();
     }
   }
 

@@ -44,30 +44,30 @@ class PlayPauseButton extends StatelessWidget {
             // Проверяем есть ли текущий трек
             final hasCurrentTrack = audioService.currentTrack != null;
 
-            // Показываем прелоадер если плейлист не готов, нет трека или идет загрузка
-            final shouldShowLoader =
-                !isPlaylistReady || !hasCurrentTrack || isLoading;
+            // Кнопка доступна только если плейлист готов, есть трек и не идет загрузка
+            final isButtonEnabled =
+                isPlaylistReady && hasCurrentTrack && !isLoading;
 
             return Container(
               width: 80,
               height: 80,
               decoration: BoxDecoration(
-                gradient: shouldShowLoader
-                    ? LinearGradient(
+                gradient: isButtonEnabled
+                    ? AppColors.accentGradient
+                    : LinearGradient(
                         colors: [
                           AppColors.surface,
                           AppColors.surface.withValues(alpha: 0.8),
                         ],
                         begin: Alignment.topLeft,
                         end: Alignment.bottomRight,
-                      )
-                    : AppColors.accentGradient,
+                      ),
                 borderRadius: BorderRadius.circular(40),
                 boxShadow: [
                   BoxShadow(
-                    color: shouldShowLoader
-                        ? AppColors.surface.withAlpha((0.4 * 255).toInt())
-                        : AppColors.accent.withAlpha((0.4 * 255).toInt()),
+                    color: isButtonEnabled
+                        ? AppColors.accent.withAlpha((0.4 * 255).toInt())
+                        : AppColors.surface.withAlpha((0.4 * 255).toInt()),
                     blurRadius: 15,
                     spreadRadius: 2,
                   ),
@@ -77,12 +77,19 @@ class PlayPauseButton extends StatelessWidget {
                 color: Colors.transparent,
                 child: InkWell(
                   borderRadius: BorderRadius.circular(40),
-                  onTap: shouldShowLoader
-                      ? null
-                      : (isPlaying ? onPause : onPlay),
+                  onTap: isButtonEnabled
+                      ? (isPlaying ? onPause : onPlay)
+                      : null, // Кнопка заблокирована если не готова
                   child: Center(
-                    child: shouldShowLoader
-                        ? const SizedBox(
+                    child: isButtonEnabled
+                        ? Icon(
+                            isPlaying
+                                ? Icons.pause_rounded
+                                : Icons.play_arrow_rounded,
+                            color: Colors.white,
+                            size: 40,
+                          )
+                        : const SizedBox(
                             width: 24,
                             height: 24,
                             child: CircularProgressIndicator(
@@ -91,13 +98,6 @@ class PlayPauseButton extends StatelessWidget {
                                 AppColors.accent,
                               ),
                             ),
-                          )
-                        : Icon(
-                            isPlaying
-                                ? Icons.pause_rounded
-                                : Icons.play_arrow_rounded,
-                            color: Colors.white,
-                            size: 40,
                           ),
                   ),
                 ),

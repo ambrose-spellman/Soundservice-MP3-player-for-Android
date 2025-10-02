@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 import '../../models/playlist.dart';
 import '../../constants/colors.dart';
+import '../../providers/app_provider.dart';
+import 'dart:io';
 
-class PlaylistTracksModal extends StatelessWidget {
+class PlaylistTracksModal extends StatefulWidget {
   final Playlist playlist;
   final Track? currentTrack;
 
@@ -11,6 +14,99 @@ class PlaylistTracksModal extends StatelessWidget {
     required this.playlist,
     required this.currentTrack,
   });
+
+  @override
+  State<PlaylistTracksModal> createState() => _PlaylistTracksModalState();
+}
+
+class _PlaylistTracksModalState extends State<PlaylistTracksModal> {
+  Map<int, bool> _downloadingTracks = {};
+  Map<int, bool> _downloadedTracks = {};
+  bool _isLoading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _initializeTrackStatuses();
+  }
+
+  Future<void> _initializeTrackStatuses() async {
+    final appProvider = Provider.of<AppProvider>(context, listen: false);
+
+    // Получаем текущий статус скачиваний
+    _downloadingTracks = appProvider.scheduleService.cacheService
+        .getDownloadingTracks();
+
+    // Подписываемся на изменения статуса скачивания
+    appProvider.scheduleService.cacheService.downloadStatusStream.listen((
+      status,
+    ) async {
+      if (mounted) {
+        // Проверяем, есть ли треки которые перестали скачиваться
+        for (final trackId in _downloadingTracks.keys) {
+          if (!status.containsKey(trackId) || status[trackId] == false) {
+            // Трек завершил скачивание - проверяем, скачался ли он успешно
+            final track = widget.playlist.tracks.firstWhere(
+              (t) => t.id == trackId,
+              orElse: () =>
+                  Track(id: -1, title: '', artist: '', url: '', duration: 0),
+            );
+            if (track.id != -1) {
+              final isDownloaded = await _checkIfTrackDownloaded(track);
+              _downloadedTracks[trackId] = isDownloaded;
+            }
+          }
+        }
+
+        setState(() {
+          _downloadingTracks = status;
+        });
+      }
+    });
+
+    // Проверяем все треки плейлиста - скачаны или нет
+    for (final track in widget.playlist.tracks) {
+      final isDownloaded = await _checkIfTrackDownloaded(track);
+      _downloadedTracks[track.id] = isDownloaded;
+    }
+
+    if (mounted) {
+      setState(() {
+        _isLoading = false;
+      });
+    }
+  }
+
+  Future<bool> _checkIfTrackDownloaded(Track track) async {
+    if (track.localPath != null && track.localPath!.isNotEmpty) {
+      final file = File(track.localPath!);
+      return await file.exists();
+    }
+    return false;
+  }
+
+  Widget _buildTrailingWidget(Track track, bool isActive) {
+    // Если трек играет - показываем иконку play
+    if (isActive) {
+      return Icon(Icons.play_arrow, color: AppColors.accent);
+    }
+
+    // Если трек скачивается - показываем текст
+    if (_downloadingTracks[track.id] == true) {
+      return Text(
+        'Скачивается...',
+        style: TextStyle(color: AppColors.textSecondary, fontSize: 12),
+      );
+    }
+
+    // Если трек скачан - показываем иконку download
+    if (_downloadedTracks[track.id] == true) {
+      return Icon(Icons.download_done, color: Colors.green, size: 20);
+    }
+
+    // Трек не скачан
+    return const SizedBox.shrink();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -39,7 +135,7 @@ class PlaylistTracksModal extends StatelessWidget {
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
-                    playlist.name,
+                    widget.playlist.name,
                     style: Theme.of(context).textTheme.titleLarge?.copyWith(
                       color: AppColors.textPrimary,
                       fontWeight: FontWeight.w600,
@@ -58,11 +154,12 @@ class PlaylistTracksModal extends StatelessWidget {
           Flexible(
             child: ListView.builder(
               shrinkWrap: true,
-              itemCount: playlist.tracks.length,
+              itemCount: widget.playlist.tracks.length,
               itemBuilder: (context, index) {
-                final track = playlist.tracks[index];
+                final track = widget.playlist.tracks[index];
                 final isActive =
-                    currentTrack != null && track.id == currentTrack!.id;
+                    widget.currentTrack != null &&
+                    track.id == widget.currentTrack!.id;
                 return Container(
                   color: isActive
                       ? AppColors.accent.withValues(alpha: 0.1)
@@ -102,9 +199,7 @@ class PlaylistTracksModal extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
-                    trailing: isActive
-                        ? Icon(Icons.play_arrow, color: AppColors.accent)
-                        : null,
+                    trailing: _buildTrailingWidget(track, isActive),
                     onTap: () {
                       // Здесь можно добавить логику для переключения на трек
                       Navigator.of(context).pop();

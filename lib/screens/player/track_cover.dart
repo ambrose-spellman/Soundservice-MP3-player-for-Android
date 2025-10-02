@@ -13,9 +13,9 @@ class TrackCover extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (track != null) {
-      print('[TrackCover] Track: \\${track!.title}');
-      print('[TrackCover] localCoverPath: \\${track!.localCoverPath}');
-      print('[TrackCover] coverUrl: \\${track!.coverUrl}');
+      print('[TrackCover] Track: ${track!.title}');
+      print('[TrackCover] localCoverPath: ${track!.localCoverPath}');
+      print('[TrackCover] coverUrl: ${track!.coverUrl}');
     }
 
     return Center(
@@ -36,19 +36,12 @@ class TrackCover extends StatelessWidget {
           borderRadius: BorderRadius.circular(20),
           child:
               track?.localCoverPath != null && track!.localCoverPath!.isNotEmpty
-              ? Image.file(
-                  File(track!.localCoverPath!),
-                  fit: BoxFit.cover,
-                  errorBuilder: (context, error, stackTrace) {
-                    print('[TrackCover] Error loading local cover: $error');
-                    return _fallbackCover();
-                  },
-                )
+              ? _buildCoverImage(track!.localCoverPath!)
               : track?.coverUrl != null
               ? CachedNetworkImage(
                   imageUrl: track!.coverUrl!,
                   fit: BoxFit.cover,
-                  placeholder: (context, url) => _fallbackCover(),
+                  placeholder: (context, url) => _loadingPlaceholder(),
                   errorWidget: (context, url, error) {
                     print('[TrackCover] Error loading network cover: $error');
                     return _fallbackCover();
@@ -60,6 +53,30 @@ class TrackCover extends StatelessWidget {
     );
   }
 
+  Widget _buildCoverImage(String path) {
+    // Проверяем, является ли путь assets
+    if (path.startsWith('assets/')) {
+      return Image.asset(
+        path,
+        fit: BoxFit.cover,
+        errorBuilder: (context, error, stackTrace) {
+          print('[TrackCover] Error loading asset cover: $error');
+          return _fallbackCover();
+        },
+      );
+    } else {
+      // Локальный файл
+      return Image.file(
+        File(path),
+        fit: BoxFit.cover,
+        errorBuilder: (context, error, stackTrace) {
+          print('[TrackCover] Error loading local cover: $error');
+          return _fallbackCover();
+        },
+      );
+    }
+  }
+
   Widget _fallbackCover() {
     return Container(
       color: AppColors.surface,
@@ -67,6 +84,18 @@ class TrackCover extends StatelessWidget {
         Icons.music_note,
         size: 80,
         color: AppColors.textSecondary,
+      ),
+    );
+  }
+
+  Widget _loadingPlaceholder() {
+    return Container(
+      color: AppColors.surface,
+      child: const Center(
+        child: CircularProgressIndicator(
+          valueColor: AlwaysStoppedAnimation<Color>(AppColors.accent),
+          strokeWidth: 2,
+        ),
       ),
     );
   }
