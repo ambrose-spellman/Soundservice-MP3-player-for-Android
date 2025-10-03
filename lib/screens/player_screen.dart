@@ -231,10 +231,8 @@ class PlayerScreen extends StatelessWidget {
     // Добавляем трек в черный список
     provider.addCurrentTrackToBlacklist();
 
-    // Останавливаем текущий трек и переключаемся на следующий
-    audioService.pause();
+    // Плавно переключаемся на следующий трек
     audioService.next();
-    audioService.play();
 
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(

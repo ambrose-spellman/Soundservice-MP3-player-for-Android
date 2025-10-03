@@ -13,18 +13,12 @@ class NavigationPanel extends StatefulWidget {
 class _NavigationPanelState extends State<NavigationPanel> {
   int _currentIndex = 0;
 
-  final List<Widget> _screens = [
-    const PlayerScreen(),
-    const ProfileScreen(),
-  ];
+  final List<Widget> _screens = [const PlayerScreen(), const ProfileScreen()];
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: IndexedStack(
-        index: _currentIndex,
-        children: _screens,
-      ),
+      body: IndexedStack(index: _currentIndex, children: _screens),
       bottomNavigationBar: Container(
         decoration: BoxDecoration(
           color: AppColors.surface,
@@ -40,19 +34,22 @@ class _NavigationPanelState extends State<NavigationPanel> {
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceAround,
               children: [
-                _buildNavItem(
-                  icon: Icons.play_circle_outline,
-                  activeIcon: Icons.play_circle,
-                  label: 'Плеер',
-                  index: 0,
+                Expanded(
+                  child: _buildNavItem(
+                    icon: Icons.play_circle_outline,
+                    activeIcon: Icons.play_circle,
+                    label: 'Плеер',
+                    index: 0,
+                  ),
                 ),
-                _buildNavItem(
-                  icon: Icons.person_outline,
-                  activeIcon: Icons.person,
-                  label: 'Профиль',
-                  index: 1,
+                Expanded(
+                  child: _buildNavItem(
+                    icon: Icons.settings_outlined,
+                    activeIcon: Icons.settings,
+                    label: 'Настройки',
+                    index: 1,
+                  ),
                 ),
               ],
             ),
@@ -69,7 +66,7 @@ class _NavigationPanelState extends State<NavigationPanel> {
     required int index,
   }) {
     final isActive = _currentIndex == index;
-    
+
     return GestureDetector(
       onTap: () {
         setState(() {
@@ -79,7 +76,9 @@ class _NavigationPanelState extends State<NavigationPanel> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         decoration: BoxDecoration(
-          color: isActive ? AppColors.accent.withValues(alpha: 0.1) : Colors.transparent,
+          color: isActive
+              ? AppColors.accent.withValues(alpha: 0.1)
+              : Colors.transparent,
           borderRadius: BorderRadius.circular(12),
         ),
         child: Column(

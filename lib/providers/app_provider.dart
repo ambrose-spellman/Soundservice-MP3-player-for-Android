@@ -9,9 +9,9 @@ import 'dart:io'; // Added for File
 import 'dart:async'; // Added for Timer
 
 class AppProvider extends ChangeNotifier {
-  final ScheduleService _scheduleService = ScheduleService();
-  final BlacklistService _blacklistService = BlacklistService();
   final CommercialService _commercialService = CommercialService();
+  late final ScheduleService _scheduleService;
+  final BlacklistService _blacklistService = BlacklistService();
   List<Playlist> _playlists = [];
   Playlist? _currentPlaylist;
   bool _isAuthenticated = false;
@@ -35,6 +35,9 @@ class AppProvider extends ChangeNotifier {
   Timer? _switchingTimer;
 
   AppProvider() {
+    // Инициализируем ScheduleService с передачей CommercialService
+    _scheduleService = ScheduleService(commercialService: _commercialService);
+
     // Подписываемся на изменения в ScheduleService
     _scheduleService.addListener(_onScheduleServiceChanged);
     // Подписываемся на изменения в BlacklistService

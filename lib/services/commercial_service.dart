@@ -9,11 +9,27 @@ import 'dart:convert';
 import '../models/commercial.dart';
 import 'api_service.dart';
 
+/// Событие рекламы
+class CommercialEvent {
+  final DateTime time;
+  final Commercial commercial;
+  final String type; // 'start' или 'end'
+
+  CommercialEvent({
+    required this.time,
+    required this.commercial,
+    required this.type,
+  });
+}
+
 class CommercialService extends ChangeNotifier {
   final ApiService _apiService = ApiService();
   List<Commercial> _commercials = [];
   Timer? _checkTimer;
-  DateTime? _lastCheckTime;
+
+  // Событийная система для рекламы
+  List<CommercialEvent> _commercialEvents = [];
+  Timer? _nextCommercialEventTimer;
 
   // Callback для уведомления о необходимости проиграть рекламу
   Function(List<CommercialTrack>, String commercialName)?
@@ -31,8 +47,9 @@ class CommercialService extends ChangeNotifier {
     // Загружаем с сервера
     await loadCommercials(code);
 
-    // Запускаем таймер проверки расписания (каждую минуту)
-    _startScheduleCheck();
+    // Вычисляем события рекламы и запускаем событийный таймер
+    _calculateCommercialEvents();
+    _startCommercialEventTimer();
 
     debugPrint(
       '[CommercialService] Initialized with ${_commercials.length} commercials',
@@ -53,6 +70,10 @@ class CommercialService extends ChangeNotifier {
 
       // Сохраняем в кеш
       await _saveToCache();
+
+      // Пересчитываем события рекламы после загрузки новых данных
+      _calculateCommercialEvents();
+      _startCommercialEventTimer();
 
       // Скачиваем все рекламные треки в фоне
       _downloadAllCommercials();
@@ -226,70 +247,187 @@ class CommercialService extends ChangeNotifier {
     }
   }
 
-  /// Запуск проверки расписания
-  void _startScheduleCheck() {
-    _checkTimer?.cancel();
-
-    // Проверяем каждую минуту
-    _checkTimer = Timer.periodic(const Duration(minutes: 1), (timer) {
-      _checkSchedule();
-    });
-
-    // Первая проверка сразу
-    _checkSchedule();
-  }
-
-  /// Проверка расписания
-  void _checkSchedule() {
+  /// Вычисление всех событий рекламы на ближайшие 24 часа
+  void _calculateCommercialEvents() {
+    debugPrint('[CommercialService] _calculateCommercialEvents() called');
+    _commercialEvents.clear();
     final now = DateTime.now();
+    final endTime = now.add(const Duration(hours: 24));
 
-    // Округляем до минуты
-    final currentMinute = DateTime(
-      now.year,
-      now.month,
-      now.day,
-      now.hour,
-      now.minute,
+    debugPrint(
+      '[CommercialService] Calculating commercial events from ${now} to ${endTime}',
     );
+    debugPrint('[CommercialService] Total commercials: ${_commercials.length}');
 
-    // Если уже проверяли в эту минуту - пропускаем
-    if (_lastCheckTime != null &&
-        _lastCheckTime!.year == currentMinute.year &&
-        _lastCheckTime!.month == currentMinute.month &&
-        _lastCheckTime!.day == currentMinute.day &&
-        _lastCheckTime!.hour == currentMinute.hour &&
-        _lastCheckTime!.minute == currentMinute.minute) {
-      return;
+    for (final commercial in _commercials) {
+      // Вычисляем все моменты начала рекламных блоков
+      final startEvents = _getCommercialStartEvents(commercial, now, endTime);
+
+      debugPrint(
+        '[CommercialService] Commercial ${commercial.name}: ${startEvents.length} start events',
+      );
+
+      _commercialEvents.addAll(startEvents);
     }
 
-    _lastCheckTime = currentMinute;
+    // Сортируем события по времени
+    _commercialEvents.sort((a, b) => a.time.compareTo(b.time));
 
-    debugPrint('[CommercialService] Checking schedule at ${currentMinute}');
+    debugPrint(
+      '[CommercialService] Calculated ${_commercialEvents.length} commercial events',
+    );
 
-    // Проверяем все рекламные блоки
-    for (Commercial commercial in _commercials) {
-      if (commercial.shouldPlayAt(currentMinute)) {
-        debugPrint(
-          '[CommercialService] Commercial "${commercial.name}" should play now!',
+    // Логируем первые 10 событий для отладки
+    for (int i = 0; i < _commercialEvents.length && i < 10; i++) {
+      final event = _commercialEvents[i];
+      debugPrint(
+        '[CommercialService] Event ${i + 1}: ${event.time} - ${event.type} ${event.commercial.name}',
+      );
+    }
+  }
+
+  /// Получение событий начала рекламы
+  List<CommercialEvent> _getCommercialStartEvents(
+    Commercial commercial,
+    DateTime start,
+    DateTime end,
+  ) {
+    final events = <CommercialEvent>[];
+
+    // Проверяем каждый день в диапазоне
+    for (
+      DateTime day = start;
+      day.isBefore(end);
+      day = day.add(const Duration(days: 1))
+    ) {
+      // Проверяем, входит ли день в диапазон дат рекламы
+      if (!_isDateInRange(day, commercial.startDate, commercial.endDate)) {
+        continue;
+      }
+
+      // Проверяем день недели
+      final weekday = day.weekday - 1; // 0 = Monday, 6 = Sunday
+      if (!commercial.days.contains(weekday)) {
+        continue;
+      }
+
+      // Проверяем каждое время из списка times
+      for (final timeStr in commercial.times) {
+        final timeParts = timeStr.split(':');
+        final hour = int.parse(timeParts[0]);
+        final minute = int.parse(timeParts[1]);
+
+        // Создаем событие начала рекламы
+        final startDateTime = DateTime(
+          day.year,
+          day.month,
+          day.day,
+          hour,
+          minute,
         );
 
-        // Получаем треки с локальными путями
-        final tracksToPlay = commercial.tracks
-            .where((track) => track.localPath != null)
-            .toList();
-
-        if (tracksToPlay.isNotEmpty) {
-          debugPrint(
-            '[CommercialService] Playing ${tracksToPlay.length} commercial tracks',
-          );
-          onCommercialShouldPlay?.call(tracksToPlay, commercial.name);
-        } else {
-          debugPrint(
-            '[CommercialService] No local tracks available for commercial "${commercial.name}"',
+        if (startDateTime.isAfter(start) && startDateTime.isBefore(end)) {
+          events.add(
+            CommercialEvent(
+              time: startDateTime,
+              commercial: commercial,
+              type: 'start',
+            ),
           );
         }
       }
     }
+
+    return events;
+  }
+
+  /// Проверка, входит ли дата в диапазон
+  bool _isDateInRange(DateTime date, String startDate, String endDate) {
+    final start = _parseDate(startDate);
+    final end = _parseDate(endDate);
+    return date.isAfter(start.subtract(const Duration(days: 1))) &&
+        date.isBefore(end.add(const Duration(days: 1)));
+  }
+
+  /// Парсинг даты из формата dd.MM.yyyy
+  DateTime _parseDate(String date) {
+    final parts = date.split('.');
+    return DateTime(
+      int.parse(parts[2]),
+      int.parse(parts[1]),
+      int.parse(parts[0]),
+    );
+  }
+
+  /// Запуск событийного таймера для рекламы
+  void _startCommercialEventTimer() {
+    _nextCommercialEventTimer?.cancel();
+
+    if (_commercialEvents.isEmpty) {
+      debugPrint('[CommercialService] No commercial events, timer not started');
+      return;
+    }
+
+    // Находим следующее событие
+    final now = DateTime.now();
+    final nextEvent = _commercialEvents.firstWhere(
+      (event) => event.time.isAfter(now),
+      orElse: () => _commercialEvents.first,
+    );
+
+    final timeUntilEvent = nextEvent.time.difference(now);
+
+    debugPrint(
+      '[CommercialService] Next commercial event: ${nextEvent.time} (${nextEvent.type} ${nextEvent.commercial.name}) in ${timeUntilEvent.inMinutes} minutes',
+    );
+
+    // Устанавливаем таймер на следующее событие
+    _nextCommercialEventTimer = Timer(timeUntilEvent, () {
+      _handleCommercialEvent(nextEvent);
+      _startCommercialEventTimer(); // Планируем следующее событие
+    });
+  }
+
+  /// Обработка события рекламы
+  void _handleCommercialEvent(CommercialEvent event) {
+    debugPrint(
+      '[CommercialService] Handling commercial event: ${event.time} - ${event.type} ${event.commercial.name}',
+    );
+
+    if (event.type == 'start') {
+      // Начало рекламного блока - запускаем рекламу
+      _triggerCommercialPlayback(event.commercial);
+    }
+  }
+
+  /// Запуск воспроизведения рекламы
+  void _triggerCommercialPlayback(Commercial commercial) {
+    debugPrint(
+      '[CommercialService] Triggering commercial playback: ${commercial.name}',
+    );
+
+    // Получаем все треки рекламы, которые скачаны локально
+    final tracksToPlay = commercial.tracks
+        .where((track) => track.localPath != null)
+        .toList();
+
+    if (tracksToPlay.isNotEmpty) {
+      debugPrint(
+        '[CommercialService] Playing ${tracksToPlay.length} commercial tracks for ${commercial.name}',
+      );
+      onCommercialShouldPlay?.call(tracksToPlay, commercial.name);
+    } else {
+      debugPrint(
+        '[CommercialService] No local tracks available for commercial "${commercial.name}"',
+      );
+    }
+  }
+
+  /// Обновление событий рекламы (вызывается при обновлении данных)
+  void refreshCommercialEvents() {
+    debugPrint('[CommercialService] Refreshing commercial events...');
+    _calculateCommercialEvents();
+    _startCommercialEventTimer();
   }
 
   /// Получить активные рекламные блоки в данный момент
@@ -358,6 +496,7 @@ class CommercialService extends ChangeNotifier {
   @override
   void dispose() {
     _checkTimer?.cancel();
+    _nextCommercialEventTimer?.cancel();
     super.dispose();
   }
 }

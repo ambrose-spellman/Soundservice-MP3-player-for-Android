@@ -2,9 +2,7 @@
 import 'package:provider/provider.dart';
 import '../providers/app_provider.dart';
 import '../constants/colors.dart';
-import 'blacklist_screen.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
-import 'package:path_provider/path_provider.dart';
 
 class PlaylistsScreen extends StatefulWidget {
   const PlaylistsScreen({super.key});
@@ -44,52 +42,6 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
           ),
         ),
         actions: [
-          // Кнопка черного списка
-          Consumer<AppProvider>(
-            builder: (context, provider, child) {
-              final blacklistCount = provider.getBlacklistedTracks().length;
-              return Stack(
-                children: [
-                  IconButton(
-                    icon: const Icon(Icons.block, color: AppColors.textPrimary),
-                    onPressed: () {
-                      Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (context) => const BlacklistScreen(),
-                        ),
-                      );
-                    },
-                    tooltip: 'Черный список',
-                  ),
-                  if (blacklistCount > 0)
-                    Positioned(
-                      right: 8,
-                      top: 8,
-                      child: Container(
-                        padding: const EdgeInsets.all(2),
-                        decoration: const BoxDecoration(
-                          color: Colors.red,
-                          shape: BoxShape.circle,
-                        ),
-                        constraints: const BoxConstraints(
-                          minWidth: 16,
-                          minHeight: 16,
-                        ),
-                        child: Text(
-                          '$blacklistCount',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 10,
-                            fontWeight: FontWeight.bold,
-                          ),
-                          textAlign: TextAlign.center,
-                        ),
-                      ),
-                    ),
-                ],
-              );
-            },
-          ),
           // Кнопка обновления плейлистов
           IconButton(
             icon: const Icon(Icons.refresh, color: AppColors.textPrimary),
@@ -101,7 +53,6 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
       body: Consumer<AppProvider>(
         builder: (context, provider, child) {
           final playlists = provider.playlists;
-          final blacklistCount = provider.getBlacklistedTracks().length;
 
           if (playlists.isEmpty) {
             return const Center(
@@ -131,7 +82,7 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
             itemCount: playlists.length,
             itemBuilder: (context, index) {
               final playlist = playlists[index];
-              return _buildPlaylistCard(context, provider, playlist, blacklistCount);
+              return _buildPlaylistCard(context, provider, playlist);
             },
           );
         },
@@ -139,82 +90,142 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
     );
   }
 
-  Widget _buildPlaylistCard(BuildContext context, AppProvider provider, dynamic playlist, int blacklistCount) {
+  Widget _buildPlaylistCard(
+    BuildContext context,
+    AppProvider provider,
+    dynamic playlist,
+  ) {
+    final now = provider.scheduleService.getNowSynced();
+    final isActive = playlist.isActiveAt(now);
+    final isCurrentPlaylist = provider.currentPlaylist?.id == playlist.id;
+    final isPlaying = provider.scheduleService.audioService.playing;
+    final downloadedCount = provider.scheduleService.getPlaylistDownloadedCount(
+      playlist.id,
+    );
+    final totalCount = provider.scheduleService.getPlaylistTotalCount(
+      playlist.id,
+    );
+    final progress = totalCount > 0 ? downloadedCount / totalCount : 0.0;
+
+    // Определяем статус плейлиста
+    String statusText;
+    Color statusColor;
+    if (isCurrentPlaylist && isPlaying) {
+      statusText = 'Играет';
+      statusColor = AppColors.accent;
+    } else if (isActive) {
+      statusText = 'Активен';
+      statusColor = AppColors.accent;
+    } else {
+      statusText = 'Не активен';
+      statusColor = AppColors.textSecondary;
+    }
+
     return Card(
       margin: const EdgeInsets.only(bottom: 16),
       color: AppColors.surface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
+        side: BorderSide(
+          color: (isCurrentPlaylist && isPlaying)
+              ? AppColors.accent
+              : Colors.transparent,
+          width: 2,
+        ),
       ),
-      child: ListTile(
-        contentPadding: const EdgeInsets.all(16),
-        leading: Container(
-          width: 56,
-          height: 56,
-          decoration: BoxDecoration(
-            color: AppColors.accent.withValues(alpha: 0.1),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: const Icon(
-            Icons.queue_music,
-            color: AppColors.accent,
-            size: 28,
-          ),
-        ),
-        title: Text(
-          playlist.name,
-          style: const TextStyle(
-            color: AppColors.textPrimary,
-            fontSize: 16,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        subtitle: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const SizedBox(height: 4),
-            Text(
-              'Треков: ${playlist.tracks.length}',
-              style: const TextStyle(
-                color: AppColors.textSecondary,
-                fontSize: 14,
-              ),
-            ),
-          ],
-        ),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (blacklistCount > 0)
-              Container(
-                margin: const EdgeInsets.only(right: 8),
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: Colors.red.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  '$blacklistCount',
-                  style: const TextStyle(
-                    color: Colors.red,
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
+      child: InkWell(
+        onTap: isActive
+            ? () => _playPlaylist(context, provider, playlist)
+            : null,
+        borderRadius: BorderRadius.circular(12),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Заголовок плейлиста
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      playlist.name,
+                      style: const TextStyle(
+                        color: AppColors.textPrimary,
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
                   ),
+                  // Статус плейлиста
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: statusColor.withOpacity(0.1),
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: Text(
+                      statusText,
+                      style: TextStyle(
+                        color: statusColor,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+
+              // Время активности
+              Text(
+                '${playlist.startTime} - ${playlist.endTime}',
+                style: const TextStyle(
+                  color: AppColors.textSecondary,
+                  fontSize: 14,
                 ),
               ),
-            IconButton(
-              icon: const Icon(Icons.play_arrow, color: AppColors.accent),
-              onPressed: () => _playPlaylist(context, provider, playlist),
-              tooltip: 'Воспроизвести',
-            ),
-          ],
+              const SizedBox(height: 12),
+
+              // Прогресс скачивания
+              Row(
+                children: [
+                  Text(
+                    'Скачано: $downloadedCount из $totalCount',
+                    style: const TextStyle(
+                      color: AppColors.textSecondary,
+                      fontSize: 14,
+                    ),
+                  ),
+                  const Spacer(),
+                  if (downloadedCount > 0)
+                    Icon(Icons.check_circle, color: AppColors.accent, size: 16),
+                ],
+              ),
+              const SizedBox(height: 8),
+
+              // Прогресс-бар
+              LinearProgressIndicator(
+                value: progress,
+                backgroundColor: AppColors.textSecondary.withOpacity(0.2),
+                valueColor: AlwaysStoppedAnimation<Color>(
+                  isActive ? AppColors.accent : AppColors.textSecondary,
+                ),
+              ),
+            ],
+          ),
         ),
-        onTap: () => _playPlaylist(context, provider, playlist),
       ),
     );
   }
 
-  void _playPlaylist(BuildContext context, AppProvider provider, dynamic playlist) {
+  void _playPlaylist(
+    BuildContext context,
+    AppProvider provider,
+    dynamic playlist,
+  ) {
     provider.updateCurrentPlaylist(force: playlist);
     Navigator.of(context).pop();
   }

@@ -44,10 +44,16 @@ class AudioPlayerService {
     // Добавляем слушатель для автоматического переключения при завершении трека
     _audioPlayer.playerStateStream.listen((playerState) async {
       if (playerState.processingState == ProcessingState.completed) {
-        debugPrint('[AudioService] Track completed, moving to next');
+        // ВАЖНО: Не переключаем треки автоматически во время рекламы
+        if (_isPlayingCommercial) {
+          debugPrint(
+            '[AudioService] Commercial completed, but not switching tracks automatically',
+          );
+          return;
+        }
+
+        debugPrint('[AudioService] Track completed, switching to next');
         await next();
-        // Автоматически начинаем воспроизведение следующего трека
-        await play();
       }
     });
 
@@ -132,6 +138,12 @@ class AudioPlayerService {
     _currentTrackIndex = 0;
     _currentPlaylist = null;
     _localPathsCache.clear(); // Полностью очищаем кеш путей
+
+    // ВАЖНО: Сбрасываем флаг рекламы при переключении плейлиста
+    _isPlayingCommercial = false;
+
+    // Уведомляем UI об изменении состояния рекламы
+    onTrackChanged?.call();
 
     // Останавливаем текущее воспроизведение
     try {
@@ -532,6 +544,50 @@ class AudioPlayerService {
     }
   }
 
+  // Воспроизведение с fade-in эффектом
+  Future<void> playWithFadeIn() async {
+    try {
+      // Устанавливаем минимальную громкость для начала
+      await _audioPlayer.setVolume(0.0);
+
+      // Начинаем воспроизведение
+      await _audioPlayer.play();
+      debugPrint('[AudioService] Playback started with fade-in');
+
+      // Плавно увеличиваем громкость до нормальной
+      _performFadeIn();
+    } catch (e) {
+      debugPrint('[AudioService] Error starting playback with fade-in: $e');
+    }
+  }
+
+  // Выполнение fade-in эффекта
+  void _performFadeIn() {
+    const duration = Duration(milliseconds: 2000); // 2 секунды fade-in
+    const steps = 20; // Количество шагов
+    final stepDuration = Duration(
+      milliseconds: duration.inMilliseconds ~/ steps,
+    );
+
+    double currentVolume = 0.0;
+    const targetVolume = 1.0;
+    const volumeStep = targetVolume / steps;
+
+    Timer.periodic(stepDuration, (timer) {
+      currentVolume += volumeStep;
+
+      if (currentVolume >= targetVolume) {
+        currentVolume = targetVolume;
+        timer.cancel();
+      }
+
+      _audioPlayer.setVolume(currentVolume);
+      debugPrint(
+        '[AudioService] Fade-in volume: ${(currentVolume * 100).toStringAsFixed(1)}%',
+      );
+    });
+  }
+
   // Пауза
   Future<void> pause() async {
     try {
@@ -605,19 +661,9 @@ class AudioPlayerService {
   List<Track> get currentShuffledTracks => _currentShuffledTracks;
   int get currentTrackIndex => _currentTrackIndex;
   Track? get currentTrack {
-    // Если играет реклама, возвращаем специальный Track для рекламы
-    if (_isPlayingCommercial && _currentCommercialName != null) {
-      return Track(
-        id: -1,
-        title: _currentCommercialName!,
-        artist: 'Реклама',
-        url: '',
-        duration: 0,
-        localCoverPath: 'assets/images/advert.jpg',
-      );
-    }
+    // УДАЛЕНО: Логика замены трека на рекламный
+    // Теперь всегда возвращаем обычный трек, даже во время рекламы
 
-    // Иначе возвращаем обычный трек
     return _currentShuffledTracks.isNotEmpty &&
             _currentTrackIndex < _currentShuffledTracks.length
         ? _currentShuffledTracks[_currentTrackIndex]
@@ -682,135 +728,63 @@ class AudioPlayerService {
     // ВАЖНО: Проверяем, играет ли плеер
     if (!_audioPlayer.playing) {
       debugPrint('[AudioService] Player is not playing, skipping commercial');
-      debugPrint('[AudioService] Commercial "$commercialName" will not play');
       return;
     }
 
-    debugPrint('[AudioService] ========== COMMERCIAL BREAK ==========');
-    debugPrint(
-      '[AudioService] Playing ${commercialTracks.length} commercial tracks',
-    );
-    debugPrint('[AudioService] Commercial name: $commercialName');
-
     _isPlayingCommercial = true;
-    _currentCommercialName = commercialName;
-    onTrackChanged?.call(); // ← UI обновляется СРАЗУ
+    debugPrint('[AudioService] Starting commercial block: $commercialName');
+
+    // Уведомляем UI о начале рекламы (покажет индикатор "Реклама")
+    onTrackChanged?.call();
 
     try {
-      // 1. Сохраняем текущий трек и позицию
-      if (_currentShuffledTracks.isNotEmpty &&
-          _currentTrackIndex < _currentShuffledTracks.length) {
-        _savedTrack = _currentShuffledTracks[_currentTrackIndex];
-      }
-      _pausedPosition = _audioPlayer.position;
-      final wasPlaying = _audioPlayer.playing;
-
-      debugPrint(
-        '[AudioService] Saved position: $_pausedPosition, was playing: $wasPlaying',
-      );
-
-      if (wasPlaying) {
-        // 2. Плавно уменьшаем громкость музыки (5 секунд)
-        await _fadeOut(const Duration(seconds: 5));
-
-        // 3. Останавливаем трек
-        await _audioPlayer.pause();
-      }
-
-      // 4. Проигрываем все рекламные ролики подряд
       for (int i = 0; i < commercialTracks.length; i++) {
-        final commercialTrack = commercialTracks[i];
+        final commercial = commercialTracks[i];
         debugPrint(
-          '[AudioService] Playing commercial ${i + 1}/${commercialTracks.length}: ${commercialTrack.id}',
+          '[AudioService] Playing commercial ${i + 1}/${commercialTracks.length}: ${commercial.url}',
         );
 
-        if (commercialTrack.localPath == null) {
-          debugPrint(
-            '[AudioService] Commercial track has no local path, skipping',
-          );
-          continue;
+        // Проигрываем рекламный ролик
+        if (commercial.localPath != null) {
+          await _audioPlayer.setFilePath(commercial.localPath!);
+        } else {
+          await _audioPlayer.setUrl(commercial.url);
         }
-
-        final file = File(commercialTrack.localPath!);
-        if (!await file.exists()) {
-          debugPrint(
-            '[AudioService] Commercial file not found: ${commercialTrack.localPath}',
-          );
-          continue;
-        }
-
-        // Устанавливаем рекламный трек
-        await _audioPlayer.setAudioSource(
-          AudioSource.uri(Uri.parse(commercialTrack.localPath!)),
-        );
-
-        // Устанавливаем повышенную громкость для рекламы
-        await _audioPlayer.setVolume(_commercialVolume);
-
-        // Воспроизводим рекламу
         await _audioPlayer.play();
 
-        // ВАЖНО: Ждем полного окончания ВСЕХ роликов
+        // Ждем завершения рекламного ролика
         await _audioPlayer.playerStateStream.firstWhere(
           (state) => state.processingState == ProcessingState.completed,
         );
 
-        debugPrint('[AudioService] Commercial track ${i + 1} completed');
-
-        // НЕ возвращаемся к музыке здесь - продолжаем следующий ролик
+        debugPrint('[AudioService] Commercial ${i + 1} completed');
       }
 
-      // ТОЛЬКО ПОСЛЕ ВСЕХ РОЛИКОВ:
-      // 5. Возвращаем обычную громкость
-      await _audioPlayer.setVolume(_normalVolume);
+      debugPrint(
+        '[AudioService] All commercials completed, returning to music',
+      );
+    } catch (e) {
+      debugPrint('[AudioService] Error playing commercials: $e');
+    } finally {
+      _isPlayingCommercial = false;
 
-      // 6. Возобновляем музыкальный трек
+      // ВАЖНО: Уведомляем UI о завершении рекламы (уберет индикатор "Реклама")
+      onTrackChanged?.call();
+
+      // Возвращаемся к музыке
       if (_currentShuffledTracks.isNotEmpty &&
           _currentTrackIndex < _currentShuffledTracks.length) {
         final currentTrack = _currentShuffledTracks[_currentTrackIndex];
-        debugPrint('[AudioService] Resuming track: ${currentTrack.title}');
+        if (currentTrack.localPath != null) {
+          await _audioPlayer.setFilePath(currentTrack.localPath!);
+        } else {
+          await _audioPlayer.setUrl(currentTrack.url);
+        }
+        await _audioPlayer.play();
 
-        // ВАЖНО: Очищаем переменные рекламы ПЕРЕД установкой трека
-        _isPlayingCommercial = false;
-        _currentCommercialName = null;
-        _savedTrack = null;
-
-        // Уведомляем об изменении трека обратно на музыку
-        debugPrint('[AudioService] Notifying track changed back to music');
+        // ВАЖНО: Уведомляем UI о возврате к музыке
         onTrackChanged?.call();
-
-        // Устанавливаем обратно музыкальный трек
-        await _setCurrentTrack(_currentTrackIndex);
-
-        // Возвращаемся к сохраненной позиции
-        if (_pausedPosition != null) {
-          await _audioPlayer.seek(_pausedPosition);
-          debugPrint(
-            '[AudioService] Seeked to saved position: $_pausedPosition',
-          );
-        }
-
-        if (wasPlaying) {
-          // Начинаем воспроизведение с минимальной громкостью
-          await _audioPlayer.setVolume(0.0);
-          await _audioPlayer.play();
-
-          // 7. Плавно увеличиваем громкость (5 секунд)
-          await _fadeIn(const Duration(seconds: 5));
-        }
       }
-
-      debugPrint('[AudioService] ========== COMMERCIAL BREAK END ==========');
-    } catch (e) {
-      debugPrint('[AudioService] Error playing commercials: $e');
-
-      // В случае ошибки восстанавливаем нормальную громкость
-      await _audioPlayer.setVolume(_normalVolume);
-    } finally {
-      _isPlayingCommercial = false;
-      _pausedPosition = null;
-      _currentCommercialName = null;
-      _savedTrack = null;
     }
   }
 

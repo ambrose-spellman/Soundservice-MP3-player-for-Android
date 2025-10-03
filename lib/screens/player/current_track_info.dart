@@ -17,6 +17,7 @@ class CurrentTrackInfo extends StatelessWidget {
         final currentTrack = audioService.currentTrack;
         final currentPlaylist = provider.currentPlaylist;
         final isPlaylistSwitching = provider.isPlaylistSwitching;
+        final isPlayingCommercial = audioService.isPlayingCommercial;
 
         // Если переключаемся между плейлистами, показываем fallback
         if (isPlaylistSwitching) {
@@ -27,17 +28,139 @@ class CurrentTrackInfo extends StatelessWidget {
           return const SizedBox.shrink();
         }
 
-        return Column(
-          children: [
-            // Название плейлиста
-            GestureDetector(
-              onTap: () =>
-                  _showPlaylistTracks(context, currentPlaylist, currentTrack),
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 8,
+        return Flexible(
+          child: SingleChildScrollView(
+            child: Column(
+              children: [
+                // Индикатор рекламы (если играет реклама)
+                if (isPlayingCommercial) ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.orange.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                        color: Colors.orange,
+                        width: 1,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.campaign,
+                          color: Colors.orange,
+                          size: 16,
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          'Реклама',
+                          style: TextStyle(
+                            color: Colors.orange,
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                ],
+
+                // Название плейлиста
+                GestureDetector(
+                  onTap: () => _showPlaylistTracks(
+                    context,
+                    currentPlaylist,
+                    currentTrack,
+                  ),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.accent.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text(
+                      currentPlaylist.name,
+                      style: const TextStyle(
+                        color: AppColors.accent,
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                      maxLines: 1,
+                    ),
+                  ),
                 ),
+                const SizedBox(height: 16),
+
+                // Время расписания
+                Text(
+                  '${currentPlaylist.startTime} - ${currentPlaylist.endTime}',
+                  style: const TextStyle(
+                    color: AppColors.textSecondary,
+                    fontSize: 14,
+                  ),
+                ),
+                const SizedBox(height: 24),
+
+                // Обложка трека
+                TrackCover(track: currentTrack, size: 200),
+                const SizedBox(height: 24),
+
+                // Информация о треке
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Column(
+                    children: [
+                      Text(
+                        currentTrack.title,
+                        style: const TextStyle(
+                          color: AppColors.textPrimary,
+                          fontSize: 20,
+                          fontWeight: FontWeight.bold,
+                        ),
+                        textAlign: TextAlign.center,
+                        overflow: TextOverflow.ellipsis,
+                        maxLines: 2,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        currentTrack.artist,
+                        style: const TextStyle(
+                          color: AppColors.textSecondary,
+                          fontSize: 16,
+                        ),
+                        textAlign: TextAlign.center,
+                        overflow: TextOverflow.ellipsis,
+                        maxLines: 1,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildSwitchingState(Playlist? currentPlaylist) {
+    return Flexible(
+      child: SingleChildScrollView(
+        child: Column(
+          children: [
+            // Название плейлиста (если есть)
+            if (currentPlaylist != null) ...[
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                 decoration: BoxDecoration(
                   color: AppColors.accent.withValues(alpha: 0.1),
                   borderRadius: BorderRadius.circular(20),
@@ -53,126 +176,53 @@ class CurrentTrackInfo extends StatelessWidget {
                   maxLines: 1,
                 ),
               ),
-            ),
-            const SizedBox(height: 16),
+              const SizedBox(height: 16),
 
-            // Время расписания
-            Text(
-              '${currentPlaylist.startTime} - ${currentPlaylist.endTime}',
-              style: const TextStyle(
-                color: AppColors.textSecondary,
-                fontSize: 14,
+              // Время расписания
+              Text(
+                '${currentPlaylist.startTime} - ${currentPlaylist.endTime}',
+                style: const TextStyle(
+                  color: AppColors.textSecondary,
+                  fontSize: 14,
+                ),
               ),
-            ),
+              const SizedBox(height: 24),
+            ],
+
+            // Fallback обложка
+            _buildFallbackCover(),
             const SizedBox(height: 24),
 
-            // Обложка трека
-            TrackCover(track: currentTrack, size: 200),
-            const SizedBox(height: 24),
-
-            // Информация о треке
+            // Fallback информация о треке
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Column(
                 children: [
                   Text(
-                    currentTrack.title,
+                    'Загрузка плейлиста...',
                     style: const TextStyle(
                       color: AppColors.textPrimary,
                       fontSize: 20,
                       fontWeight: FontWeight.bold,
                     ),
                     textAlign: TextAlign.center,
-                    overflow: TextOverflow.ellipsis,
-                    maxLines: 2,
                   ),
-                  const SizedBox(height: 8),
-                  Text(
-                    currentTrack.artist,
-                    style: const TextStyle(
-                      color: AppColors.textSecondary,
-                      fontSize: 16,
+                  const SizedBox(height: 16),
+                  // Показываем только индикатор загрузки
+                  const SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      valueColor: AlwaysStoppedAnimation<Color>(AppColors.accent),
                     ),
-                    textAlign: TextAlign.center,
-                    overflow: TextOverflow.ellipsis,
-                    maxLines: 1,
                   ),
                 ],
               ),
             ),
           ],
-        );
-      },
-    );
-  }
-
-  Widget _buildSwitchingState(Playlist? currentPlaylist) {
-    return Column(
-      children: [
-        // Название плейлиста (если есть)
-        if (currentPlaylist != null) ...[
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            decoration: BoxDecoration(
-              color: AppColors.accent.withValues(alpha: 0.1),
-              borderRadius: BorderRadius.circular(20),
-            ),
-            child: Text(
-              currentPlaylist.name,
-              style: const TextStyle(
-                color: AppColors.accent,
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-              ),
-              overflow: TextOverflow.ellipsis,
-              maxLines: 1,
-            ),
-          ),
-          const SizedBox(height: 16),
-
-          // Время расписания
-          Text(
-            '${currentPlaylist.startTime} - ${currentPlaylist.endTime}',
-            style: const TextStyle(
-              color: AppColors.textSecondary,
-              fontSize: 14,
-            ),
-          ),
-          const SizedBox(height: 24),
-        ],
-
-        // Fallback обложка
-        _buildFallbackCover(),
-        const SizedBox(height: 24),
-
-        // Fallback информация о треке
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Column(
-            children: [
-              Text(
-                'Загрузка плейлиста...',
-                style: const TextStyle(
-                  color: AppColors.textPrimary,
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold,
-                ),
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 16),
-              // Показываем только индикатор загрузки
-              const SizedBox(
-                width: 24,
-                height: 24,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  valueColor: AlwaysStoppedAnimation<Color>(AppColors.accent),
-                ),
-              ),
-            ],
-          ),
         ),
-      ],
+      ),
     );
   }
 
