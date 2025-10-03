@@ -1,7 +1,8 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/app_provider.dart';
 import '../constants/colors.dart';
+import '../widgets/refresh_overlay.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 
 class PlaylistsScreen extends StatefulWidget {
@@ -24,69 +25,80 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.primaryBackground,
-      appBar: AppBar(
-        backgroundColor: AppColors.primaryBackground,
-        elevation: 0,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back, color: AppColors.textPrimary),
-          onPressed: () => Navigator.of(context).pop(),
-        ),
-        title: const Text(
-          'Плейлисты',
-          style: TextStyle(
-            color: AppColors.textPrimary,
-            fontSize: 20,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-        actions: [
-          // Кнопка обновления плейлистов
-          IconButton(
-            icon: const Icon(Icons.refresh, color: AppColors.textPrimary),
-            onPressed: () => _refreshPlaylists(context),
-            tooltip: 'Обновить плейлисты',
-          ),
-        ],
-      ),
-      body: Consumer<AppProvider>(
-        builder: (context, provider, child) {
-          final playlists = provider.playlists;
-
-          if (playlists.isEmpty) {
-            return const Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(
-                    Icons.queue_music,
-                    size: 64,
-                    color: AppColors.textSecondary,
-                  ),
-                  SizedBox(height: 16),
-                  Text(
-                    'Нет плейлистов',
-                    style: TextStyle(
-                      color: AppColors.textPrimary,
-                      fontSize: 18,
-                    ),
-                  ),
-                ],
+    return Consumer<AppProvider>(
+      builder: (context, provider, child) {
+        return RefreshOverlay(
+          message: 'Обновление плейлистов...',
+          isLoading: provider.isRefreshingPlaylists,
+          child: Scaffold(
+            backgroundColor: AppColors.primaryBackground,
+            appBar: AppBar(
+              backgroundColor: AppColors.primaryBackground,
+              elevation: 0,
+              leading: IconButton(
+                icon: const Icon(
+                  Icons.arrow_back,
+                  color: AppColors.textPrimary,
+                ),
+                onPressed: () => Navigator.of(context).pop(),
               ),
-            );
-          }
+              title: const Text(
+                'Плейлисты',
+                style: TextStyle(
+                  color: AppColors.textPrimary,
+                  fontSize: 20,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              actions: [
+                // Кнопка обновления плейлистов
+                IconButton(
+                  icon: const Icon(Icons.refresh, color: AppColors.textPrimary),
+                  onPressed: () => _refreshPlaylists(context),
+                  tooltip: 'Обновить плейлисты',
+                ),
+              ],
+            ),
+            body: Builder(
+              builder: (context) {
+                final playlists = provider.playlists;
 
-          return ListView.builder(
-            padding: const EdgeInsets.all(16),
-            itemCount: playlists.length,
-            itemBuilder: (context, index) {
-              final playlist = playlists[index];
-              return _buildPlaylistCard(context, provider, playlist);
-            },
-          );
-        },
-      ),
+                if (playlists.isEmpty) {
+                  return const Center(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          Icons.queue_music,
+                          size: 64,
+                          color: AppColors.textSecondary,
+                        ),
+                        SizedBox(height: 16),
+                        Text(
+                          'Нет плейлистов',
+                          style: TextStyle(
+                            color: AppColors.textPrimary,
+                            fontSize: 18,
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }
+
+                return ListView.builder(
+                  padding: const EdgeInsets.all(16),
+                  itemCount: playlists.length,
+                  itemBuilder: (context, index) {
+                    final playlist = playlists[index];
+                    return _buildPlaylistCard(context, provider, playlist);
+                  },
+                );
+              },
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -97,53 +109,43 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
   ) {
     final now = provider.scheduleService.getNowSynced();
     final isActive = playlist.isActiveAt(now);
-    final isCurrentPlaylist = provider.currentPlaylist?.id == playlist.id;
-    final isPlaying = provider.scheduleService.audioService.playing;
     final downloadedCount = provider.scheduleService.getPlaylistDownloadedCount(
       playlist.id,
     );
     final totalCount = provider.scheduleService.getPlaylistTotalCount(
       playlist.id,
     );
+
+    // Вычисляем прогресс загрузки (0.0 - 1.0)
     final progress = totalCount > 0 ? downloadedCount / totalCount : 0.0;
 
-    // Определяем статус плейлиста
-    String statusText;
-    Color statusColor;
-    if (isCurrentPlaylist && isPlaying) {
-      statusText = 'Играет';
-      statusColor = AppColors.accent;
-    } else if (isActive) {
-      statusText = 'Активен';
-      statusColor = AppColors.accent;
-    } else {
-      statusText = 'Не активен';
-      statusColor = AppColors.textSecondary;
-    }
-
-    return Card(
-      margin: const EdgeInsets.only(bottom: 16),
-      color: AppColors.surface,
-      shape: RoundedRectangleBorder(
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      decoration: BoxDecoration(
+        color: isActive
+            ? AppColors.accent.withOpacity(0.1)
+            : AppColors.cardBackground,
         borderRadius: BorderRadius.circular(12),
-        side: BorderSide(
-          color: (isCurrentPlaylist && isPlaying)
-              ? AppColors.accent
-              : Colors.transparent,
-          width: 2,
-        ),
+        border: isActive
+            ? Border.all(color: AppColors.accent, width: 1.5)
+            : null,
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.1),
+            blurRadius: 8,
+            offset: const Offset(0, 2),
+          ),
+        ],
       ),
       child: InkWell(
-        onTap: isActive
-            ? () => _playPlaylist(context, provider, playlist)
-            : null,
         borderRadius: BorderRadius.circular(12),
+        onTap: () => _playPlaylist(context, provider, playlist),
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Заголовок плейлиста
+              // Первый ряд: Название плейлиста и тег статуса
               Row(
                 children: [
                   Expanded(
@@ -151,26 +153,28 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
                       playlist.name,
                       style: const TextStyle(
                         color: AppColors.textPrimary,
-                        fontSize: 18,
+                        fontSize: 16,
                         fontWeight: FontWeight.bold,
                       ),
                     ),
                   ),
-                  // Статус плейлиста
+                  const SizedBox(width: 8),
                   Container(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 6,
+                      horizontal: 10,
+                      vertical: 4,
                     ),
                     decoration: BoxDecoration(
-                      color: statusColor.withOpacity(0.1),
+                      color: isActive
+                          ? AppColors.accent
+                          : AppColors.textSecondary,
                       borderRadius: BorderRadius.circular(16),
                     ),
                     child: Text(
-                      statusText,
-                      style: TextStyle(
-                        color: statusColor,
-                        fontSize: 12,
+                      isActive ? 'Активен' : 'Не активен',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 11,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
@@ -179,39 +183,66 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
               ),
               const SizedBox(height: 8),
 
-              // Время активности
-              Text(
-                '${playlist.startTime} - ${playlist.endTime}',
-                style: const TextStyle(
-                  color: AppColors.textSecondary,
-                  fontSize: 14,
-                ),
+              // Второй ряд: Время работы и иконка информации
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '${playlist.startTime} - ${playlist.endTime}',
+                      style: const TextStyle(
+                        color: AppColors.textSecondary,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(
+                      Icons.info_outline,
+                      color: AppColors.textSecondary,
+                      size: 18,
+                    ),
+                    onPressed: () =>
+                        _showPlaylistInfo(context, provider, playlist),
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                      minWidth: 28,
+                      minHeight: 28,
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 12),
 
-              // Прогресс скачивания
+              // Третий ряд: Прогресс загрузки и прогресс-бар
               Row(
                 children: [
                   Text(
                     'Скачано: $downloadedCount из $totalCount',
                     style: const TextStyle(
                       color: AppColors.textSecondary,
-                      fontSize: 14,
+                      fontSize: 11,
                     ),
                   ),
-                  const Spacer(),
-                  if (downloadedCount > 0)
-                    Icon(Icons.check_circle, color: AppColors.accent, size: 16),
                 ],
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 6),
 
               // Прогресс-бар
-              LinearProgressIndicator(
-                value: progress,
-                backgroundColor: AppColors.textSecondary.withOpacity(0.2),
-                valueColor: AlwaysStoppedAnimation<Color>(
-                  isActive ? AppColors.accent : AppColors.textSecondary,
+              Container(
+                height: 3,
+                decoration: BoxDecoration(
+                  color: AppColors.textSecondary.withOpacity(0.3),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+                child: FractionallySizedBox(
+                  alignment: Alignment.centerLeft,
+                  widthFactor: progress,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: AppColors.accent,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
                 ),
               ),
             ],
@@ -219,6 +250,87 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
         ),
       ),
     );
+  }
+
+  void _showPlaylistInfo(
+    BuildContext context,
+    AppProvider provider,
+    dynamic playlist,
+  ) {
+    final now = provider.scheduleService.getNowSynced();
+    final isActive = playlist.isActiveAt(now);
+    final downloadedCount = provider.scheduleService.getPlaylistDownloadedCount(
+      playlist.id,
+    );
+    final totalCount = provider.scheduleService.getPlaylistTotalCount(
+      playlist.id,
+    );
+
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: AppColors.cardBackground,
+        title: Text(
+          playlist.name,
+          style: const TextStyle(color: AppColors.textPrimary),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Время: ${playlist.startTime} - ${playlist.endTime}',
+              style: const TextStyle(color: AppColors.textSecondary),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Статус: ${isActive ? 'Активен' : 'Неактивен'}',
+              style: TextStyle(
+                color: isActive ? AppColors.accent : AppColors.textSecondary,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Скачано: $downloadedCount/$totalCount треков',
+              style: const TextStyle(color: AppColors.textSecondary),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Дни: ${_formatDays(playlist.days)}',
+              style: const TextStyle(color: AppColors.textSecondary),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text(
+              'Закрыть',
+              style: TextStyle(color: AppColors.accent),
+            ),
+          ),
+          if (downloadedCount > 0)
+            ElevatedButton(
+              onPressed: () {
+                _playPlaylist(context, provider, playlist);
+                Navigator.of(context).pop();
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.accent,
+              ),
+              child: const Text(
+                'Воспроизвести',
+                style: TextStyle(color: Colors.white),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  String _formatDays(List<int> days) {
+    const dayNames = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+    return days.map((day) => dayNames[day]).join(', ');
   }
 
   void _playPlaylist(
@@ -246,33 +358,11 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
       return;
     }
 
-    if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Row(
-            children: [
-              SizedBox(
-                width: 16,
-                height: 16,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
-                ),
-              ),
-              SizedBox(width: 12),
-              Text('Обновление плейлистов...'),
-            ],
-          ),
-          backgroundColor: AppColors.accent,
-          duration: Duration(seconds: 30),
-        ),
-      );
-    }
-
+    // Обновляем плейлисты - шторка покажется автоматически
     await provider.refreshPlaylists();
 
+    // Показываем уведомление об успешном обновлении
     if (context.mounted) {
-      ScaffoldMessenger.of(context).hideCurrentSnackBar();
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Плейлисты обновлены'),

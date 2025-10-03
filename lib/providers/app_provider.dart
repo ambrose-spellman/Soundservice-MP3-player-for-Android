@@ -29,14 +29,15 @@ class AppProvider extends ChangeNotifier {
   bool _isOfflineMode = false; // Режим офлайн
   bool _isSkeletonLoading = false; // Фиксированный скелетон на 5 секунд
   bool _isPlaylistSwitching = false; // Переключение плейлистов
+  bool _isRefreshingPlaylists = false; // Обновление плейлистов (шторка)
 
   // Таймер для скелетона
   Timer? _skeletonTimer;
   Timer? _switchingTimer;
 
   AppProvider() {
-    // Инициализируем ScheduleService с передачей CommercialService
-    _scheduleService = ScheduleService(commercialService: _commercialService);
+    // Инициализируем ScheduleService
+    _scheduleService = ScheduleService();
 
     // Подписываемся на изменения в ScheduleService
     _scheduleService.addListener(_onScheduleServiceChanged);
@@ -48,6 +49,9 @@ class AppProvider extends ChangeNotifier {
 
     // Устанавливаем сервис черного списка в аудиосервис
     _scheduleService.audioService.setBlacklistService(_blacklistService);
+
+    // Устанавливаем связь между ScheduleService и CommercialService
+    _scheduleService.setCommercialService(_commercialService);
 
     // Устанавливаем сервис кеша в аудиосервис
     _scheduleService.audioService.setCacheService(
@@ -62,18 +66,6 @@ class AppProvider extends ChangeNotifier {
     _scheduleService.audioService.onTrackChanged = () {
       debugPrint('[AppProvider] Track changed, notifying listeners');
       notifyListeners();
-    };
-
-    // Устанавливаем callback для проигрывания рекламы
-    _commercialService
-        .onCommercialShouldPlay = (commercialTracks, commercialName) {
-      debugPrint(
-        '[AppProvider] Commercial "$commercialName" should play, triggering audio service',
-      );
-      _scheduleService.audioService.playCommercials(
-        commercialTracks,
-        commercialName,
-      );
     };
   }
 
@@ -278,6 +270,8 @@ class AppProvider extends ChangeNotifier {
   bool get isApiLoading => _isApiLoading;
   bool get isPlaylistLoading => _isSkeletonLoading; // Используем новый флаг
   bool get isPlaylistSwitching => _isPlaylistSwitching; // Новый геттер
+  bool get isRefreshingPlaylists =>
+      _isRefreshingPlaylists; // Обновление плейлистов
   bool get isAuthenticated => _isAuthenticated;
   String? get authCode => _authCode;
   String? get errorMessage => _errorMessage;
@@ -297,6 +291,31 @@ class AppProvider extends ChangeNotifier {
   int get commercialsCount => _commercialService.commercials.length;
   bool get areCommercialsDownloaded =>
       _commercialService.areAllCommercialsDownloaded();
+
+  // Получить количество скачанных рекламных треков
+  int get downloadedCommercialTracksCount {
+    int count = 0;
+    for (final commercial in _commercialService.commercials) {
+      for (final track in commercial.tracks) {
+        if (track.localPath != null) {
+          final file = File(track.localPath!);
+          if (file.existsSync()) {
+            count++;
+          }
+        }
+      }
+    }
+    return count;
+  }
+
+  // Получить общее количество рекламных треков
+  int get totalCommercialTracksCount {
+    int count = 0;
+    for (final commercial in _commercialService.commercials) {
+      count += commercial.tracks.length;
+    }
+    return count;
+  }
 
   // Инициализация приложения
   Future<void> initialize() async {
@@ -352,6 +371,9 @@ class AppProvider extends ChangeNotifier {
             _isUserSelectedPlaylist = false; // Автоматический выбор
             _isOfflineMode = true;
 
+            // Инициализируем рекламный сервис для офлайн режима
+            await _commercialService.initialize(savedCode);
+
             // Проверяем, есть ли скачанные треки в этом плейлисте
             final hasDownloadedTracks = await _checkPlaylistHasDownloadedTracks(
               active,
@@ -382,6 +404,10 @@ class AppProvider extends ChangeNotifier {
               _isAuthenticated = true;
               _isUserSelectedPlaylist = false; // Автоматический выбор
               _isOfflineMode = true;
+
+              // Инициализируем рекламный сервис для офлайн режима
+              await _commercialService.initialize(savedCode);
+
               await _scheduleService.audioService.setPlaylist(
                 availablePlaylist,
               );
@@ -562,7 +588,10 @@ class AppProvider extends ChangeNotifier {
 
   // Обновление плейлистов
   Future<void> refreshPlaylists() async {
-    if (!_isAuthenticated) return;
+    if (!_isAuthenticated || _isRefreshingPlaylists) return;
+
+    _isRefreshingPlaylists = true;
+    notifyListeners();
 
     try {
       debugPrint('[AppProvider] Starting playlist refresh...');
@@ -668,6 +697,9 @@ class AppProvider extends ChangeNotifier {
       notifyListeners();
     } catch (e) {
       _setError('Ошибка обновления: $e');
+    } finally {
+      _isRefreshingPlaylists = false;
+      notifyListeners();
     }
   }
 

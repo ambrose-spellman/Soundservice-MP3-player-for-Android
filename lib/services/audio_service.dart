@@ -734,6 +734,25 @@ class AudioPlayerService {
     _isPlayingCommercial = true;
     debugPrint('[AudioService] Starting commercial block: $commercialName');
 
+    // Сохраняем текущую позицию и состояние
+    final currentPosition = _audioPlayer.position;
+    final currentTrack = _currentShuffledTracks[_currentTrackIndex];
+    debugPrint(
+      '[AudioService] Saved current position: $currentPosition for track: ${currentTrack.title}',
+    );
+
+    // Плавно уменьшаем громкость перед рекламой (fade out)
+    await _fadeOut(const Duration(milliseconds: 1000));
+
+    // ВАЖНО: Проверяем, что громкость не осталась на 0
+    debugPrint('[AudioService] Volume after fade out: ${_audioPlayer.volume}');
+
+    // ВАЖНО: Убеждаемся, что громкость установлена на максимум для рекламы
+    await _audioPlayer.setVolume(1.0);
+    debugPrint(
+      '[AudioService] Volume set to max for commercials: ${_audioPlayer.volume}',
+    );
+
     // Уведомляем UI о начале рекламы (покажет индикатор "Реклама")
     onTrackChanged?.call();
 
@@ -745,19 +764,83 @@ class AudioPlayerService {
         );
 
         // Проигрываем рекламный ролик
-        if (commercial.localPath != null) {
-          await _audioPlayer.setFilePath(commercial.localPath!);
-        } else {
-          await _audioPlayer.setUrl(commercial.url);
+        try {
+          // Устанавливаем громкость для рекламы (чуть выше обычной)
+          await _audioPlayer.setVolume(1.0);
+          debugPrint(
+            '[AudioService] Commercial volume set to: ${_audioPlayer.volume}',
+          );
+
+          // Проверяем состояние плеера перед воспроизведением
+          debugPrint(
+            '[AudioService] Player state before play: ${_audioPlayer.playerState}',
+          );
+
+          // Используем setAudioSource для рекламы
+          String audioSource;
+          if (commercial.localPath != null) {
+            audioSource = commercial.localPath!;
+            debugPrint(
+              '[AudioService] Using local commercial file: $audioSource',
+            );
+
+            // Проверяем, существует ли файл
+            final file = File(audioSource);
+            final exists = await file.exists();
+            debugPrint('[AudioService] Commercial file exists: $exists');
+            if (exists) {
+              final fileSize = await file.length();
+              debugPrint(
+                '[AudioService] Commercial file size: $fileSize bytes',
+              );
+            }
+          } else {
+            audioSource = commercial.url;
+            debugPrint('[AudioService] Using commercial URL: $audioSource');
+          }
+
+          // Устанавливаем источник
+          await _audioPlayer.setAudioSource(
+            AudioSource.uri(Uri.parse(audioSource)),
+          );
+
+          debugPrint('[AudioService] Commercial source set successfully');
+
+          // Запускаем воспроизведение
+          await _audioPlayer.play();
+          debugPrint('[AudioService] Commercial playback started');
+
+          // Проверяем состояние плеера после запуска
+          await Future.delayed(const Duration(milliseconds: 100));
+          debugPrint(
+            '[AudioService] Player state after play: ${_audioPlayer.playerState}',
+          );
+          debugPrint('[AudioService] Player playing: ${_audioPlayer.playing}');
+          debugPrint('[AudioService] Player volume: ${_audioPlayer.volume}');
+
+          // Проверяем продолжительность рекламного файла
+          final duration = _audioPlayer.duration;
+          debugPrint('[AudioService] Commercial duration: $duration');
+
+          // Ждем завершения рекламного ролика с таймаутом
+          try {
+            await _audioPlayer.playerStateStream
+                .firstWhere(
+                  (state) => state.processingState == ProcessingState.completed,
+                )
+                .timeout(const Duration(seconds: 30));
+          } catch (e) {
+            debugPrint(
+              '[AudioService] Commercial playback timeout or error: $e',
+            );
+            // Если реклама не завершилась за 30 секунд, продолжаем
+          }
+
+          debugPrint('[AudioService] Commercial ${i + 1} completed');
+        } catch (e) {
+          debugPrint('[AudioService] Error playing commercial ${i + 1}: $e');
+          // Продолжаем с следующим роликом
         }
-        await _audioPlayer.play();
-
-        // Ждем завершения рекламного ролика
-        await _audioPlayer.playerStateStream.firstWhere(
-          (state) => state.processingState == ProcessingState.completed,
-        );
-
-        debugPrint('[AudioService] Commercial ${i + 1} completed');
       }
 
       debugPrint(
@@ -771,16 +854,58 @@ class AudioPlayerService {
       // ВАЖНО: Уведомляем UI о завершении рекламы (уберет индикатор "Реклама")
       onTrackChanged?.call();
 
-      // Возвращаемся к музыке
+      // Возвращаемся к музыке с сохраненной позицией
       if (_currentShuffledTracks.isNotEmpty &&
           _currentTrackIndex < _currentShuffledTracks.length) {
-        final currentTrack = _currentShuffledTracks[_currentTrackIndex];
-        if (currentTrack.localPath != null) {
-          await _audioPlayer.setFilePath(currentTrack.localPath!);
-        } else {
-          await _audioPlayer.setUrl(currentTrack.url);
+        final trackToResume = _currentShuffledTracks[_currentTrackIndex];
+        debugPrint(
+          '[AudioService] Resuming track: ${trackToResume.title} from position: $currentPosition',
+        );
+
+        try {
+          // Устанавливаем правильный аудио источник
+          String audioSource;
+          if (trackToResume.localPath != null) {
+            audioSource = trackToResume.localPath!;
+            debugPrint('[AudioService] Resuming with local file: $audioSource');
+          } else {
+            audioSource = trackToResume.url;
+            debugPrint('[AudioService] Resuming with URL: $audioSource');
+          }
+
+          // Устанавливаем источник и ждем готовности
+          await _audioPlayer.setAudioSource(
+            AudioSource.uri(Uri.parse(audioSource)),
+          );
+          debugPrint('[AudioService] Track source set successfully');
+
+          // Устанавливаем позицию, с которой остановились
+          await _audioPlayer.seek(currentPosition);
+          debugPrint('[AudioService] Seeked to position: $currentPosition');
+
+          // Возобновляем воспроизведение с fade in
+          await _audioPlayer.play();
+          debugPrint('[AudioService] Track playback resumed');
+
+          // Плавно увеличиваем громкость после рекламы (fade in)
+          await _fadeIn(const Duration(milliseconds: 1000));
+
+          debugPrint(
+            '[AudioService] Successfully resumed track from saved position with fade in',
+          );
+        } catch (e) {
+          debugPrint('[AudioService] Error resuming track: $e');
+          // Если не удалось возобновить, просто играем трек с начала
+          try {
+            await _audioPlayer.play();
+            await _fadeIn(const Duration(milliseconds: 1000));
+            debugPrint(
+              '[AudioService] Resumed track from beginning due to error with fade in',
+            );
+          } catch (e2) {
+            debugPrint('[AudioService] Failed to resume track completely: $e2');
+          }
         }
-        await _audioPlayer.play();
 
         // ВАЖНО: Уведомляем UI о возврате к музыке
         onTrackChanged?.call();
@@ -801,7 +926,9 @@ class AudioPlayerService {
       await Future.delayed(Duration(milliseconds: stepDuration));
     }
 
-    debugPrint('[AudioService] Fade out complete');
+    debugPrint(
+      '[AudioService] Fade out complete, final volume: ${_audioPlayer.volume}',
+    );
   }
 
   /// Плавное увеличение громкости (fade in)
@@ -818,7 +945,9 @@ class AudioPlayerService {
     }
 
     await _audioPlayer.setVolume(_normalVolume);
-    debugPrint('[AudioService] Fade in complete');
+    debugPrint(
+      '[AudioService] Fade in complete, final volume: ${_audioPlayer.volume}',
+    );
   }
 
   /// Проверка, проигрывается ли сейчас реклама

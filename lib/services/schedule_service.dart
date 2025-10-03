@@ -2,9 +2,11 @@ import 'dart:async';
 import 'dart:io';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import '../models/playlist.dart';
+import '../models/commercial.dart';
 import 'api_service.dart';
 import 'cache_service.dart';
 import 'audio_service.dart';
+import 'commercial_service.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart';
 import 'package:path_provider/path_provider.dart';
@@ -28,12 +30,12 @@ class ScheduleService extends ChangeNotifier {
   final ApiService _apiService = ApiService();
   final CacheService _cacheService = CacheService();
   final AudioPlayerService _audioService = AudioPlayerService();
+  CommercialService? _commercialService;
 
   VoidCallback? onPlaylistFullyDownloaded;
   VoidCallback? onPlaylistReady;
 
   List<Playlist> _playlists = [];
-  List<Playlist> _syncedPlaylists = []; // Единое синхронизированное место
   Playlist? _currentActivePlaylist;
   Timer? _scheduleTimer;
   Timer? _syncTimer;
@@ -297,7 +299,7 @@ class ScheduleService extends ChangeNotifier {
       '[ScheduleService] _switchToNextActivePlaylist called at ${now}',
     );
 
-    // Ищем ближайший активный плейлист (сейчас или в будущем)
+    // Ищем ближайший плейлист
     Playlist? nextPlaylist;
     final currentMinutes = now.hour * 60 + now.minute;
     int minTimeDiff = 1440; // Максимальное время в минутах (24 часа)
@@ -327,7 +329,7 @@ class ScheduleService extends ChangeNotifier {
         '[ScheduleService] Playlist ${playlist.name}: startTime=${playlist.startTime} (${startTime} min), current=${currentMinutes} min, diff=${timeDiff} min',
       );
 
-      // Ищем ближайший плейлист, который должен начаться (не обязательно активен сейчас)
+      // Ищем ближайший плейлист, который должен начаться
       if (timeDiff < minTimeDiff) {
         nextPlaylist = playlist;
         minTimeDiff = timeDiff;
@@ -338,16 +340,29 @@ class ScheduleService extends ChangeNotifier {
     }
 
     if (nextPlaylist != null) {
-      debugPrint(
-        '[ScheduleService] Switching to nearest playlist: ${nextPlaylist.name}',
-      );
+      // Если следующий плейлист начинается в течение 5 минут, переключаемся на него
+      // Иначе продолжаем играть текущий плейлист
+      const maxGapMinutes = 5;
 
-      // ВАЖНО: Сбрасываем флаг пользовательского выбора при переключении по расписанию
-      _isUserSelectedPlaylist = false;
+      if (minTimeDiff <= maxGapMinutes) {
+        debugPrint(
+          '[ScheduleService] Next playlist starts in ${minTimeDiff} minutes (≤${maxGapMinutes}), switching now',
+        );
 
-      _switchToPlaylistWithFade(nextPlaylist);
+        // ВАЖНО: Сбрасываем флаг пользовательского выбора при переключении по расписанию
+        _isUserSelectedPlaylist = false;
+
+        _switchToPlaylistWithFade(nextPlaylist);
+      } else {
+        debugPrint(
+          '[ScheduleService] Next playlist starts in ${minTimeDiff} minutes (>${maxGapMinutes}), continuing current playlist',
+        );
+
+        // Продолжаем играть текущий плейлист
+        // Не останавливаем воспроизведение
+      }
     } else {
-      debugPrint('[ScheduleService] No active playlists found, pausing');
+      debugPrint('[ScheduleService] No playlists found, pausing');
       _audioService.pause();
     }
   }
@@ -447,6 +462,41 @@ class ScheduleService extends ChangeNotifier {
         _notificationController.add('internet_lost');
       }
     });
+  }
+
+  /// Установка CommercialService для интеграции рекламы
+  void setCommercialService(CommercialService commercialService) {
+    _commercialService = commercialService;
+    debugPrint('[ScheduleService] CommercialService установлен');
+
+    // Настраиваем callback для воспроизведения рекламы
+    _commercialService
+        ?.onCommercialShouldPlay = (commercialTracks, commercialName) async {
+      debugPrint(
+        '[ScheduleService] Получен запрос на воспроизведение рекламы: $commercialName (${commercialTracks.length} треков)',
+      );
+      await _playCommercial(commercialTracks, commercialName);
+    };
+
+    debugPrint('[ScheduleService] Callback для рекламы настроен успешно');
+  }
+
+  /// Воспроизведение рекламы
+  Future<void> _playCommercial(
+    List<CommercialTrack> commercialTracks,
+    String commercialName,
+  ) async {
+    debugPrint(
+      '[ScheduleService] Воспроизведение рекламы: $commercialName (${commercialTracks.length} треков)',
+    );
+
+    try {
+      // Передаем рекламу в AudioService для воспроизведения
+      await _audioService.playCommercials(commercialTracks, commercialName);
+      debugPrint('[ScheduleService] Реклама успешно воспроизведена');
+    } catch (e) {
+      debugPrint('[ScheduleService] Ошибка воспроизведения рекламы: $e');
+    }
   }
 
   // Геттеры
@@ -1396,14 +1446,6 @@ class ScheduleService extends ChangeNotifier {
     }
   }
 
-  // Скачивание нескольких треков подряд
-  Future<void> _downloadNextTracks(int playlistId, int count) async {
-    for (int i = 0; i < count; i++) {
-      if (_isDisposed || _isDownloadPaused) break;
-      await _downloadNextTrack(playlistId);
-    }
-  }
-
   // Приостановка загрузки
   void pauseDownload() {
     _isDownloadPaused = true;
@@ -1481,66 +1523,6 @@ class ScheduleService extends ChangeNotifier {
     _isUserSelectedPlaylist = false;
     // Сразу проверяем и переключаемся на активный по расписанию
     _checkAndSwitchPlaylist();
-  }
-
-  // Синхронизация плейлистов между API и кешем
-  Future<void> _syncPlaylistsData() async {
-    try {
-      // Загружаем из кеша (всегда актуальные треки с localPath)
-      final cachedPlaylists = await _cacheService.getCachedPlaylists();
-
-      // Обновляем прогресс скачивания для всех плейлистов
-      for (final playlist in cachedPlaylists) {
-        await _updatePlaylistDownloadProgress(playlist.id);
-      }
-
-      // Синхронизируем с API если есть интернет
-      final connectivityResult = await Connectivity().checkConnectivity();
-      if (!connectivityResult.contains(ConnectivityResult.none)) {
-        try {
-          final apiPlaylists = await _apiService.getPlaylists(_authCode!);
-
-          // Обновляем метаданные плейлистов из API, но сохраняем треки из кеша
-          for (final apiPlaylist in apiPlaylists) {
-            final cachedPlaylist = cachedPlaylists.firstWhere(
-              (p) => p.id == apiPlaylist.id,
-              orElse: () => apiPlaylist,
-            );
-
-            // Создаем синхронизированный плейлист
-            final syncedPlaylist = Playlist(
-              id: apiPlaylist.id,
-              name: apiPlaylist.name,
-              startTime: apiPlaylist.startTime,
-              endTime: apiPlaylist.endTime,
-              days: apiPlaylist.days,
-              startDate: apiPlaylist.startDate,
-              endDate: apiPlaylist.endDate,
-              tracks: cachedPlaylist.tracks, // Используем треки из кеша
-            );
-
-            _syncedPlaylists.add(syncedPlaylist);
-          }
-        } catch (e) {
-          debugPrint('[ScheduleService] Error syncing with API: $e');
-          // Если API недоступен, используем только кеш
-          _syncedPlaylists = cachedPlaylists;
-        }
-      } else {
-        // Офлайн режим - используем только кеш
-        _syncedPlaylists = cachedPlaylists;
-      }
-
-      // Обновляем основной список плейлистов
-      _playlists = _syncedPlaylists;
-
-      // Сохраняем в кеш
-      await _cacheService.cachePlaylists(_playlists);
-
-      debugPrint('[ScheduleService] Synced ${_playlists.length} playlists');
-    } catch (e) {
-      debugPrint('[ScheduleService] Error syncing playlists: $e');
-    }
   }
 
   // Убираем метод clearCacheAndSync - он больше не нужен

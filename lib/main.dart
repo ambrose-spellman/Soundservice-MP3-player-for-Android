@@ -42,12 +42,18 @@ class AppRouter extends StatelessWidget {
 
         // Загрузка после авторизации - показываем скелетон плеера
         if (provider.isPlaylistLoading || provider.isSkeletonLoading) {
-          return const LoadingSkeleton(isLoading: true, child: NavigationPanel());
+          return const LoadingSkeleton(
+            isLoading: true,
+            child: NavigationPanel(),
+          );
         }
 
         // Переключение плейлистов - показываем скелетон плеера
         if (provider.isPlaylistSwitching) {
-          return const LoadingSkeleton(isLoading: true, child: NavigationPanel());
+          return const LoadingSkeleton(
+            isLoading: true,
+            child: NavigationPanel(),
+          );
         }
 
         // Обычная загрузка - показываем простой лоадер
