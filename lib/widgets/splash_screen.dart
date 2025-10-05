@@ -83,11 +83,6 @@ class _SplashScreenState extends State<SplashScreen>
 
                       const SizedBox(height: 16),
 
-                      // Текст загрузки
-                      const Text(
-                        'Скачиваем треки...',
-                        style: TextStyle(fontSize: 16, color: Colors.white70),
-                      ),
 
                       const SizedBox(height: 24),
 

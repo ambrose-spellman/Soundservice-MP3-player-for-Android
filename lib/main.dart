@@ -7,7 +7,8 @@ import 'screens/navigation_panel.dart';
 import 'widgets/splash_screen.dart';
 import 'widgets/loading_skeleton.dart';
 
-void main() {
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
   runApp(const MusicPlayerApp());
 }
 

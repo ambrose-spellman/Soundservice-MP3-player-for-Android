@@ -61,7 +61,8 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
             ),
             body: Builder(
               builder: (context) {
-                final playlists = provider.playlists;
+                final playlists =
+                    provider.playlists; // Показываем все плейлисты
 
                 if (playlists.isEmpty) {
                   return const Center(
@@ -109,6 +110,7 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
   ) {
     final now = provider.scheduleService.getNowSynced();
     final isActive = playlist.isActiveAt(now);
+    final isCurrentlyPlaying = provider.currentPlaylist?.id == playlist.id;
     final downloadedCount = provider.scheduleService.getPlaylistDownloadedCount(
       playlist.id,
     );
@@ -122,11 +124,15 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
-        color: isActive
+        color: isCurrentlyPlaying
+            ? Colors.green.withOpacity(0.1)
+            : isActive
             ? AppColors.accent.withOpacity(0.1)
             : AppColors.cardBackground,
         borderRadius: BorderRadius.circular(12),
-        border: isActive
+        border: isCurrentlyPlaying
+            ? Border.all(color: Colors.green, width: 1.5)
+            : isActive
             ? Border.all(color: AppColors.accent, width: 1.5)
             : null,
         boxShadow: [
@@ -139,7 +145,9 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
       ),
       child: InkWell(
         borderRadius: BorderRadius.circular(12),
-        onTap: () => _playPlaylist(context, provider, playlist),
+        onTap: (isActive || isCurrentlyPlaying)
+            ? () => _playPlaylist(context, provider, playlist)
+            : null,
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Column(
@@ -165,13 +173,19 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
                       vertical: 4,
                     ),
                     decoration: BoxDecoration(
-                      color: isActive
+                      color: isCurrentlyPlaying
+                          ? Colors.green
+                          : isActive
                           ? AppColors.accent
                           : AppColors.textSecondary,
                       borderRadius: BorderRadius.circular(16),
                     ),
                     child: Text(
-                      isActive ? 'Активен' : 'Не активен',
+                      isCurrentlyPlaying
+                          ? 'Играет'
+                          : isActive
+                          ? 'Активен'
+                          : 'Не активен',
                       style: const TextStyle(
                         color: Colors.white,
                         fontSize: 11,
@@ -344,32 +358,60 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
 
   Future<void> _refreshPlaylists(BuildContext context) async {
     final provider = Provider.of<AppProvider>(context, listen: false);
-    final connectivityResult = await Connectivity().checkConnectivity();
-    if (connectivityResult.contains(ConnectivityResult.none)) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Нет подключения к интернету'),
-            backgroundColor: Colors.red,
-            duration: Duration(seconds: 3),
-          ),
-        );
-      }
+
+    // Защита от повторных нажатий
+    if (provider.isRefreshingPlaylists) {
+      debugPrint(
+        '[PlaylistsScreen] Refresh already in progress, ignoring request',
+      );
       return;
     }
 
-    // Обновляем плейлисты - шторка покажется автоматически
-    await provider.refreshPlaylists();
+    try {
+      final connectivityResult = await Connectivity().checkConnectivity();
+      if (connectivityResult.contains(ConnectivityResult.none)) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Нет подключения к интернету'),
+              backgroundColor: Colors.red,
+              duration: Duration(seconds: 3),
+            ),
+          );
+        }
+        return;
+      }
 
-    // Показываем уведомление об успешном обновлении
-    if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Плейлисты обновлены'),
-          backgroundColor: AppColors.accent,
-          duration: Duration(seconds: 2),
-        ),
-      );
+      // Обновляем плейлисты - шторка покажется автоматически
+      await provider.refreshPlaylists();
+
+      // Принудительно обновляем UI для пересчета активности плейлистов
+      if (context.mounted) {
+        setState(() {});
+      }
+
+      // Показываем уведомление об успешном обновлении
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Плейлисты обновлены'),
+            backgroundColor: AppColors.accent,
+            duration: Duration(seconds: 2),
+          ),
+        );
+      }
+    } catch (e) {
+      debugPrint('[PlaylistsScreen] Error during refresh: $e');
+      // Показываем ошибку пользователю
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Ошибка обновления: $e'),
+            backgroundColor: Colors.red,
+            duration: const Duration(seconds: 3),
+          ),
+        );
+      }
     }
   }
 }

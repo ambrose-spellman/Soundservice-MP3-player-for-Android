@@ -44,6 +44,12 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+            
+        <!-- Сервис для фонового воспроизведения (удален) -->
+        <!-- <service android:name="com.ryanheise.audioservice.AudioService" 
+                 android:foregroundServiceType="mediaPlayback" 
+                 android:exported="true" /> -->
+            
     </application>
     <!-- Required to query activities that can process text, see:
          https://developer.android.com/training/package-visibility and

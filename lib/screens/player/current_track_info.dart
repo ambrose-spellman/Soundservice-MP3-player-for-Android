@@ -32,47 +32,16 @@ class CurrentTrackInfo extends StatelessWidget {
           child: SingleChildScrollView(
             child: Column(
               children: [
-                // Название плейлиста, время и лейбл рекламы на самом верху в один ряд
+                // Название плейлиста по центру и иконка рекламы рядом
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                       const SizedBox(width: 8),
-                       // Название плейлиста (максимум 50% ширины)
-                      Flexible(
-                        flex: 1,
-                        child: GestureDetector(
-                          onTap: () => _showPlaylistTracks(
-                            context,
-                            currentPlaylist,
-                            currentTrack,
-                          ),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 6,
-                            ),
-                            decoration: BoxDecoration(
-                              color: AppColors.accent.withValues(alpha: 0.1),
-                              borderRadius: BorderRadius.circular(16),
-                            ),
-                            child: Text(
-                              currentPlaylist.name,
-                              style: const TextStyle(
-                                color: AppColors.accent,
-                                fontSize: 16,
-                                fontWeight: FontWeight.bold,
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                              maxLines: 1,
-                            ),
-                          ),
-                        ),
-                      ),
-                      
-                      // Индикатор рекламы (если играет реклама) - в угол
+                      // Индикатор рекламы (если играет реклама) - слева от названия
                       if (isPlayingCommercial) ...[
                         Container(
+                          margin: const EdgeInsets.only(right: 8),
                           padding: const EdgeInsets.symmetric(
                             horizontal: 8,
                             vertical: 4,
@@ -82,20 +51,64 @@ class CurrentTrackInfo extends StatelessWidget {
                             borderRadius: BorderRadius.circular(12),
                             border: Border.all(color: Colors.orange, width: 1),
                           ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.campaign,
-                                color: Colors.orange,
-                                size: 12,
-                              ),
-                            ],
+                          child: Icon(
+                            Icons.campaign,
+                            color: Colors.orange,
+                            size: 16,
                           ),
                         ),
                       ],
-                      
-                     ],
+
+                      // Название плейлиста по центру
+                      GestureDetector(
+                        onTap: () => _showPlaylistTracks(
+                          context,
+                          currentPlaylist,
+                          currentTrack,
+                        ),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.accent.withValues(alpha: 0.1),
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          child: Text(
+                            currentPlaylist.name,
+                            style: const TextStyle(
+                              color: AppColors.accent,
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                            maxLines: 1,
+                          ),
+                        ),
+                      ),
+
+                      // Индикатор рекламы (если играет реклама) - справа от названия (дублируем для симметрии)
+                      if (isPlayingCommercial) ...[
+                        Container(
+                          margin: const EdgeInsets.only(left: 8),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.orange.withValues(alpha: 0.1),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: Colors.orange, width: 1),
+                          ),
+                          child: Icon(
+                            Icons.campaign,
+                            color: Colors.orange,
+                            size: 16,
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
                 const SizedBox(height: 24),

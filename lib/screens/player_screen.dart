@@ -18,8 +18,8 @@ class PlayerScreen extends StatelessWidget {
         final audioService = provider.scheduleService.audioService;
         final isPlaylistSwitching = provider.isPlaylistSwitching;
 
-        // Показываем сообщение об отсутствии интернета и треков
-        if (provider.isOfflineMode && provider.errorMessage != null) {
+        // Показываем сообщение об ошибке если есть
+        if (provider.errorMessage != null) {
           return Scaffold(
             backgroundColor: AppColors.primaryBackground,
             appBar: AppBar(
@@ -101,6 +101,66 @@ class PlayerScreen extends StatelessWidget {
                     ),
                   ],
                 ),
+              ),
+            ),
+          );
+        }
+
+        // Показываем лоадер если идет загрузка треков
+        if (provider.isDownloading || provider.isPlaylistSwitching) {
+          return Scaffold(
+            backgroundColor: AppColors.primaryBackground,
+            appBar: AppBar(
+              backgroundColor: AppColors.primaryBackground,
+              elevation: 0,
+              leading: Padding(
+                padding: const EdgeInsets.all(8.0),
+                child: Image.asset(
+                  'assets/icon/app_icon.png',
+                  width: 32,
+                  height: 32,
+                ),
+              ),
+              title: const Text(
+                'Sound Service',
+                style: TextStyle(
+                  color: AppColors.textPrimary,
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              centerTitle: true,
+            ),
+            body: Center(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const CircularProgressIndicator(
+                    valueColor: AlwaysStoppedAnimation<Color>(AppColors.accent),
+                    strokeWidth: 3,
+                  ),
+                  const SizedBox(height: 24),
+                  Text(
+                    provider.isDownloading
+                        ? 'Загружаем треки...'
+                        : 'Переключаем плейлист...',
+                    style: const TextStyle(
+                      color: AppColors.textPrimary,
+                      fontSize: 18,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    provider.isDownloading
+                        ? 'Пожалуйста, подождите'
+                        : 'Это займет несколько секунд',
+                    style: const TextStyle(
+                      color: AppColors.textSecondary,
+                      fontSize: 14,
+                    ),
+                  ),
+                ],
               ),
             ),
           );
@@ -195,12 +255,34 @@ class PlayerScreen extends StatelessWidget {
                             ),
 
                             // Кнопка добавления в черный список
-                            IconButton(
-                              onPressed: () => _addToBlacklist(context),
-                              icon: const Icon(Icons.block),
-                              iconSize: 32,
-                              color: AppColors.textPrimary,
-                              tooltip: 'Добавить в черный список',
+                            Consumer<AppProvider>(
+                              builder: (context, provider, child) {
+                                return IconButton(
+                                  onPressed: provider.isAddingToBlacklist
+                                      ? null
+                                      : () => _addToBlacklist(context),
+                                  icon: provider.isAddingToBlacklist
+                                      ? const SizedBox(
+                                          width: 20,
+                                          height: 20,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            valueColor:
+                                                AlwaysStoppedAnimation<Color>(
+                                                  AppColors.accent,
+                                                ),
+                                          ),
+                                        )
+                                      : const Icon(Icons.block),
+                                  iconSize: 32,
+                                  color: provider.isAddingToBlacklist
+                                      ? AppColors.accent
+                                      : AppColors.textPrimary,
+                                  tooltip: provider.isAddingToBlacklist
+                                      ? 'Добавление в черный список...'
+                                      : 'Добавить в черный список',
+                                );
+                              },
                             ),
                           ],
                         ),
@@ -226,13 +308,9 @@ class PlayerScreen extends StatelessWidget {
 
   void _addToBlacklist(BuildContext context) {
     final provider = Provider.of<AppProvider>(context, listen: false);
-    final audioService = provider.scheduleService.audioService;
 
-    // Добавляем трек в черный список
+    // Добавляем трек в черный список (это автоматически переключит на следующий трек)
     provider.addCurrentTrackToBlacklist();
-
-    // Плавно переключаемся на следующий трек
-    audioService.next();
 
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(

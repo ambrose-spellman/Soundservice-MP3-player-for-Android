@@ -28,6 +28,12 @@ class CommercialService extends ChangeNotifier {
 
   List<Commercial> get commercials => _commercials;
 
+  /// Запуск таймера проверки рекламы (вызывается после готовности плеера)
+  void startTimer() {
+    debugPrint('[CommercialService] Starting periodic check timer...');
+    _startPeriodicCheckTimer();
+  }
+
   /// Инициализация сервиса
   Future<void> initialize(String code) async {
     debugPrint('[CommercialService] Initializing...');
@@ -38,11 +44,9 @@ class CommercialService extends ChangeNotifier {
     // Загружаем с сервера
     await loadCommercials(code);
 
-    // Запускаем периодический таймер проверки рекламы (каждую минуту)
-    _startPeriodicCheckTimer();
-
+    // НЕ запускаем таймер сразу - он будет запущен после готовности плеера
     debugPrint(
-      '[CommercialService] Initialized with ${_commercials.length} commercials',
+      '[CommercialService] Initialized with ${_commercials.length} commercials (timer will start when player is ready)',
     );
   }
 
@@ -61,8 +65,10 @@ class CommercialService extends ChangeNotifier {
       // Сохраняем в кеш
       await _saveToCache();
 
-      // Запускаем периодический таймер проверки
-      _startPeriodicCheckTimer();
+      // НЕ запускаем таймер здесь - он будет запущен через startTimer() если нужно
+      debugPrint(
+        '[CommercialService] Commercials loaded, timer will be started manually if needed',
+      );
 
       // Скачиваем все рекламные треки в фоне
       _downloadAllCommercials();
@@ -92,8 +98,10 @@ class CommercialService extends ChangeNotifier {
         // Обновляем локальные пути для треков
         await _updateLocalPaths();
 
-        // Запускаем периодический таймер проверки
-        _startPeriodicCheckTimer();
+        // НЕ запускаем таймер здесь - он будет запущен через startTimer() если нужно
+        debugPrint(
+          '[CommercialService] Commercials loaded from cache, timer will be started manually if needed',
+        );
 
         notifyListeners();
       }

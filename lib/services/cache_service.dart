@@ -22,6 +22,10 @@ class CacheService {
   Stream<Map<int, bool>> get downloadStatusStream =>
       _downloadStatusController.stream;
 
+  // Очередь для фоновой докачки треков
+  final List<_DownloadTask> _backgroundDownloadQueue = [];
+  bool _isBackgroundDownloading = false;
+
   Future<Database> get database async {
     if (_database != null) return _database!;
     _database = await _initDatabase();
@@ -114,15 +118,29 @@ class CacheService {
   Future<String?> downloadAndCacheAudio(
     String url,
     int trackId, {
-    int maxRetries = 3,
+    int maxRetries = 5, // Увеличиваем количество попыток
+    bool forceRedownload = false,
   }) async {
     // Проверяем, скачан ли уже файл
     final dir = await getApplicationDocumentsDirectory();
     final filePath = join(dir.path, 'audio_cache', '$trackId.mp3');
     final file = File(filePath);
 
-    if (await file.exists()) {
-      return filePath;
+    // Если файл существует и не требуется принудительная перезагрузка
+    if (!forceRedownload && await file.exists()) {
+      // Проверяем, что файл не поврежден (размер > 0)
+      final fileSize = await file.length();
+      if (fileSize > 0) {
+        debugPrint(
+          '[CacheService] Файл уже существует: $filePath (размер: $fileSize байт)',
+        );
+        return filePath;
+      } else {
+        debugPrint(
+          '[CacheService] Файл поврежден (размер: 0), перезагружаем...',
+        );
+        await file.delete(); // Удаляем поврежденный файл
+      }
     }
 
     // Помечаем трек как скачиваемый
@@ -131,38 +149,83 @@ class CacheService {
 
     for (int attempt = 1; attempt <= maxRetries; attempt++) {
       try {
+        debugPrint(
+          '[CacheService] Попытка $attempt/$maxRetries скачивания трека $trackId',
+        );
+
         // Создаём папку, если нужно
         await file.parent.create(recursive: true);
 
-        // Скачиваем файл с таймаутом
+        // Удаляем частично скачанный файл, если он есть
+        if (await file.exists()) {
+          await file.delete();
+        }
+
+        // Скачиваем файл с увеличенными таймаутами
         final dio = Dio();
-        dio.options.connectTimeout = const Duration(seconds: 30);
-        dio.options.receiveTimeout = const Duration(seconds: 60);
+        dio.options.connectTimeout = const Duration(
+          seconds: 45,
+        ); // Увеличиваем таймауты
+        dio.options.receiveTimeout = const Duration(seconds: 120);
+        dio.options.sendTimeout = const Duration(seconds: 45);
 
-        await dio.download(url, filePath);
+        // Добавляем обработчик прогресса
+        await dio.download(
+          url,
+          filePath,
+          onReceiveProgress: (received, total) {
+            if (total != -1) {
+              final progress = (received / total * 100).toStringAsFixed(1);
+              debugPrint(
+                '[CacheService] Прогресс скачивания $trackId: $progress%',
+              );
+            }
+          },
+        );
 
-        // Проверяем, что файл скачался
-        if (await file.exists() && await file.length() > 0) {
-          // Убираем трек из списка скачиваемых
-          _downloadingTracks.remove(trackId);
-          _downloadStatusController.add(Map.from(_downloadingTracks));
-          return filePath;
+        // Проверяем, что файл скачался корректно
+        if (await file.exists()) {
+          final fileSize = await file.length();
+          if (fileSize > 0) {
+            debugPrint(
+              '[CacheService] Трек $trackId успешно скачан (размер: $fileSize байт)',
+            );
+            // Убираем трек из списка скачиваемых
+            _downloadingTracks.remove(trackId);
+            _downloadStatusController.add(Map.from(_downloadingTracks));
+            return filePath;
+          } else {
+            throw Exception('Файл скачался, но размер равен 0');
+          }
         } else {
-          throw Exception('Файл не скачался или пустой');
+          throw Exception('Файл не был создан');
         }
       } catch (e) {
-        debugPrint('Попытка $attempt скачивания аудио $trackId: $e');
+        debugPrint(
+          '[CacheService] Ошибка попытки $attempt скачивания трека $trackId: $e',
+        );
+
+        // Удаляем поврежденный файл
+        if (await file.exists()) {
+          await file.delete();
+        }
+
         if (attempt == maxRetries) {
           debugPrint(
-            'Не удалось скачать аудио $trackId после $maxRetries попыток',
+            '[CacheService] Не удалось скачать трек $trackId после $maxRetries попыток',
           );
           // Убираем трек из списка скачиваемых
           _downloadingTracks.remove(trackId);
           _downloadStatusController.add(Map.from(_downloadingTracks));
           return null;
         }
-        // Ждем перед следующей попыткой
-        await Future.delayed(Duration(seconds: attempt * 2));
+
+        // Экспоненциальная задержка между попытками
+        final delaySeconds = attempt * 3; // 3, 6, 9, 12 секунд
+        debugPrint(
+          '[CacheService] Ждем $delaySeconds секунд перед следующей попыткой...',
+        );
+        await Future.delayed(Duration(seconds: delaySeconds));
       }
     }
 
@@ -245,11 +308,16 @@ class CacheService {
   }
 
   // Проверка существования локального файла
-  Future<bool> hasLocalFile(int trackId) async {
+  Future<bool> isTrackCached(int trackId) async {
     final localPath = await getTrackLocalPath(trackId);
     if (localPath != null) {
       final file = File(localPath);
-      return await file.exists();
+      final exists = await file.exists();
+      if (exists) {
+        // Проверяем, что файл не пустой
+        final size = await file.length();
+        return size > 0;
+      }
     }
     return false;
   }
@@ -300,8 +368,107 @@ class CacheService {
     return Map.from(_downloadingTracks);
   }
 
+  // Добавление трека в очередь фоновой докачки
+  void addToBackgroundDownloadQueue(int trackId, String url) {
+    // Проверяем, не скачивается ли уже этот трек
+    if (_downloadingTracks[trackId] == true) {
+      debugPrint('[CacheService] Трек $trackId уже скачивается, пропускаем');
+      return;
+    }
+
+    // Проверяем, не скачан ли уже этот трек
+    isTrackCached(trackId).then((isCached) {
+      if (isCached) {
+        debugPrint('[CacheService] Трек $trackId уже в кеше, пропускаем');
+        return;
+      }
+
+      // Добавляем в очередь
+      _backgroundDownloadQueue.add(_DownloadTask(trackId, url));
+      debugPrint(
+        '[CacheService] Добавлен трек $trackId в очередь фоновой докачки',
+      );
+
+      // Запускаем фоновую докачку если она не активна
+      _startBackgroundDownload();
+    });
+  }
+
+  // Запуск фоновой докачки
+  void _startBackgroundDownload() {
+    if (_isBackgroundDownloading) return;
+
+    _isBackgroundDownloading = true;
+    debugPrint('[CacheService] Запуск фоновой докачки...');
+
+    _processBackgroundDownloadQueue();
+  }
+
+  // Обработка очереди фоновой докачки
+  Future<void> _processBackgroundDownloadQueue() async {
+    while (_backgroundDownloadQueue.isNotEmpty) {
+      final task = _backgroundDownloadQueue.removeAt(0);
+
+      try {
+        debugPrint('[CacheService] Фоновая докачка трека ${task.trackId}...');
+
+        final result = await downloadAndCacheAudio(
+          task.url,
+          task.trackId,
+          maxRetries: 3, // Меньше попыток для фоновой докачки
+        );
+
+        if (result != null) {
+          debugPrint(
+            '[CacheService] Трек ${task.trackId} успешно скачан в фоне',
+          );
+        } else {
+          debugPrint(
+            '[CacheService] Не удалось скачать трек ${task.trackId} в фоне',
+          );
+          // Можно добавить логику для повторного добавления в очередь
+        }
+      } catch (e) {
+        debugPrint(
+          '[CacheService] Ошибка фоновой докачки трека ${task.trackId}: $e',
+        );
+      }
+
+      // Небольшая пауза между загрузками
+      await Future.delayed(const Duration(seconds: 1));
+    }
+
+    _isBackgroundDownloading = false;
+    debugPrint('[CacheService] Фоновая докачка завершена');
+  }
+
+  // Принудительная докачка всех недоскаченных треков плейлиста
+  Future<void> downloadMissingTracks(Playlist playlist) async {
+    debugPrint(
+      '[CacheService] Проверяем недоскаченные треки в плейлисте ${playlist.name}...',
+    );
+
+    for (final track in playlist.tracks) {
+      final isCached = await isTrackCached(track.id);
+      if (!isCached) {
+        debugPrint(
+          '[CacheService] Трек ${track.title} (ID: ${track.id}) недоскачен, добавляем в очередь',
+        );
+        addToBackgroundDownloadQueue(track.id, track.url);
+      }
+    }
+  }
+
   // Очистка ресурсов
   void dispose() {
     _downloadStatusController.close();
   }
+}
+
+// Класс для задач загрузки
+class _DownloadTask {
+  final int trackId;
+  final String url;
+
+  _DownloadTask(this.trackId, this.url);
 }

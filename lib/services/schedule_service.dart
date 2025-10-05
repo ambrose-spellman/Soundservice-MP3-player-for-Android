@@ -31,6 +31,7 @@ class ScheduleService extends ChangeNotifier {
   final CacheService _cacheService = CacheService();
   final AudioPlayerService _audioService = AudioPlayerService();
   CommercialService? _commercialService;
+  bool _commercialsInitialized = false;
 
   VoidCallback? onPlaylistFullyDownloaded;
   VoidCallback? onPlaylistReady;
@@ -48,6 +49,9 @@ class ScheduleService extends ChangeNotifier {
 
   // Флаг для отслеживания пользовательского выбора плейлиста
   bool _isUserSelectedPlaylist = false;
+
+  // Флаг для предотвращения автоматического переключения при инициализации
+  bool _isInitializing = false;
 
   // Новая логика прогрессивной загрузки
   bool _isDownloading = false;
@@ -481,6 +485,42 @@ class ScheduleService extends ChangeNotifier {
     debugPrint('[ScheduleService] Callback для рекламы настроен успешно');
   }
 
+  /// Инициализация рекламы после готовности плеера
+  Future<void> initializeCommercialsIfReady() async {
+    if (_commercialsInitialized ||
+        _authCode == null ||
+        _commercialService == null) {
+      return;
+    }
+
+    // Проверяем, есть ли хотя бы один плейлист с 2+ скачанными треками
+    bool hasReadyPlaylist = false;
+    for (final playlist in _playlists) {
+      final downloadedCount = _playlistDownloadedCount[playlist.id] ?? 0;
+      if (downloadedCount >= 2) {
+        hasReadyPlaylist = true;
+        break;
+      }
+    }
+
+    if (hasReadyPlaylist) {
+      debugPrint(
+        '[ScheduleService] Player is ready, initializing commercials...',
+      );
+      try {
+        await _commercialService!.initialize(_authCode!);
+        _commercialsInitialized = true;
+        debugPrint('[ScheduleService] Commercials initialized successfully');
+
+        // Запускаем таймер проверки рекламы только после готовности плеера
+        _commercialService!.startTimer();
+        debugPrint('[ScheduleService] Commercial timer started');
+      } catch (e) {
+        debugPrint('[ScheduleService] Error initializing commercials: $e');
+      }
+    }
+  }
+
   /// Воспроизведение рекламы
   Future<void> _playCommercial(
     List<CommercialTrack> commercialTracks,
@@ -510,6 +550,10 @@ class ScheduleService extends ChangeNotifier {
     _isDisposed = false;
     _authCode = authCode;
 
+    // Сбрасываем флаги загрузки
+    _isDownloading = false;
+    _isDownloadPaused = false;
+
     try {
       // Загружаем плейлисты из API
       await _loadPlaylistsFromApi();
@@ -518,8 +562,12 @@ class ScheduleService extends ChangeNotifier {
       _startScheduleTimer();
       _startSyncTimer();
 
-      // Определяем активный плейлист
-      _checkAndSwitchPlaylist();
+      // НЕ переключаем плейлист автоматически при инициализации
+      // Это будет сделано позже через AppProvider
+      _isInitializing = true;
+      debugPrint(
+        '[ScheduleService] Initialization completed, skipping automatic playlist switch',
+      );
 
       return true;
     } catch (e) {
@@ -621,6 +669,14 @@ class ScheduleService extends ChangeNotifier {
 
   // Проверка и переключение плейлиста
   void _checkAndSwitchPlaylist() {
+    // Не переключаем автоматически во время инициализации
+    if (_isInitializing) {
+      debugPrint(
+        '[ScheduleService] Skipping automatic playlist switch - still initializing',
+      );
+      return;
+    }
+
     // Не переключаем автоматически, если пользователь выбрал плейлист вручную
     if (_isUserSelectedPlaylist) {
       debugPrint(
@@ -791,6 +847,8 @@ class ScheduleService extends ChangeNotifier {
           '[ScheduleService] Playlist ready, setting in audio service',
         );
         await _audioService.setPlaylist(playlist);
+
+        // Запускаем воспроизведение при переключении по расписанию
         await _audioService.play();
       } else {
         // Плейлист не готов - проверяем офлайн режим
@@ -803,9 +861,11 @@ class ScheduleService extends ChangeNotifier {
           if (downloadedCount > 0) {
             // Есть скачанные треки - устанавливаем плейлист и начинаем воспроизведение
             debugPrint(
-              '[ScheduleService] Found cached tracks, starting playback',
+              '[ScheduleService] Found cached tracks, setting playlist',
             );
             await _audioService.setPlaylist(playlist);
+
+            // Запускаем воспроизведение при переключении по расписанию
             await _audioService.play();
           } else {
             // Нет скачанных треков - показываем ошибку
@@ -970,6 +1030,9 @@ class ScheduleService extends ChangeNotifier {
       if (_currentActivePlaylist?.id == playlist.id) {
         await _audioService.setPlaylist(playlist);
       }
+
+      // Инициализируем рекламу после готовности плеера
+      initializeCommercialsIfReady();
     } else {
       debugPrint(
         '[ScheduleService] Playlist ${playlist.name} needs progressive download',
@@ -992,6 +1055,9 @@ class ScheduleService extends ChangeNotifier {
         if (_currentActivePlaylist?.id == playlist.id) {
           await _audioService.setPlaylist(playlist);
         }
+
+        // Инициализируем рекламу после готовности плеера
+        initializeCommercialsIfReady();
       } else {
         debugPrint(
           '[ScheduleService] Playlist ${playlist.name} needs more tracks (has $downloadedCount tracks)',
@@ -1103,6 +1169,7 @@ class ScheduleService extends ChangeNotifier {
     // Проверяем интернет соединение
     final connectivityResult = await Connectivity().checkConnectivity();
     if (connectivityResult.contains(ConnectivityResult.none)) {
+      debugPrint('[ScheduleService] No internet connection, skipping refresh');
       return;
     }
 
@@ -1126,6 +1193,7 @@ class ScheduleService extends ChangeNotifier {
     } catch (e) {
       debugPrint('[ScheduleService] Error refreshing data: $e');
       // При ошибке продолжаем работать с текущими данными
+      // Не выбрасываем исключение, чтобы не сломать лоадер
     }
   }
 
@@ -1439,6 +1507,9 @@ class ScheduleService extends ChangeNotifier {
           await _audioService.setPlaylist(playlist);
         }
 
+        // Инициализируем рекламу после готовности плеера
+        initializeCommercialsIfReady();
+
         // Уведомляем что плейлист готов
         _notificationController.add('playlist_ready');
         notifyListeners();
@@ -1522,6 +1593,16 @@ class ScheduleService extends ChangeNotifier {
     );
     _isUserSelectedPlaylist = false;
     // Сразу проверяем и переключаемся на активный по расписанию
+    _checkAndSwitchPlaylist();
+  }
+
+  // Завершение инициализации - теперь можно переключать плейлисты автоматически
+  void finishInitialization() {
+    debugPrint(
+      '[ScheduleService] Finishing initialization - enabling automatic playlist switching',
+    );
+    _isInitializing = false;
+    // Теперь можно проверить и переключиться на активный плейлист
     _checkAndSwitchPlaylist();
   }
 

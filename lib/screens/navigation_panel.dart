@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 import '../constants/colors.dart';
+import '../providers/app_provider.dart';
 import 'player_screen.dart';
 import 'profile_screen.dart';
 
@@ -14,6 +16,11 @@ class _NavigationPanelState extends State<NavigationPanel> {
   int _currentIndex = 0;
 
   final List<Widget> _screens = [const PlayerScreen(), const ProfileScreen()];
+
+  @override
+  void initState() {
+    super.initState();
+  }
 
   @override
   Widget build(BuildContext context) {
