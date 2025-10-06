@@ -35,6 +35,9 @@ class ScheduleService extends ChangeNotifier {
 
   VoidCallback? onPlaylistFullyDownloaded;
   VoidCallback? onPlaylistReady;
+  VoidCallback?
+  onPlaylistReadyWithTwoTracks; // Новый callback для готовности с 2 треками
+  VoidCallback? onDownloadStarted; // Callback для начала загрузки
 
   List<Playlist> _playlists = [];
   Playlist? _currentActivePlaylist;
@@ -1058,6 +1061,10 @@ class ScheduleService extends ChangeNotifier {
 
         // Инициализируем рекламу после готовности плеера
         initializeCommercialsIfReady();
+
+        // Вызываем callback для AppProvider о готовности с 2 треками
+        // ВАЖНО: вызываем всегда, не только для активного плейлиста
+        onPlaylistReadyWithTwoTracks?.call();
       } else {
         debugPrint(
           '[ScheduleService] Playlist ${playlist.name} needs more tracks (has $downloadedCount tracks)',
@@ -1355,6 +1362,9 @@ class ScheduleService extends ChangeNotifier {
     _isDownloading = true;
     _isDownloadPaused = false;
 
+    // Уведомляем AppProvider о начале загрузки
+    onDownloadStarted?.call();
+
     notifyListeners();
 
     // Если плейлист еще не готов, скачиваем первые 2 трека
@@ -1512,6 +1522,10 @@ class ScheduleService extends ChangeNotifier {
 
         // Уведомляем что плейлист готов
         _notificationController.add('playlist_ready');
+
+        // Вызываем callback для AppProvider о готовности с 2 треками
+        onPlaylistReadyWithTwoTracks?.call();
+
         notifyListeners();
       }
     }
@@ -1564,6 +1578,9 @@ class ScheduleService extends ChangeNotifier {
       _isDownloading = true;
       _isDownloadPaused = false;
 
+      // Уведомляем AppProvider о начале загрузки
+      onDownloadStarted?.call();
+
       // Скачиваем следующий трек в фоне
       _downloadNextTrack(playlist.id);
     } else {
@@ -1574,6 +1591,11 @@ class ScheduleService extends ChangeNotifier {
       _currentDownloadingPlaylist = null;
       notifyListeners();
     }
+  }
+
+  // Публичный метод для проверки готовности плейлиста
+  Future<void> checkPlaylistReadiness(Playlist playlist) async {
+    await _checkPlaylistReadiness(playlist);
   }
 
   // Публичный метод для переключения на плейлист (вызывается из AppProvider)

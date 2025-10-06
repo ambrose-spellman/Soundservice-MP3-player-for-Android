@@ -22,7 +22,6 @@ class PlaylistTracksModal extends StatefulWidget {
 class _PlaylistTracksModalState extends State<PlaylistTracksModal> {
   Map<int, bool> _downloadingTracks = {};
   Map<int, bool> _downloadedTracks = {};
-  bool _isLoading = true;
 
   @override
   void initState() {
@@ -72,7 +71,7 @@ class _PlaylistTracksModalState extends State<PlaylistTracksModal> {
 
     if (mounted) {
       setState(() {
-        _isLoading = false;
+        // Инициализация завершена
       });
     }
   }

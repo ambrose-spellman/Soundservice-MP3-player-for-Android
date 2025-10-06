@@ -57,19 +57,7 @@ class AppRouter extends StatelessWidget {
           );
         }
 
-        // Обычная загрузка - показываем простой лоадер
-        if (provider.isLoading) {
-          return const Scaffold(
-            backgroundColor: AppColors.primaryBackground,
-            body: Center(
-              child: CircularProgressIndicator(
-                valueColor: AlwaysStoppedAnimation<Color>(AppColors.accent),
-              ),
-            ),
-          );
-        }
-
-        if (provider.isAuthenticated) {
+        if (provider.isAuthorized) {
           return const NavigationPanel();
         }
 

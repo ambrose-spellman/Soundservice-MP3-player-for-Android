@@ -3,7 +3,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../services/schedule_service.dart';
 import '../services/blacklist_service.dart';
 import '../services/commercial_service.dart';
-// import '../services/background_audio_service.dart';  // Удалено
 import '../models/playlist.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:just_audio/just_audio.dart';
@@ -19,7 +18,8 @@ class AppProvider extends ChangeNotifier {
   Playlist? _currentPlaylist;
   bool _isAuthenticated = false;
   String? _authCode;
-  bool _isLoading = false;
+  bool _isLoading = false; // Только для ожидания загрузки первых треков
+  bool _isAuthorized = false; // Отдельная переменная для состояния авторизации
   String? _errorMessage;
 
   // Флаг для отслеживания пользовательского выбора
@@ -81,6 +81,21 @@ class AppProvider extends ChangeNotifier {
       debugPrint('[AppProvider] Track changed, notifying listeners');
       notifyListeners();
     };
+
+    // Устанавливаем callback для уведомления о готовности плейлиста с 2 треками
+    _scheduleService.onPlaylistReadyWithTwoTracks = () {
+      debugPrint(
+        '[AppProvider] Playlist ready with 2 tracks, setting loading to false',
+      );
+      _setLoading(false);
+      // Плеер только инициализируется, воспроизведение не запускается автоматически
+    };
+
+    // Устанавливаем callback для уведомления о начале загрузки
+    _scheduleService.onDownloadStarted = () {
+      debugPrint('[AppProvider] Download started, setting loading to true');
+      _setLoading(true);
+    };
   }
 
   @override
@@ -119,7 +134,10 @@ class AppProvider extends ChangeNotifier {
   void _onNotificationReceived(String notification) {
     switch (notification) {
       case 'internet_lost':
-        _setError('Интернет отключен. Загрузка приостановлена.');
+        // Не показываем ошибку "нет интернета" если есть треки в кеше
+        if (!_hasCachedTracks()) {
+          _setError('Интернет отключен. Загрузка приостановлена.');
+        }
         break;
       case 'internet_restored':
         _clearError();
@@ -133,6 +151,15 @@ class AppProvider extends ChangeNotifier {
         debugPrint('[AppProvider] Playlist is ready to play');
         break;
     }
+  }
+
+  // Проверяем, есть ли треки в кеше
+  bool _hasCachedTracks() {
+    if (_currentPlaylist == null) return false;
+
+    return _currentPlaylist!.tracks.any(
+      (track) => track.localPath != null && track.localPath!.isNotEmpty,
+    );
   }
 
   // Обработка ситуации когда все треки в плейлисте заблокированы
@@ -262,7 +289,9 @@ class AppProvider extends ChangeNotifier {
   }
 
   // Геттеры
-  bool get isLoading => _isLoading;
+  bool get isLoading =>
+      _isLoading; // Только для ожидания загрузки первых треков
+  bool get isAuthorized => _isAuthorized; // Состояние авторизации
   bool get isInitialLoading => _isInitialLoading;
   bool get isApiLoading => _isApiLoading;
   bool get isPlaylistLoading => _isSkeletonLoading; // Используем новый флаг
@@ -323,7 +352,7 @@ class AppProvider extends ChangeNotifier {
 
   // Инициализация приложения
   Future<void> initialize() async {
-    _setLoading(true);
+    _isAuthorized = false; // Инициализируем авторизацию как false
     _isInitialLoading = true;
 
     debugPrint('[AppProvider] Starting initialization...');
@@ -375,6 +404,7 @@ class AppProvider extends ChangeNotifier {
             );
             _currentPlaylist = active;
             _isAuthenticated = true;
+            _isAuthorized = true; // Устанавливаем авторизацию
             _isUserSelectedPlaylist = false; // Автоматический выбор
 
             // Реклама будет инициализирована автоматически после готовности плеера
@@ -414,6 +444,7 @@ class AppProvider extends ChangeNotifier {
               );
               _currentPlaylist = availablePlaylist;
               _isAuthenticated = true;
+              _isAuthorized = true; // Устанавливаем авторизацию
               _isUserSelectedPlaylist = false; // Автоматический выбор
 
               // Отложенная инициализация рекламы - будет выполнена после загрузки UI
@@ -456,7 +487,6 @@ class AppProvider extends ChangeNotifier {
       _setError('Ошибка инициализации: $e');
     } finally {
       debugPrint('[AppProvider] Initialization completed');
-      _setLoading(false);
       // _isInitialLoading устанавливается в authenticate() или в офлайн блоке
       if (_isInitialLoading) {
         _isInitialLoading = false;
@@ -477,12 +507,13 @@ class AppProvider extends ChangeNotifier {
       if (success) {
         _authCode = code;
         _isAuthenticated = true;
+        _isAuthorized = true; // Устанавливаем авторизацию
         _playlists = _scheduleService.playlists;
 
         // Переходим к скелетону плеера
         _isInitialLoading = false;
         _isSkeletonLoading = true;
-        _setLoading(false);
+        // Не сбрасываем loading сразу - ждем загрузки 2 треков
 
         // Запускаем таймер для скелетона на 5 секунд
         _skeletonTimer?.cancel();
@@ -505,6 +536,9 @@ class AppProvider extends ChangeNotifier {
 
           // Устанавливаем плейлист в аудиосервис
           await _scheduleService.audioService.setPlaylist(active);
+
+          // Запускаем проверку готовности плейлиста и прогрессивную загрузку
+          await _scheduleService.checkPlaylistReadiness(active);
         } else if (_playlists.isNotEmpty) {
           // Если нет активного по расписанию, берем первый плейлист
           _currentPlaylist = _playlists.first;
@@ -515,6 +549,9 @@ class AppProvider extends ChangeNotifier {
 
           // Устанавливаем плейлист в аудиосервис
           await _scheduleService.audioService.setPlaylist(_playlists.first);
+
+          // Запускаем проверку готовности плейлиста и прогрессивную загрузку
+          await _scheduleService.checkPlaylistReadiness(_playlists.first);
         } else {
           _currentPlaylist = null;
           _isUserSelectedPlaylist = false;
@@ -571,6 +608,7 @@ class AppProvider extends ChangeNotifier {
 
       // Затем очищаем состояние AppProvider
       _isAuthenticated = false;
+      _isAuthorized = false; // Сбрасываем авторизацию
       _authCode = null;
       _playlists = [];
       _currentPlaylist = null;
@@ -860,6 +898,10 @@ class AppProvider extends ChangeNotifier {
             '[AppProvider] Playlist is ready, setting in audio service',
           );
           await _scheduleService.audioService.setPlaylist(force);
+
+          // Сбрасываем лоадер, так как плейлист уже готов
+          _setLoading(false);
+
           await _scheduleService.audioService.play();
         } else {
           // Плейлист не готов - начинаем прогрессивное скачивание
@@ -869,6 +911,9 @@ class AppProvider extends ChangeNotifier {
 
           // Устанавливаем плейлист в аудиосервис (для отображения информации)
           await _scheduleService.audioService.setPlaylist(force);
+
+          // Показываем лоадер загрузки треков
+          _setLoading(true);
 
           // Начинаем прогрессивное скачивание
           await _scheduleService.startProgressiveDownload(force);

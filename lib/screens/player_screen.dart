@@ -11,6 +11,24 @@ import '../screens/playlists_screen.dart';
 class PlayerScreen extends StatelessWidget {
   const PlayerScreen({super.key});
 
+  // Проверяем, нужно ли показывать экран "нет интернета"
+  bool _shouldShowNoInternetScreen(AppProvider provider) {
+    // Показываем экран только если:
+    // 1. Есть сообщение об ошибке
+    // 2. Нет текущего плейлиста ИЛИ нет треков в кеше
+    if (provider.currentPlaylist == null) {
+      return true;
+    }
+
+    // Проверяем, есть ли треки в кеше для текущего плейлиста
+    final currentPlaylist = provider.currentPlaylist!;
+    final hasCachedTracks = currentPlaylist.tracks.any(
+      (track) => track.localPath != null && track.localPath!.isNotEmpty,
+    );
+
+    return !hasCachedTracks;
+  }
+
   @override
   Widget build(BuildContext context) {
     return Consumer<AppProvider>(
@@ -18,8 +36,9 @@ class PlayerScreen extends StatelessWidget {
         final audioService = provider.scheduleService.audioService;
         final isPlaylistSwitching = provider.isPlaylistSwitching;
 
-        // Показываем сообщение об ошибке если есть
-        if (provider.errorMessage != null) {
+        // Показываем сообщение об ошибке только если нет треков в кеше
+        if (provider.errorMessage != null &&
+            _shouldShowNoInternetScreen(provider)) {
           return Scaffold(
             backgroundColor: AppColors.primaryBackground,
             appBar: AppBar(
@@ -106,8 +125,8 @@ class PlayerScreen extends StatelessWidget {
           );
         }
 
-        // Показываем лоадер если идет загрузка треков
-        if (provider.isDownloading || provider.isPlaylistSwitching) {
+        // Показываем лоадер только при переключении плейлистов
+        if (provider.isPlaylistSwitching) {
           return Scaffold(
             backgroundColor: AppColors.primaryBackground,
             appBar: AppBar(
@@ -140,22 +159,18 @@ class PlayerScreen extends StatelessWidget {
                     strokeWidth: 3,
                   ),
                   const SizedBox(height: 24),
-                  Text(
-                    provider.isDownloading
-                        ? 'Загружаем треки...'
-                        : 'Переключаем плейлист...',
-                    style: const TextStyle(
+                  const Text(
+                    'Переключаем плейлист...',
+                    style: TextStyle(
                       color: AppColors.textPrimary,
                       fontSize: 18,
                       fontWeight: FontWeight.w500,
                     ),
                   ),
                   const SizedBox(height: 8),
-                  Text(
-                    provider.isDownloading
-                        ? 'Пожалуйста, подождите'
-                        : 'Это займет несколько секунд',
-                    style: const TextStyle(
+                  const Text(
+                    'Это займет несколько секунд',
+                    style: TextStyle(
                       color: AppColors.textSecondary,
                       fontSize: 14,
                     ),
