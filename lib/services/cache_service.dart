@@ -7,6 +7,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart'; // Добавляем этот импорт
 import '../models/playlist.dart';
+import '../models/cached_track.dart';
 
 class CacheService {
   static Database? _database;
@@ -77,23 +78,35 @@ class CacheService {
   }
 
   Future<List<Playlist>> getCachedPlaylists() async {
-    final db = await database;
-    final List<Map<String, dynamic>> maps = await db.query(_tableName);
+    try {
+      final db = await database;
+      debugPrint('[CacheService] Querying database for cached playlists...');
+      final List<Map<String, dynamic>> maps = await db.query(_tableName);
+      debugPrint('[CacheService] Found ${maps.length} playlists in database');
 
-    return maps.map((map) {
-      return Playlist(
-        id: map['id'],
-        name: map['name'],
-        startTime: map['start_time'],
-        endTime: map['end_time'],
-        days: map['days'] != null
-            ? List<int>.from(jsonDecode(map['days']))
-            : <int>[],
-        startDate: map['start_date'] ?? '01.01.1970',
-        endDate: map['end_date'] ?? '31.12.2099',
-        tracks: _tracksFromJson(map['tracks']),
+      final playlists = maps.map((map) {
+        return Playlist(
+          id: map['id'],
+          name: map['name'],
+          startTime: map['start_time'],
+          endTime: map['end_time'],
+          days: map['days'] != null
+              ? List<int>.from(jsonDecode(map['days']))
+              : <int>[],
+          startDate: map['start_date'] ?? '01.01.1970',
+          endDate: map['end_date'] ?? '31.12.2099',
+          tracks: _tracksFromJson(map['tracks']),
+        );
+      }).toList();
+
+      debugPrint(
+        '[CacheService] Successfully loaded ${playlists.length} playlists from cache',
       );
-    }).toList();
+      return playlists;
+    } catch (e) {
+      debugPrint('[CacheService] Error loading cached playlists: $e');
+      return [];
+    }
   }
 
   Future<void> clearCache() async {
@@ -115,13 +128,33 @@ class CacheService {
   }
 
   /// Скачивает аудиофайл по url, если его нет локально, и возвращает путь к файлу
+  /// ОБНОВЛЕНО: Использует новую структуру кеша, но сохраняет совместимость
   Future<String?> downloadAndCacheAudio(
     String url,
     int trackId, {
     int maxRetries = 5, // Увеличиваем количество попыток
     bool forceRedownload = false,
   }) async {
-    // Проверяем, скачан ли уже файл
+    // Сначала проверяем новую структуру кеша
+    final cachedTrack = await loadCachedTrack(trackId);
+    if (cachedTrack != null && await cachedTrack.hasAudio()) {
+      if (!forceRedownload) {
+        debugPrint(
+          '[CacheService] Аудио уже существует в новой структуре: ${cachedTrack.audioPath}',
+        );
+        return cachedTrack.audioPath;
+      } else {
+        debugPrint(
+          '[CacheService] Принудительная перезагрузка, удаляем старый файл',
+        );
+        final oldFile = File(cachedTrack.audioPath);
+        if (await oldFile.exists()) {
+          await oldFile.delete();
+        }
+      }
+    }
+
+    // Fallback к старой структуре для совместимости
     final dir = await getApplicationDocumentsDirectory();
     final filePath = join(dir.path, 'audio_cache', '$trackId.mp3');
     final file = File(filePath);
@@ -147,18 +180,23 @@ class CacheService {
     _downloadingTracks[trackId] = true;
     _downloadStatusController.add(Map.from(_downloadingTracks));
 
+    // Создаём новую структуру кеша
+    final trackDir = join(dir.path, 'track_cache', '$trackId');
+    final trackDirFile = Directory(trackDir);
+    await trackDirFile.create(recursive: true);
+
     for (int attempt = 1; attempt <= maxRetries; attempt++) {
       try {
         debugPrint(
           '[CacheService] Попытка $attempt/$maxRetries скачивания трека $trackId',
         );
 
-        // Создаём папку, если нужно
-        await file.parent.create(recursive: true);
+        final newAudioPath = join(trackDir, 'audio.mp3');
+        final newAudioFile = File(newAudioPath);
 
         // Удаляем частично скачанный файл, если он есть
-        if (await file.exists()) {
-          await file.delete();
+        if (await newAudioFile.exists()) {
+          await newAudioFile.delete();
         }
 
         // Скачиваем файл с увеличенными таймаутами
@@ -172,28 +210,42 @@ class CacheService {
         // Добавляем обработчик прогресса
         await dio.download(
           url,
-          filePath,
+          newAudioPath,
           onReceiveProgress: (received, total) {
-            if (total != -1) {
-              final progress = (received / total * 100).toStringAsFixed(1);
-              debugPrint(
-                '[CacheService] Прогресс скачивания $trackId: $progress%',
-              );
-            }
+            // Прогресс скачивания скрыт для уменьшения логов
+            // if (total != -1) {
+            //   final progress = (received / total * 100).toStringAsFixed(1);
+            //   debugPrint('[CacheService] Прогресс скачивания $trackId: $progress%');
+            // }
           },
         );
 
         // Проверяем, что файл скачался корректно
-        if (await file.exists()) {
-          final fileSize = await file.length();
+        if (await newAudioFile.exists()) {
+          final fileSize = await newAudioFile.length();
           if (fileSize > 0) {
             debugPrint(
-              '[CacheService] Трек $trackId успешно скачан (размер: $fileSize байт)',
+              '[CacheService] Трек $trackId успешно скачан в новую структуру (размер: $fileSize байт)',
             );
+
+            // Создаем базовые метаданные
+            final metadataPath = join(trackDir, 'metadata.json');
+            final basicCachedTrack = CachedTrack(
+              id: trackId,
+              title: 'Unknown',
+              artist: 'Unknown',
+              url: url,
+              duration: 0,
+              audioPath: newAudioPath,
+              cachedAt: DateTime.now(),
+            );
+
+            await basicCachedTrack.saveMetadata(metadataPath);
+
             // Убираем трек из списка скачиваемых
             _downloadingTracks.remove(trackId);
             _downloadStatusController.add(Map.from(_downloadingTracks));
-            return filePath;
+            return newAudioPath;
           } else {
             throw Exception('Файл скачался, но размер равен 0');
           }
@@ -206,8 +258,10 @@ class CacheService {
         );
 
         // Удаляем поврежденный файл
-        if (await file.exists()) {
-          await file.delete();
+        final newAudioPath = join(trackDir, 'audio.mp3');
+        final newAudioFile = File(newAudioPath);
+        if (await newAudioFile.exists()) {
+          await newAudioFile.delete();
         }
 
         if (attempt == maxRetries) {
@@ -236,26 +290,201 @@ class CacheService {
   }
 
   /// Скачивает обложку по url, если её нет локально, и возвращает путь к файлу
+  /// ОБНОВЛЕНО: Использует новую структуру кеша, но сохраняет совместимость
   Future<String?> downloadAndCacheCover(String url, int trackId) async {
     try {
-      final dir = await getApplicationDocumentsDirectory();
-      final filePath = join(dir.path, 'cover_cache', '$trackId.jpg');
-      final file = File(filePath);
-      if (await file.exists()) {
-        print('[CacheService] Обложка уже существует: $filePath');
-        return filePath;
+      // Сначала проверяем новую структуру кеша
+      final cachedTrack = await loadCachedTrack(trackId);
+      if (cachedTrack != null && await cachedTrack.hasCover()) {
+        debugPrint(
+          '[CacheService] Обложка уже существует в новой структуре: ${cachedTrack.coverPath}',
+        );
+        return cachedTrack.coverPath;
       }
-      // Создаём папку, если нужно
-      await file.parent.create(recursive: true);
-      print('[CacheService] Скачиваем обложку: $url -> $filePath');
+
+      // Создаем новую структуру кеша
+      final dir = await getApplicationDocumentsDirectory();
+      final trackDir = join(dir.path, 'track_cache', '$trackId');
+      final trackDirFile = Directory(trackDir);
+      await trackDirFile.create(recursive: true);
+
+      final coverPath = join(trackDir, 'cover.jpg');
+      final coverFile = File(coverPath);
+
+      if (await coverFile.exists()) {
+        debugPrint('[CacheService] Обложка уже существует: $coverPath');
+        return coverPath;
+      }
+
+      debugPrint('[CacheService] Скачиваем обложку: $url -> $coverPath');
+
       // Скачиваем файл
       final dio = Dio();
-      await dio.download(url, filePath);
-      print('[CacheService] Обложка успешно скачана: $filePath');
-      return filePath;
+      await dio.download(url, coverPath);
+
+      // Обновляем метаданные трека
+      if (cachedTrack != null) {
+        final updatedTrack = CachedTrack(
+          id: cachedTrack.id,
+          title: cachedTrack.title,
+          artist: cachedTrack.artist,
+          url: cachedTrack.url,
+          coverUrl: cachedTrack.coverUrl,
+          duration: cachedTrack.duration,
+          audioPath: cachedTrack.audioPath,
+          coverPath: coverPath,
+          cachedAt: cachedTrack.cachedAt,
+        );
+
+        final metadataPath = join(trackDir, 'metadata.json');
+        await updatedTrack.saveMetadata(metadataPath);
+      }
+
+      debugPrint('[CacheService] Обложка успешно скачана: $coverPath');
+      return coverPath;
     } catch (e) {
-      print('[CacheService] Ошибка скачивания обложки: $e');
+      debugPrint('[CacheService] Ошибка скачивания обложки: $e');
       return null;
+    }
+  }
+
+  /// Скачивает трек с обложкой в единую папку
+  Future<CachedTrack?> downloadAndCacheTrackWithCover({
+    required int trackId,
+    required String title,
+    required String artist,
+    required String audioUrl,
+    String? coverUrl,
+    required int duration,
+  }) async {
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      final trackDir = join(dir.path, 'track_cache', '$trackId');
+      final trackDirFile = Directory(trackDir);
+
+      // Создаём папку для трека
+      await trackDirFile.create(recursive: true);
+
+      final audioPath = join(trackDir, 'audio.mp3');
+      final coverPath = coverUrl != null ? join(trackDir, 'cover.jpg') : null;
+      final metadataPath = join(trackDir, 'metadata.json');
+
+      // Скачиваем аудио
+      final audioFile = File(audioPath);
+      if (!await audioFile.exists()) {
+        debugPrint('[CacheService] Скачиваем аудио для трека $trackId');
+        final dio = Dio();
+        await dio.download(audioUrl, audioPath);
+        debugPrint('[CacheService] Аудио скачано: $audioPath');
+      }
+
+      // Скачиваем обложку, если есть URL
+      String? finalCoverPath;
+      if (coverUrl != null && coverPath != null) {
+        final coverFile = File(coverPath);
+        if (!await coverFile.exists()) {
+          debugPrint('[CacheService] Скачиваем обложку для трека $trackId');
+          final dio = Dio();
+          await dio.download(coverUrl, coverPath);
+          debugPrint('[CacheService] Обложка скачана: $coverPath');
+        }
+        finalCoverPath = coverPath;
+      }
+
+      // Создаём объект кешированного трека
+      final cachedTrack = CachedTrack(
+        id: trackId,
+        title: title,
+        artist: artist,
+        url: audioUrl,
+        coverUrl: coverUrl,
+        duration: duration,
+        audioPath: audioPath,
+        coverPath: finalCoverPath,
+        cachedAt: DateTime.now(),
+      );
+
+      // Сохраняем метаданные
+      await cachedTrack.saveMetadata(metadataPath);
+
+      debugPrint('[CacheService] Трек $trackId полностью кеширован');
+      return cachedTrack;
+    } catch (e) {
+      debugPrint('[CacheService] Ошибка кеширования трека $trackId: $e');
+      return null;
+    }
+  }
+
+  /// Загружает кешированный трек по ID
+  Future<CachedTrack?> loadCachedTrack(int trackId) async {
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      final trackDir = join(dir.path, 'track_cache', '$trackId');
+      final metadataPath = join(trackDir, 'metadata.json');
+
+      debugPrint(
+        '[CacheService] Looking for cached track $trackId in: $trackDir',
+      );
+      debugPrint('[CacheService] Metadata path: $metadataPath');
+
+      final trackDirFile = Directory(trackDir);
+      if (!await trackDirFile.exists()) {
+        debugPrint('[CacheService] Track directory does not exist: $trackDir');
+        return null;
+      }
+
+      final metadataFile = File(metadataPath);
+      if (!await metadataFile.exists()) {
+        debugPrint(
+          '[CacheService] Metadata file does not exist: $metadataPath',
+        );
+        return null;
+      }
+
+      final cachedTrack = await CachedTrack.loadMetadata(metadataPath);
+      debugPrint('[CacheService] Loaded cached track: ${cachedTrack?.title}');
+      debugPrint(
+        '[CacheService] Cached track cover path: ${cachedTrack?.coverPath}',
+      );
+
+      return cachedTrack;
+    } catch (e) {
+      debugPrint(
+        '[CacheService] Ошибка загрузки кешированного трека $trackId: $e',
+      );
+      return null;
+    }
+  }
+
+  /// Получает все кешированные треки
+  Future<List<CachedTrack>> getAllCachedTracks() async {
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      final trackCacheDir = Directory(join(dir.path, 'track_cache'));
+
+      if (!await trackCacheDir.exists()) {
+        return [];
+      }
+
+      final List<CachedTrack> cachedTracks = [];
+      final subdirs = await trackCacheDir.list().toList();
+
+      for (final subdir in subdirs) {
+        if (subdir is Directory) {
+          final metadataPath = join(subdir.path, 'metadata.json');
+          final cachedTrack = await CachedTrack.loadMetadata(metadataPath);
+          if (cachedTrack != null) {
+            cachedTracks.add(cachedTrack);
+          }
+        }
+      }
+
+      return cachedTracks;
+    } catch (e) {
+      debugPrint(
+        '[CacheService] Ошибка получения всех кешированных треков: $e',
+      );
+      return [];
     }
   }
 
@@ -266,7 +495,22 @@ class CacheService {
 
       debugPrint('[CacheService] Looking for track $trackId in cache...');
 
-      // Проверяем несколько возможных папок
+      // Сначала проверяем новую структуру кеша
+      final newCachePath = join(
+        directory.path,
+        'track_cache',
+        '$trackId',
+        'audio.mp3',
+      );
+      final newCacheFile = File(newCachePath);
+      if (await newCacheFile.exists()) {
+        debugPrint(
+          '[CacheService] Found track in new cache structure: $newCachePath',
+        );
+        return newCachePath;
+      }
+
+      // Fallback к старой структуре для совместимости
       final possibleDirs = [
         join(directory.path, 'tracks'),
         join(directory.path, 'audio_cache'),
@@ -309,17 +553,43 @@ class CacheService {
 
   // Проверка существования локального файла
   Future<bool> isTrackCached(int trackId) async {
-    final localPath = await getTrackLocalPath(trackId);
-    if (localPath != null) {
-      final file = File(localPath);
-      final exists = await file.exists();
-      if (exists) {
-        // Проверяем, что файл не пустой
-        final size = await file.length();
-        return size > 0;
+    try {
+      final directory = await getApplicationDocumentsDirectory();
+
+      // Сначала проверяем новую структуру кеша
+      final newCachePath = join(
+        directory.path,
+        'track_cache',
+        '$trackId',
+        'audio.mp3',
+      );
+      final newCacheFile = File(newCachePath);
+      if (await newCacheFile.exists()) {
+        final size = await newCacheFile.length();
+        if (size > 0) {
+          debugPrint(
+            '[CacheService] Track $trackId found in new cache structure',
+          );
+          return true;
+        }
       }
+
+      // Fallback к старому методу
+      final localPath = await getTrackLocalPath(trackId);
+      if (localPath != null) {
+        final file = File(localPath);
+        final exists = await file.exists();
+        if (exists) {
+          // Проверяем, что файл не пустой
+          final size = await file.length();
+          return size > 0;
+        }
+      }
+      return false;
+    } catch (e) {
+      debugPrint('[CacheService] Error checking if track is cached: $e');
+      return false;
     }
-    return false;
   }
 
   // Получение всех локальных файлов для отладки
@@ -456,6 +726,18 @@ class CacheService {
         );
         addToBackgroundDownloadQueue(track.id, track.url);
       }
+    }
+  }
+
+  // Очистка кэша плейлистов (при смене аккаунта)
+  Future<void> clearPlaylistsCache() async {
+    try {
+      final db = await database;
+      await db.delete(_tableName);
+      debugPrint('[CacheService] Cleared all cached playlists from database');
+    } catch (e) {
+      debugPrint('[CacheService] Error clearing playlists cache: $e');
+      rethrow;
     }
   }
 

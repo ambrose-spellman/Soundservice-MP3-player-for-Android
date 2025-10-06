@@ -160,7 +160,8 @@ class Track {
       title: json['title'],
       artist: json['artist'],
       url: json['url'],
-      coverUrl: json['thumbnail'],
+      coverUrl:
+          json['thumbnail'], // Исправлено: API присылает "thumbnail", а не "cover_url"
       duration: json['duration'] ?? 0,
       localPath: json['local_path'],
       localCoverPath: json['local_cover_path'],

@@ -9,15 +9,21 @@ class ApiService {
   final Dio _dio = Dio();
 
   ApiService() {
-    _dio.options.connectTimeout = const Duration(seconds: 10);
-    _dio.options.receiveTimeout = const Duration(seconds: 10);
+    // Настройка таймаутов и параметров соединения
+    _dio.options.connectTimeout = const Duration(seconds: 30);
+    _dio.options.receiveTimeout = const Duration(seconds: 30);
+    _dio.options.sendTimeout = const Duration(seconds: 30);
+
+    // Настройка заголовков по умолчанию
+    _dio.options.headers = {
+      'User-Agent': 'SoundService/1.0',
+      'Accept': 'application/json',
+      'Content-Type': 'application/json',
+    };
   }
 
   Future<List<Playlist>> getPlaylists(String code) async {
     try {
-      // Добавляем User-Agent для лучшей совместимости
-      _dio.options.headers['User-Agent'] = 'SoundService/1.0';
-
       debugPrint(
         '[ApiService] Making request to: $baseUrl/schedule/playlists?code=$code',
       );
@@ -31,6 +37,9 @@ class ApiService {
       debugPrint('[ApiService] Response Status: ${response.statusCode}');
       debugPrint('[ApiService] Response Headers: ${response.headers}');
       debugPrint('[ApiService] Response Data: ${response.data}');
+      debugPrint(
+        '[ApiService] Response Data Type: ${response.data.runtimeType}',
+      );
 
       if (response.statusCode == 200) {
         final Map<String, dynamic> data;
@@ -57,12 +66,40 @@ class ApiService {
         'Неверный код или ошибка сервера (статус: ${response.statusCode})',
       );
     } on DioException catch (e) {
+      debugPrint('[ApiService] DioException caught:');
+      debugPrint('[ApiService] Type: ${e.type}');
+      debugPrint('[ApiService] Message: ${e.message}');
+      debugPrint('[ApiService] Response: ${e.response}');
+      debugPrint('[ApiService] Error: ${e.error}');
+
       if (e.response?.statusCode == 404 || e.response?.statusCode == 401) {
         throw Exception('Неверный код доступа (${e.response?.statusCode})');
       } else if (e.type == DioExceptionType.connectionTimeout) {
         throw Exception('Тайм-аут подключения к серверу');
+      } else if (e.type == DioExceptionType.receiveTimeout) {
+        throw Exception('Тайм-аут получения данных от сервера');
+      } else if (e.type == DioExceptionType.sendTimeout) {
+        throw Exception('Тайм-аут отправки данных на сервер');
+      } else if (e.type == DioExceptionType.unknown) {
+        // Обрабатываем DioExceptionType.unknown (часто связан с сетевыми проблемами)
+        if (e.error != null &&
+            e.error.toString().contains('Connection closed')) {
+          throw Exception(
+            'Соединение с сервером прервано. Проверьте интернет соединение',
+          );
+        } else if (e.error != null &&
+            e.error.toString().contains('SocketException')) {
+          throw Exception('Нет подключения к интернету. Проверьте соединение');
+        } else if (e.error != null &&
+            e.error.toString().contains('HandshakeException')) {
+          throw Exception('Ошибка SSL соединения с сервером');
+        } else {
+          throw Exception(
+            'Ошибка сети: ${e.error?.toString() ?? e.message ?? 'Неизвестная ошибка'}',
+          );
+        }
       } else {
-        throw Exception('Ошибка сети: ${e.message}');
+        throw Exception('Ошибка сети: ${e.message ?? e.toString()}');
       }
     } catch (e) {
       debugPrint('[ApiService] Unexpected error in getPlaylists: $e');
@@ -84,8 +121,6 @@ class ApiService {
 
   Future<List<Commercial>> getCommercials(String code) async {
     try {
-      _dio.options.headers['User-Agent'] = 'SoundService/1.0';
-
       debugPrint(
         '[ApiService] Making request to: $baseUrl/schedule/commercials?code=$code',
       );

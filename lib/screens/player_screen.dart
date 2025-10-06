@@ -22,9 +22,12 @@ class PlayerScreen extends StatelessWidget {
 
     // Проверяем, есть ли треки в кеше для текущего плейлиста
     final currentPlaylist = provider.currentPlaylist!;
-    final hasCachedTracks = currentPlaylist.tracks.any(
-      (track) => track.localPath != null && track.localPath!.isNotEmpty,
+
+    // Проверяем через ScheduleService, есть ли скачанные треки
+    final downloadedCount = provider.scheduleService.getPlaylistDownloadedCount(
+      currentPlaylist.id,
     );
+    final hasCachedTracks = downloadedCount > 0;
 
     return !hasCachedTracks;
   }
@@ -36,94 +39,7 @@ class PlayerScreen extends StatelessWidget {
         final audioService = provider.scheduleService.audioService;
         final isPlaylistSwitching = provider.isPlaylistSwitching;
 
-        // Показываем сообщение об ошибке только если нет треков в кеше
-        if (provider.errorMessage != null &&
-            _shouldShowNoInternetScreen(provider)) {
-          return Scaffold(
-            backgroundColor: AppColors.primaryBackground,
-            appBar: AppBar(
-              backgroundColor: AppColors.primaryBackground,
-              elevation: 0,
-              leading: Padding(
-                padding: const EdgeInsets.all(8.0),
-                child: Image.asset(
-                  'assets/icon/app_icon.png',
-                  width: 32,
-                  height: 32,
-                ),
-              ),
-              title: const Text(
-                'Sound Service',
-                style: TextStyle(
-                  color: AppColors.textPrimary,
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              actions: [
-                IconButton(
-                  icon: const Icon(Icons.logout, color: AppColors.textPrimary),
-                  onPressed: () => _showLogoutDialog(context),
-                  tooltip: 'Выйти',
-                ),
-              ],
-            ),
-            body: Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    const Icon(
-                      Icons.wifi_off,
-                      size: 64,
-                      color: AppColors.textSecondary,
-                    ),
-                    const SizedBox(height: 24),
-                    const Text(
-                      'Нет интернета',
-                      style: TextStyle(
-                        color: AppColors.textPrimary,
-                        fontSize: 24,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    Text(
-                      provider.errorMessage ??
-                          'Нет интернета и нет скачанных треков',
-                      style: const TextStyle(
-                        color: AppColors.textSecondary,
-                        fontSize: 16,
-                      ),
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 32),
-                    ElevatedButton.icon(
-                      onPressed: () {
-                        Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (context) => const PlaylistsScreen(),
-                          ),
-                        );
-                      },
-                      icon: const Icon(Icons.queue_music),
-                      label: const Text('Открыть плейлисты'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.accent,
-                        foregroundColor: AppColors.textPrimary,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 24,
-                          vertical: 12,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-        }
+
 
         // Показываем лоадер только при переключении плейлистов
         if (provider.isPlaylistSwitching) {

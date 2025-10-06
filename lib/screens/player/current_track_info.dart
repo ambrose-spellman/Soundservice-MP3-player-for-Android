@@ -4,7 +4,7 @@ import '../../providers/app_provider.dart';
 import '../../constants/colors.dart';
 import '../../models/playlist.dart';
 import 'playlist_tracks_modal.dart';
-import 'track_cover.dart';
+import 'track_info.dart';
 
 class CurrentTrackInfo extends StatelessWidget {
   const CurrentTrackInfo({super.key});
@@ -112,40 +112,8 @@ class CurrentTrackInfo extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 24),
-                // Обложка трека
-                TrackCover(track: currentTrack, size: 200),
-                const SizedBox(height: 24),
-
-                // Информация о треке (название и артист)
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Column(
-                    children: [
-                      Text(
-                        currentTrack.title,
-                        style: const TextStyle(
-                          color: AppColors.textPrimary,
-                          fontSize: 20,
-                          fontWeight: FontWeight.bold,
-                        ),
-                        textAlign: TextAlign.center,
-                        overflow: TextOverflow.ellipsis,
-                        maxLines: 2,
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        currentTrack.artist,
-                        style: const TextStyle(
-                          color: AppColors.textSecondary,
-                          fontSize: 16,
-                        ),
-                        textAlign: TextAlign.center,
-                        overflow: TextOverflow.ellipsis,
-                        maxLines: 1,
-                      ),
-                    ],
-                  ),
-                ),
+                // Обложка и информация о треке (объединены в TrackInfo)
+                TrackInfo(track: currentTrack, coverSize: 200),
               ],
             ),
           ),

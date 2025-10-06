@@ -1,13 +1,14 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../services/schedule_service.dart';
+import '../services/api_service.dart';
 import '../services/blacklist_service.dart';
 import '../services/commercial_service.dart';
 import '../models/playlist.dart';
-import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:just_audio/just_audio.dart';
 import 'dart:io'; // Added for File
 import 'dart:async'; // Added for Timer
+import 'package:connectivity_plus/connectivity_plus.dart';
 
 class AppProvider extends ChangeNotifier {
   final CommercialService _commercialService = CommercialService();
@@ -16,10 +17,9 @@ class AppProvider extends ChangeNotifier {
   // final BackgroundAudioHandler _backgroundHandler = BackgroundAudioHandler();  // Удалено
   List<Playlist> _playlists = [];
   Playlist? _currentPlaylist;
-  bool _isAuthenticated = false;
   String? _authCode;
   bool _isLoading = false; // Только для ожидания загрузки первых треков
-  bool _isAuthorized = false; // Отдельная переменная для состояния авторизации
+  bool _isAuthorized = false; // Состояние авторизации
   String? _errorMessage;
 
   // Флаг для отслеживания пользовательского выбора
@@ -33,9 +33,10 @@ class AppProvider extends ChangeNotifier {
   bool _isRefreshingPlaylists = false; // Обновление плейлистов (шторка)
   bool _isAddingToBlacklist = false; // Добавление в черный список
 
-  // Таймер для скелетона
+  // Таймер для скелетона и ожидания загрузки треков
   Timer? _skeletonTimer;
   Timer? _switchingTimer;
+  Timer? _trackLoadingTimer; // Таймер ожидания загрузки 2 треков
 
   AppProvider() {
     // Инициализируем ScheduleService
@@ -45,6 +46,8 @@ class AppProvider extends ChangeNotifier {
     _scheduleService.addListener(_onScheduleServiceChanged);
     // Подписываемся на изменения в BlacklistService
     _blacklistService.addListener(_onBlacklistServiceChanged);
+    // Подписываемся на изменения в CommercialService
+    _commercialService.addListener(_onCommercialServiceChanged);
 
     // Подписываемся на уведомления
     _scheduleService.notificationStream.listen(_onNotificationReceived);
@@ -85,10 +88,20 @@ class AppProvider extends ChangeNotifier {
     // Устанавливаем callback для уведомления о готовности плейлиста с 2 треками
     _scheduleService.onPlaylistReadyWithTwoTracks = () {
       debugPrint(
-        '[AppProvider] Playlist ready with 2 tracks, setting loading to false',
+        '[AppProvider] Playlist ready with 2 tracks, hiding skeleton and setting loading to false',
       );
+
+      // Отменяем таймер ожидания загрузки треков
+      _trackLoadingTimer?.cancel();
+
+      // Скрываем скелетон
+      _isSkeletonLoading = false;
+
+      // Сбрасываем лоадер загрузки треков
       _setLoading(false);
+
       // Плеер только инициализируется, воспроизведение не запускается автоматически
+      notifyListeners();
     };
 
     // Устанавливаем callback для уведомления о начале загрузки
@@ -102,8 +115,10 @@ class AppProvider extends ChangeNotifier {
   void dispose() {
     _skeletonTimer?.cancel();
     _switchingTimer?.cancel();
+    _trackLoadingTimer?.cancel();
     _scheduleService.removeListener(_onScheduleServiceChanged);
     _blacklistService.removeListener(_onBlacklistServiceChanged);
+    _commercialService.removeListener(_onCommercialServiceChanged);
     super.dispose();
   }
 
@@ -115,8 +130,6 @@ class AppProvider extends ChangeNotifier {
     if (!_isUserSelectedPlaylist) {
       _currentPlaylist = _scheduleService.currentActivePlaylist;
     }
-
-    // Убираем всю логику с _isPlaylistLoading - скелетон работает по таймеру
 
     notifyListeners();
   }
@@ -131,12 +144,52 @@ class AppProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _onCommercialServiceChanged() {
+    // Уведомляем об изменениях в рекламном сервисе
+    debugPrint('[AppProvider] Commercial service changed, updating UI');
+    notifyListeners();
+  }
+
+  // Принудительная проверка готовности плейлиста после установки
+  void _checkPlaylistReadinessAfterSetup(Playlist playlist) {
+    debugPrint(
+      '[AppProvider] Checking playlist readiness after setup: ${playlist.name}',
+    );
+
+    // Проверяем готовность плейлиста
+    final isReady = _scheduleService.isPlaylistReadyToPlay(playlist.id);
+    final downloadedCount = _scheduleService.getPlaylistDownloadedCount(
+      playlist.id,
+    );
+
+    debugPrint(
+      '[AppProvider] Playlist readiness: isReady=$isReady, downloadedCount=$downloadedCount',
+    );
+
+    if (isReady && downloadedCount >= 2) {
+      debugPrint(
+        '[AppProvider] Playlist is ready, hiding skeleton immediately',
+      );
+
+      // Отменяем таймер ожидания загрузки треков
+      _trackLoadingTimer?.cancel();
+
+      // Скрываем скелетон
+      _isSkeletonLoading = false;
+
+      // Сбрасываем лоадер загрузки треков
+      _setLoading(false);
+
+      notifyListeners();
+    }
+  }
+
   void _onNotificationReceived(String notification) {
     switch (notification) {
       case 'internet_lost':
         // Не показываем ошибку "нет интернета" если есть треки в кеше
         if (!_hasCachedTracks()) {
-          _setError('Интернет отключен. Загрузка приостановлена.');
+          _setError('Нет подключения к интернету');
         }
         break;
       case 'internet_restored':
@@ -147,7 +200,6 @@ class AppProvider extends ChangeNotifier {
         break;
       case 'playlist_ready':
         _clearError(); // Убираем любые ошибки когда плейлист готов
-        // Убираем _stopPlaylistLoading() - скелетон работает по таймеру
         debugPrint('[AppProvider] Playlist is ready to play');
         break;
     }
@@ -157,9 +209,11 @@ class AppProvider extends ChangeNotifier {
   bool _hasCachedTracks() {
     if (_currentPlaylist == null) return false;
 
-    return _currentPlaylist!.tracks.any(
-      (track) => track.localPath != null && track.localPath!.isNotEmpty,
+    // Проверяем через ScheduleService, есть ли скачанные треки
+    final downloadedCount = _scheduleService.getPlaylistDownloadedCount(
+      _currentPlaylist!.id,
     );
+    return downloadedCount > 0;
   }
 
   // Обработка ситуации когда все треки в плейлисте заблокированы
@@ -298,7 +352,7 @@ class AppProvider extends ChangeNotifier {
   bool get isPlaylistSwitching => _isPlaylistSwitching; // Новый геттер
   bool get isRefreshingPlaylists =>
       _isRefreshingPlaylists; // Обновление плейлистов
-  bool get isAuthenticated => _isAuthenticated;
+  bool get isAuthenticated => _isAuthorized;
   String? get authCode => _authCode;
   String? get errorMessage => _errorMessage;
   List<Playlist> get playlists => _playlists;
@@ -350,248 +404,321 @@ class AppProvider extends ChangeNotifier {
     return count;
   }
 
+  // Публичный метод для проверки авторизации
+  Future<bool> checkAuthorization(String code) async {
+    try {
+      debugPrint('[AppProvider] Checking authorization for code: $code');
+
+      // Очищаем предыдущие ошибки
+      _clearError();
+
+      // Создаем временный ApiService для проверки авторизации
+      final apiService = ApiService();
+
+      // Пытаемся загрузить плейлисты - если успешно, значит код валидный
+      final playlists = await apiService.getPlaylists(code);
+
+      debugPrint(
+        '[AppProvider] Authorization successful, found ${playlists.length} playlists',
+      );
+      return true;
+    } catch (e) {
+      debugPrint('[AppProvider] Authorization failed: $e');
+
+      // Детальная обработка различных типов ошибок
+      String errorMessage;
+
+      if (e.toString().contains('Неверный код') ||
+          e.toString().contains('404') ||
+          e.toString().contains('401') ||
+          e.toString().contains('код доступа') ||
+          e.toString().contains('Unauthorized')) {
+        errorMessage = 'Неверный код доступа';
+        debugPrint('[AppProvider] Invalid code detected');
+      } else if (e.toString().contains('timeout') ||
+          e.toString().contains('TimeoutException') ||
+          e.toString().contains('connection timeout')) {
+        errorMessage =
+            'Превышено время ожидания. Проверьте интернет соединение';
+        debugPrint('[AppProvider] Timeout error detected');
+      } else if (e.toString().contains('SocketException') ||
+          e.toString().contains('connection') ||
+          e.toString().contains('network')) {
+        errorMessage = 'Нет подключения к интернету. Проверьте соединение';
+        debugPrint('[AppProvider] Network error detected');
+      } else if (e.toString().contains('500') ||
+          e.toString().contains('Internal Server Error')) {
+        errorMessage = 'Ошибка сервера. Попробуйте позже';
+        debugPrint('[AppProvider] Server error detected');
+      } else {
+        errorMessage = 'Ошибка авторизации. Проверьте код и соединение';
+        debugPrint('[AppProvider] Unknown error: $e');
+      }
+
+      // Устанавливаем сообщение об ошибке
+      _setError(errorMessage);
+
+      return false;
+    }
+  }
+
   // Инициализация приложения
   Future<void> initialize() async {
+    debugPrint('[AppProvider] ===== INITIALIZE STARTED =====');
+    debugPrint('[AppProvider] INITIALIZE STARTED');
+
+    // Очищаем все ошибки при инициализации
+    _clearError();
+
     _isAuthorized = false; // Инициализируем авторизацию как false
     _isInitialLoading = true;
 
     debugPrint('[AppProvider] Starting initialization...');
 
-    // Запускаем таймер для скелетона на 5 секунд
-    _skeletonTimer = Timer(const Duration(seconds: 5), () {
-      _isSkeletonLoading = false;
-      debugPrint('[AppProvider] Skeleton timeout after 5 seconds');
-      notifyListeners();
-    });
+    // Скелетон будет управляться через таймер ожидания загрузки треков
 
     try {
-      debugPrint('[AppProvider] Loading blacklist...');
-      // Загружаем черный список
-      await _blacklistService.loadBlacklist();
-
-      debugPrint('[AppProvider] Syncing NTP time...');
-      await _scheduleService.syncNtpTime(); // Синхронизация времени через NTP
-      final prefs = await SharedPreferences.getInstance();
-      final savedCode = prefs.getString('auth_code');
-
-      if (savedCode != null) {
-        // Проверяем интернет
-        final connectivity = await Connectivity().checkConnectivity();
-        if (connectivity.contains(ConnectivityResult.none)) {
-          // Оффлайн: пробуем загрузить из кэша
-          debugPrint(
-            '[AppProvider] No internet connection, trying to load from cache...',
-          );
-          await _scheduleService.loadFromCache();
-          _playlists = _scheduleService.playlists;
-
-          // Проверяем, есть ли что-то в кеше
-          if (_playlists.isEmpty) {
-            debugPrint('[AppProvider] No cached playlists found');
-            _setError(
-              'Нет интернета и нет сохраненных плейлистов. Подключитесь к интернету для загрузки музыки.',
-            );
-            _isAuthenticated = false;
-            _currentPlaylist = null;
-            return;
-          }
-
-          // Ищем активный плейлист по расписанию
-          Playlist? active = getActivePlaylistForTime(DateTime.now());
-          if (active != null) {
-            debugPrint(
-              '[AppProvider] Found active playlist by schedule: ${active.name}',
-            );
-            _currentPlaylist = active;
-            _isAuthenticated = true;
-            _isAuthorized = true; // Устанавливаем авторизацию
-            _isUserSelectedPlaylist = false; // Автоматический выбор
-
-            // Реклама будет инициализирована автоматически после готовности плеера
-
-            // Проверяем, есть ли скачанные треки в этом плейлисте
-            final hasDownloadedTracks = await _checkPlaylistHasDownloadedTracks(
-              active,
-            );
-            if (hasDownloadedTracks) {
-              debugPrint(
-                '[AppProvider] Playlist has downloaded tracks, initializing audio service',
-              );
-              await _scheduleService.audioService.setPlaylist(active);
-              _isInitialLoading = false; // Завершаем splash screen
-
-              // Завершаем инициализацию ScheduleService
-              _scheduleService.finishInitialization();
-            } else {
-              debugPrint(
-                '[AppProvider] No downloaded tracks in active playlist',
-              );
-              _setError(
-                'Нет интернета и нет скачанных треков в активном плейлисте. Подключитесь к интернету для загрузки музыки.',
-              );
-              _isInitialLoading = false; // Завершаем splash screen
-
-              // Завершаем инициализацию ScheduleService
-              _scheduleService.finishInitialization();
-            }
-          } else {
-            // Если нет активного по расписанию, ищем любой с доступными треками
-            Playlist? availablePlaylist =
-                await _findAnyAvailablePlaylistWithTracks();
-            if (availablePlaylist != null) {
-              debugPrint(
-                '[AppProvider] Found available playlist with tracks: ${availablePlaylist.name}',
-              );
-              _currentPlaylist = availablePlaylist;
-              _isAuthenticated = true;
-              _isAuthorized = true; // Устанавливаем авторизацию
-              _isUserSelectedPlaylist = false; // Автоматический выбор
-
-              // Отложенная инициализация рекламы - будет выполнена после загрузки UI
-
-              await _scheduleService.audioService.setPlaylist(
-                availablePlaylist,
-              );
-              _isInitialLoading = false; // Завершаем splash screen
-
-              // Завершаем инициализацию ScheduleService
-              _scheduleService.finishInitialization();
-            } else {
-              debugPrint(
-                '[AppProvider] No available playlists with downloaded tracks found',
-              );
-              _setError(
-                'Нет интернета и нет скачанных треков. Подключитесь к интернету для загрузки музыки.',
-              );
-              _currentPlaylist = null;
-              _isAuthenticated = false;
-
-              _isInitialLoading = false; // Завершаем splash screen
-
-              // Завершаем инициализацию ScheduleService
-              _scheduleService.finishInitialization();
-            }
-          }
-        } else {
-          // Онлайн: обычная авторизация
-
-          await authenticate(savedCode);
-
-          // Отложенная инициализация рекламы - будет выполнена после загрузки UI
-        }
-      } else {
-        // Нет сохраненного кода - показываем экран авторизации
-        _isInitialLoading = false;
-      }
+      debugPrint('[AppProvider] Starting _performInitialization...');
+      await _performInitialization();
+      debugPrint('[AppProvider] _performInitialization completed successfully');
     } catch (e) {
+      debugPrint('[AppProvider] Exception in initialize: $e');
       _setError('Ошибка инициализации: $e');
     } finally {
       debugPrint('[AppProvider] Initialization completed');
-      // _isInitialLoading устанавливается в authenticate() или в офлайн блоке
-      if (_isInitialLoading) {
-        _isInitialLoading = false;
-      }
+      // _isInitialLoading будет установлен в false в _performInitialization()
+      // после проверки сохраненного кода
     }
+    debugPrint('[AppProvider] ===== INITIALIZE FINISHED =====');
   }
 
-  // Авторизация по коду
-  Future<bool> authenticate(String code) async {
+  Future<void> _performInitialization() async {
+    debugPrint('[AppProvider] ===== _PERFORM_INITIALIZATION STARTED =====');
+    debugPrint('[AppProvider] _performInitialization started');
+    debugPrint('[AppProvider] Loading blacklist...');
+    // Загружаем черный список
+    await _blacklistService.loadBlacklist();
+    debugPrint('[AppProvider] Blacklist loaded successfully');
+
+    debugPrint('[AppProvider] Syncing NTP time...');
+    try {
+      // Добавляем таймаут для NTP синхронизации (10 секунд)
+      await _scheduleService.syncNtpTime().timeout(
+        const Duration(seconds: 10),
+        onTimeout: () {
+          debugPrint('[AppProvider] NTP sync timeout - using device time');
+          throw TimeoutException(
+            'NTP sync timeout',
+            const Duration(seconds: 10),
+          );
+        },
+      );
+    } catch (e) {
+      debugPrint('[AppProvider] NTP sync failed: $e');
+      // Продолжаем работу с системным временем
+      debugPrint('[AppProvider] Continuing with device time');
+    }
+    debugPrint('[AppProvider] NTP sync completed');
+    debugPrint('[AppProvider] Getting SharedPreferences...');
+    final prefs = await SharedPreferences.getInstance();
+    debugPrint('[AppProvider] SharedPreferences obtained');
+    final savedCode = prefs.getString('auth_code');
+    debugPrint(
+      '[AppProvider] Saved code retrieved: ${savedCode != null ? 'EXISTS' : 'NULL'}',
+    );
+
+    if (savedCode != null) {
+      debugPrint('[AppProvider] Found saved code: $savedCode');
+
+      // Проверяем интернет
+      debugPrint('[AppProvider] Checking internet connection...');
+      try {
+        final connectivity = await Connectivity().checkConnectivity();
+        final hasInternet = !connectivity.contains(ConnectivityResult.none);
+        debugPrint('[AppProvider] Internet connection result: $hasInternet');
+
+        if (!hasInternet) {
+          // Нет интернета - не пускаем в плеер, требуем авторизацию
+          debugPrint(
+            '[AppProvider] No internet connection, requiring authentication',
+          );
+          _setError(
+            'Нет интернет подключения, проверьте интернет чтобы авторизоваться',
+          );
+          _isAuthorized = false;
+          _currentPlaylist = null;
+          _isInitialLoading = false;
+          return;
+        }
+      } catch (e) {
+        debugPrint('[AppProvider] Internet connection check failed: $e');
+        // Если проверка интернета не удалась, продолжаем авторизацию
+        debugPrint(
+          '[AppProvider] Continuing with authentication despite connectivity check failure',
+        );
+      }
+
+      // Пропускаем проверку скорости интернета - позволяем авторизации работать с любым интернетом
+      debugPrint(
+        '[AppProvider] Skipping internet speed check - allowing authentication with any connection',
+      );
+
+      // Интернет быстрый - выполняем авторизацию
+      debugPrint('[AppProvider] Starting authentication...');
+      await initializeWithCode(savedCode, showErrors: false);
+    } else {
+      // Нет сохраненного кода - показываем экран авторизации
+      debugPrint('[AppProvider] No saved code, showing auth screen');
+      debugPrint('[AppProvider] Setting _isInitialLoading = false');
+      _isInitialLoading = false;
+      debugPrint('[AppProvider] _isInitialLoading is now: $_isInitialLoading');
+      debugPrint('[AppProvider] Calling notifyListeners()...');
+      notifyListeners();
+      debugPrint('[AppProvider] notifyListeners() completed');
+    }
+
+    debugPrint('[AppProvider] _performInitialization completed');
+    debugPrint('[AppProvider] ===== _PERFORM_INITIALIZATION FINISHED =====');
+    return;
+  }
+
+  // Инициализация с кодом безопасности
+  Future<bool> initializeWithCode(String code, {bool showErrors = true}) async {
+    // Очищаем предыдущие ошибки перед началом инициализации
+    _clearError();
+
     _setLoading(true);
-    _isInitialLoading = true; // Показываем splash screen
+    _isInitialLoading = true;
 
     try {
-      debugPrint('[AppProvider] Starting authentication with code: $code');
+      debugPrint('[AppProvider] Starting initialization with code: $code');
+
+      // Сначала проверяем авторизацию через API
+      final isAuthorized = await checkAuthorization(code);
+
+      if (!isAuthorized) {
+        _isInitialLoading = false;
+        _setLoading(false);
+        return false;
+      }
+
+      // Только после успешной авторизации инициализируем ScheduleService
       final success = await _scheduleService.initialize(code);
-      debugPrint('[AppProvider] Authentication result: $success');
 
       if (success) {
+        // Только устанавливаем состояние авторизации
         _authCode = code;
-        _isAuthenticated = true;
-        _isAuthorized = true; // Устанавливаем авторизацию
+        _isAuthorized = true;
         _playlists = _scheduleService.playlists;
-
-        // Переходим к скелетону плеера
-        _isInitialLoading = false;
-        _isSkeletonLoading = true;
-        // Не сбрасываем loading сразу - ждем загрузки 2 треков
-
-        // Запускаем таймер для скелетона на 5 секунд
-        _skeletonTimer?.cancel();
-        _skeletonTimer = Timer(const Duration(seconds: 5), () {
-          _isSkeletonLoading = false;
-          debugPrint('[AppProvider] Skeleton timeout after 5 seconds');
-          notifyListeners();
-        });
-
-        // Сначала пытаемся найти активный плейлист по расписанию
-        Playlist? active = getActivePlaylistForTime(
-          _scheduleService.getNowSynced(),
-        );
-        if (active != null) {
-          _currentPlaylist = active;
-          _isUserSelectedPlaylist = false; // Автоматический выбор по расписанию
-          debugPrint(
-            '[AppProvider] Set active playlist by schedule: ${active.name}',
-          );
-
-          // Устанавливаем плейлист в аудиосервис
-          await _scheduleService.audioService.setPlaylist(active);
-
-          // Запускаем проверку готовности плейлиста и прогрессивную загрузку
-          await _scheduleService.checkPlaylistReadiness(active);
-        } else if (_playlists.isNotEmpty) {
-          // Если нет активного по расписанию, берем первый плейлист
-          _currentPlaylist = _playlists.first;
-          _isUserSelectedPlaylist = false; // Автоматический выбор
-          debugPrint(
-            '[AppProvider] Set first playlist as current: ${_playlists.first.name}',
-          );
-
-          // Устанавливаем плейлист в аудиосервис
-          await _scheduleService.audioService.setPlaylist(_playlists.first);
-
-          // Запускаем проверку готовности плейлиста и прогрессивную загрузку
-          await _scheduleService.checkPlaylistReadiness(_playlists.first);
-        } else {
-          _currentPlaylist = null;
-          _isUserSelectedPlaylist = false;
-          debugPrint('[AppProvider] No playlists available');
-        }
 
         // Сохраняем код
         final prefs = await SharedPreferences.getInstance();
         await prefs.setString('auth_code', code);
 
-        // Отложенная инициализация рекламы - будет выполнена после загрузки UI
-
-        // Завершаем инициализацию ScheduleService - теперь можно переключать плейлисты автоматически
+        // Завершаем инициализацию ScheduleService
         _scheduleService.finishInitialization();
+
+        // Переходим к настройке плеера
+        await _setupPlayerAfterAuth();
 
         notifyListeners();
         return true;
       } else {
-        _setError('Не удалось загрузить плейлисты, проверьте подключение');
+        // Показываем ошибку только при ручном вводе кода
+        if (showErrors) {
+          _setError('Не удалось загрузить плейлисты, проверьте подключение');
+        }
         _isInitialLoading = false;
         _setLoading(false);
         return false;
       }
     } catch (e) {
-      // Проверяем, является ли ошибка связанной с неверным кодом
-      debugPrint('[AppProvider] Ошибка авторизации: $e');
+      debugPrint('[AppProvider] Ошибка инициализации: $e');
       debugPrint('[AppProvider] Тип ошибки: ${e.runtimeType}');
 
-      if (e.toString().contains('Неверный код') ||
-          e.toString().contains('404') ||
-          e.toString().contains('401') ||
-          e.toString().contains('код доступа')) {
-        _setError('Код безопасности неверный');
-      } else {
-        _setError('Ошибка авторизации: $e');
+      // Устанавливаем общую ошибку инициализации
+      if (showErrors) {
+        _setError('Ошибка инициализации приложения. Попробуйте позже');
       }
 
       _isInitialLoading = false;
       _setLoading(false);
       return false;
+    }
+  }
+
+  // Настройка плеера после инициализации
+  Future<void> _setupPlayerAfterAuth() async {
+    // Переходим к скелетону плеера
+    _isInitialLoading = false;
+    _isSkeletonLoading = true;
+
+    // Запускаем таймер ожидания загрузки 2 треков (1 минута)
+    _trackLoadingTimer?.cancel();
+    _trackLoadingTimer = Timer(const Duration(minutes: 1), () {
+      _isSkeletonLoading = false;
+      debugPrint('[AppProvider] Track loading timeout after 1 minute');
+
+      // Проверяем, есть ли треки в кеше
+      if (_currentPlaylist != null) {
+        final downloadedCount = _scheduleService.getPlaylistDownloadedCount(
+          _currentPlaylist!.id,
+        );
+        if (downloadedCount == 0) {
+          _setError('Попробуйте перезапустить плеер');
+        } else {
+          _setError('Время ожидания истекло, попробуйте перезапустить плеер');
+        }
+      } else {
+        _setError('Нет интернета или попробуйте перезапустить плеер');
+      }
+
+      notifyListeners();
+    });
+
+    // Находим и устанавливаем плейлист
+    await _selectAndSetupPlaylist();
+  }
+
+  // Выбор и настройка плейлиста
+  Future<void> _selectAndSetupPlaylist() async {
+    Playlist? selectedPlaylist;
+
+    if (_playlists.isNotEmpty) {
+      // Сначала пытаемся найти активный плейлист по расписанию
+      selectedPlaylist = getActivePlaylistForTime(
+        _scheduleService.getNowSynced(),
+      );
+
+      if (selectedPlaylist == null) {
+        // Если нет активного по расписанию, берем первый плейлист
+        selectedPlaylist = _playlists.first;
+        debugPrint(
+          '[AppProvider] Set first playlist as current: ${selectedPlaylist.name}',
+        );
+      } else {
+        debugPrint(
+          '[AppProvider] Set active playlist by schedule: ${selectedPlaylist.name}',
+        );
+      }
+    }
+
+    if (selectedPlaylist != null) {
+      _currentPlaylist = selectedPlaylist;
+      _isUserSelectedPlaylist = false;
+
+      // Устанавливаем плейлист в аудиосервис
+      await _scheduleService.audioService.setPlaylist(selectedPlaylist);
+
+      // Запускаем проверку готовности плейлиста и прогрессивную загрузку
+      await _scheduleService.checkPlaylistReadiness(selectedPlaylist);
+
+      // Принудительно проверяем готовность после установки плейлиста
+      _checkPlaylistReadinessAfterSetup(selectedPlaylist);
+    } else {
+      _currentPlaylist = null;
+      _isUserSelectedPlaylist = false;
+      debugPrint('[AppProvider] No playlists available');
     }
   }
 
@@ -607,12 +734,15 @@ class AppProvider extends ChangeNotifier {
       await _commercialService.clearCache();
 
       // Затем очищаем состояние AppProvider
-      _isAuthenticated = false;
       _isAuthorized = false; // Сбрасываем авторизацию
       _authCode = null;
       _playlists = [];
       _currentPlaylist = null;
       _isUserSelectedPlaylist = false;
+
+      // Отменяем все таймеры
+      _trackLoadingTimer?.cancel();
+      _skeletonTimer?.cancel();
 
       // Удаляем сохраненный код
       final prefs = await SharedPreferences.getInstance();
@@ -628,7 +758,7 @@ class AppProvider extends ChangeNotifier {
 
   // Обновление рекламы
   Future<void> refreshCommercials() async {
-    if (!_isAuthenticated || _authCode == null) return;
+    if (!_isAuthorized || _authCode == null) return;
 
     try {
       debugPrint('[AppProvider] Starting commercials refresh...');
@@ -656,7 +786,7 @@ class AppProvider extends ChangeNotifier {
 
   // Обновление плейлистов
   Future<void> refreshPlaylists() async {
-    if (!_isAuthenticated || _isRefreshingPlaylists) return;
+    if (!_isAuthorized || _isRefreshingPlaylists) return;
 
     _isRefreshingPlaylists = true;
     notifyListeners();
@@ -664,19 +794,22 @@ class AppProvider extends ChangeNotifier {
     try {
       debugPrint('[AppProvider] Starting playlist refresh...');
 
-      // Добавляем таймаут для защиты от бесконечного лоадера
-      await Future.any([
-        _performQuickRefresh(),
-        Future.delayed(const Duration(seconds: 30)).then((_) {
-          throw TimeoutException(
-            'Refresh timeout after 30 seconds',
-            const Duration(seconds: 30),
-          );
-        }),
-      ]);
+      // Выполняем обновление без таймаута - ждем естественного завершения
+      await _performQuickRefresh();
+
+      debugPrint('[AppProvider] Refresh completed successfully');
     } catch (e) {
       debugPrint('[AppProvider] Error during playlist refresh: $e');
-      _setError('Ошибка обновления: $e');
+
+      // Проверяем тип ошибки для более понятного сообщения
+      if (e.toString().contains('Ошибка сети') ||
+          e.toString().contains('Тайм-аут подключения') ||
+          e.toString().contains('connectionTimeout') ||
+          e.toString().contains('connectionError')) {
+        _setError('У вас слабое интернет соединение, не можем обновить данные');
+      } else {
+        _setError('Ошибка обновления: $e');
+      }
     } finally {
       // КРИТИЧЕСКИ ВАЖНО: Всегда сбрасываем флаг лоадера
       _isRefreshingPlaylists = false;
@@ -687,9 +820,19 @@ class AppProvider extends ChangeNotifier {
 
   // Полное обновление данных плейлистов с ожиданием готовности аудио
   Future<void> _performQuickRefresh() async {
+    final startTime = DateTime.now();
+    debugPrint(
+      '[AppProvider] _performQuickRefresh started at ${startTime.toIso8601String()}',
+    );
+
     // Синхронизируем время перед обновлением плейлистов
     try {
+      final ntpStart = DateTime.now();
       await _scheduleService.syncNtpTime();
+      final ntpDuration = DateTime.now().difference(ntpStart);
+      debugPrint(
+        '[AppProvider] NTP sync completed in ${ntpDuration.inMilliseconds}ms',
+      );
     } catch (e) {
       debugPrint(
         '[AppProvider] NTP sync failed, continuing with local time: $e',
@@ -702,12 +845,17 @@ class AppProvider extends ChangeNotifier {
 
     // Используем refreshData для обычного обновления
     try {
+      final refreshStart = DateTime.now();
       await _scheduleService.refreshData();
+      final refreshDuration = DateTime.now().difference(refreshStart);
+      debugPrint(
+        '[AppProvider] refreshData completed in ${refreshDuration.inMilliseconds}ms',
+      );
       _playlists = _scheduleService.playlists;
     } catch (e) {
       debugPrint('[AppProvider] Error during refreshData: $e');
-      // Если обновление не удалось, используем текущие данные
-      _playlists = _scheduleService.playlists;
+      // Если обновление не удалось, пробрасываем ошибку вверх
+      rethrow;
     }
 
     debugPrint(
@@ -736,13 +884,21 @@ class AppProvider extends ChangeNotifier {
       debugPrint(
         '[AppProvider] Setting playlist in audio service: ${_currentPlaylist!.name}',
       );
+      final audioStart = DateTime.now();
       await _scheduleService.audioService.setPlaylist(_currentPlaylist!);
 
       // Ждем пока аудио будет готово к воспроизведению
       await _waitForAudioReady();
-      debugPrint('[AppProvider] Audio service is ready for playback');
+      final audioDuration = DateTime.now().difference(audioStart);
+      debugPrint(
+        '[AppProvider] Audio service setup completed in ${audioDuration.inMilliseconds}ms',
+      );
     }
 
+    final totalDuration = DateTime.now().difference(startTime);
+    debugPrint(
+      '[AppProvider] _performQuickRefresh completed in ${totalDuration.inMilliseconds}ms',
+    );
     notifyListeners();
   }
 
@@ -818,6 +974,7 @@ class AppProvider extends ChangeNotifier {
   // Ожидание готовности аудио к воспроизведению
   Future<void> _waitForAudioReady() async {
     final audioService = _scheduleService.audioService;
+    final waitStart = DateTime.now();
 
     // Проверяем, что есть треки для воспроизведения
     if (audioService.currentShuffledTracks.isEmpty) {
@@ -844,7 +1001,10 @@ class AppProvider extends ChangeNotifier {
       if (hasCurrentTrack &&
           (playerState.processingState == ProcessingState.ready ||
               playerState.processingState == ProcessingState.completed)) {
-        debugPrint('[AppProvider] Audio is ready for playback');
+        final waitDuration = DateTime.now().difference(waitStart);
+        debugPrint(
+          '[AppProvider] Audio is ready for playback after ${waitDuration.inMilliseconds}ms',
+        );
         return;
       }
 
@@ -853,7 +1013,10 @@ class AppProvider extends ChangeNotifier {
       attempts++;
     }
 
-    debugPrint('[AppProvider] Audio ready timeout after $maxAttempts attempts');
+    final waitDuration = DateTime.now().difference(waitStart);
+    debugPrint(
+      '[AppProvider] Audio ready timeout after $maxAttempts attempts (${waitDuration.inMilliseconds}ms)',
+    );
   }
 
   // Обновление текущего плейлиста
@@ -1057,41 +1220,15 @@ class AppProvider extends ChangeNotifier {
     _clearError();
   }
 
+  // Публичный метод для установки ошибок
+  void setError(String error) {
+    _setError(error);
+  }
+
   // Добавить публичный метод для реакции на полную загрузку плейлиста
   void onPlaylistFullyDownloaded() {
     updateCurrentPlaylist();
     notifyListeners();
-  }
-
-  // Проверка, есть ли скачанные треки в плейлисте
-  Future<bool> _checkPlaylistHasDownloadedTracks(Playlist playlist) async {
-    try {
-      for (final track in playlist.tracks) {
-        if (track.localPath != null && track.localPath!.isNotEmpty) {
-          // Проверяем, существует ли файл
-          final file = File(track.localPath!);
-          if (await file.exists()) {
-            debugPrint('[AppProvider] Found downloaded track: ${track.title}');
-            return true;
-          }
-        }
-      }
-      return false;
-    } catch (e) {
-      debugPrint('[AppProvider] Error checking downloaded tracks: $e');
-      return false;
-    }
-  }
-
-  // Поиск любого плейлиста с скачанными треками
-  Future<Playlist?> _findAnyAvailablePlaylistWithTracks() async {
-    for (final playlist in _playlists) {
-      final hasTracks = await _checkPlaylistHasDownloadedTracks(playlist);
-      if (hasTracks) {
-        return playlist;
-      }
-    }
-    return null;
   }
 
   // Установка скелетона с таймаутом

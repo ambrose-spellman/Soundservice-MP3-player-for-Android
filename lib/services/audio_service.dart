@@ -1062,11 +1062,11 @@ class AudioPlayerService {
 
   PlayerState get playerState => _audioPlayer.playerState;
 
-  Stream<Track?> get currentTrackStream async* {
-    while (true) {
-      yield currentTrack;
-      await Future.delayed(const Duration(milliseconds: 100));
-    }
+  Stream<Track?> get currentTrackStream {
+    return Stream.periodic(
+      const Duration(milliseconds: 100),
+      (_) => currentTrack,
+    );
   }
 
   Stream<Duration> get positionStream => _audioPlayer.positionStream;

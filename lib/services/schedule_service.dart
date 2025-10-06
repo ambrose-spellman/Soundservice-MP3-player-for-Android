@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import '../models/playlist.dart';
 import '../models/commercial.dart';
+import '../models/cached_track.dart';
 import 'api_service.dart';
 import 'cache_service.dart';
 import 'audio_service.dart';
@@ -45,6 +46,7 @@ class ScheduleService extends ChangeNotifier {
   Timer? _syncTimer;
   Timer? _cacheStatusTimer;
   String? _authCode;
+  String? _errorMessage; // Для очистки ошибок при смене аккаунта
 
   // Событийная система расписания
   List<ScheduleEvent> _scheduleEvents = [];
@@ -557,6 +559,28 @@ class ScheduleService extends ChangeNotifier {
     _isDownloading = false;
     _isDownloadPaused = false;
 
+    // Очищаем старые плейлисты при смене аккаунта
+    _playlists.clear();
+    _currentActivePlaylist = null;
+    _playlistDownloadedCount.clear();
+    _playlistReadyToPlay.clear();
+    _playlistShuffledTracks.clear();
+
+    // Очищаем все ошибки при смене аккаунта
+    _errorMessage = null;
+
+    // Очищаем кэш в базе данных для нового аккаунта
+    try {
+      await _cacheService.clearPlaylistsCache();
+      debugPrint('[ScheduleService] Cleared cached playlists from database');
+    } catch (e) {
+      debugPrint('[ScheduleService] Error clearing cache: $e');
+    }
+
+    debugPrint(
+      '[ScheduleService] Cleared old playlists and data for new account',
+    );
+
     try {
       // Загружаем плейлисты из API
       await _loadPlaylistsFromApi();
@@ -606,8 +630,14 @@ class ScheduleService extends ChangeNotifier {
     if (_authCode == null) return;
 
     try {
+      debugPrint('[ScheduleService] Calling API to get playlists...');
       _playlists = await _apiService.getPlaylists(_authCode!);
+      debugPrint(
+        '[ScheduleService] API returned ${_playlists.length} playlists',
+      );
+      debugPrint('[ScheduleService] Caching playlists...');
       await _cacheService.cachePlaylists(_playlists);
+      debugPrint('[ScheduleService] Playlists cached successfully');
 
       // Обновляем прогресс скачивания для всех плейлистов
       for (final playlist in _playlists) {
@@ -652,12 +682,18 @@ class ScheduleService extends ChangeNotifier {
       }
     } catch (e) {
       debugPrint('[ScheduleService] Error loading playlists from API: $e');
+      // Пробрасываем ошибку вверх для обработки в AppProvider
+      rethrow;
     }
   }
 
   // Загрузка плейлистов из кэша
   Future<void> _loadPlaylistsFromCache() async {
+    debugPrint('[ScheduleService] Loading playlists from cache...');
     _playlists = await _cacheService.getCachedPlaylists();
+    debugPrint(
+      '[ScheduleService] Loaded ${_playlists.length} playlists from cache',
+    );
   }
 
   // Запуск таймера синхронизации (ОТКЛЮЧЕНО - синхронизация только по кнопке)
@@ -920,49 +956,77 @@ class ScheduleService extends ChangeNotifier {
     List<Track> updatedTracks = [];
 
     for (final track in playlist.tracks) {
-      // Проверяем, есть ли локальный файл
-      String? localPath;
-
-      if (track.localPath != null && track.localPath!.isNotEmpty) {
-        final file = File(track.localPath!);
-        if (await file.exists() && await file.length() > 0) {
-          localPath = track.localPath;
-          downloadedCount++;
-        }
+      // Проверяем кешированный трек в новой системе
+      CachedTrack? cachedTrack;
+      try {
+        cachedTrack = await _cacheService.loadCachedTrack(track.id);
+      } catch (e) {
+        debugPrint(
+          '[ScheduleService] Error loading cached track ${track.id}: $e',
+        );
       }
 
-      // Если нет локального пути, пытаемся найти файл по стандартному пути
-      if (localPath == null) {
-        try {
-          final dir = await getApplicationDocumentsDirectory();
-          final filePath = join(dir.path, 'audio_cache', '${track.id}.mp3');
-          final file = File(filePath);
+      String? localPath;
+      String? localCoverPath;
 
+      if (cachedTrack != null) {
+        debugPrint(
+          '[ScheduleService] Found cached track ${track.id}: ${cachedTrack.title}',
+        );
+        // Используем данные из кешированного трека
+        if (await cachedTrack.hasAudio()) {
+          localPath = cachedTrack.audioPath;
+          downloadedCount++;
+          debugPrint('[ScheduleService] Cached audio path: $localPath');
+        }
+        if (await cachedTrack.hasCover()) {
+          localCoverPath = cachedTrack.coverPath;
+          debugPrint('[ScheduleService] Cached cover path: $localCoverPath');
+        }
+      } else {
+        debugPrint('[ScheduleService] No cached track found for ${track.id}');
+        // Fallback к старой системе для совместимости
+        if (track.localPath != null && track.localPath!.isNotEmpty) {
+          final file = File(track.localPath!);
           if (await file.exists() && await file.length() > 0) {
-            localPath = filePath;
+            localPath = track.localPath;
             downloadedCount++;
           }
-        } catch (e) {
-          debugPrint(
-            '[ScheduleService] Error checking file for track ${track.id}: $e',
-          );
         }
-      }
 
-      // Проверяем, есть ли локальная обложка
-      String? localCoverPath = track.localCoverPath;
-      if (localCoverPath == null || localCoverPath.isEmpty) {
-        try {
-          final dir = await getApplicationDocumentsDirectory();
-          final coverPath = join(dir.path, 'cover_cache', '${track.id}.jpg');
-          final coverFile = File(coverPath);
-          if (await coverFile.exists()) {
-            localCoverPath = coverPath;
+        // Если нет локального пути, пытаемся найти файл по стандартному пути
+        if (localPath == null) {
+          try {
+            final dir = await getApplicationDocumentsDirectory();
+            final filePath = join(dir.path, 'audio_cache', '${track.id}.mp3');
+            final file = File(filePath);
+
+            if (await file.exists() && await file.length() > 0) {
+              localPath = filePath;
+              downloadedCount++;
+            }
+          } catch (e) {
+            debugPrint(
+              '[ScheduleService] Error checking file for track ${track.id}: $e',
+            );
           }
-        } catch (e) {
-          debugPrint(
-            '[ScheduleService] Error checking cover for track ${track.id}: $e',
-          );
+        }
+
+        // Проверяем, есть ли локальная обложка
+        localCoverPath = track.localCoverPath;
+        if (localCoverPath == null || localCoverPath.isEmpty) {
+          try {
+            final dir = await getApplicationDocumentsDirectory();
+            final coverPath = join(dir.path, 'cover_cache', '${track.id}.jpg');
+            final coverFile = File(coverPath);
+            if (await coverFile.exists()) {
+              localCoverPath = coverPath;
+            }
+          } catch (e) {
+            debugPrint(
+              '[ScheduleService] Error checking cover for track ${track.id}: $e',
+            );
+          }
         }
       }
 
@@ -1199,8 +1263,8 @@ class ScheduleService extends ChangeNotifier {
       );
     } catch (e) {
       debugPrint('[ScheduleService] Error refreshing data: $e');
-      // При ошибке продолжаем работать с текущими данными
-      // Не выбрасываем исключение, чтобы не сломать лоадер
+      // Пробрасываем ошибку вверх для обработки в AppProvider
+      rethrow;
     }
   }
 
@@ -1420,25 +1484,29 @@ class ScheduleService extends ChangeNotifier {
       '[ScheduleService] Скачиваем трек ${_currentDownloadingTrackIndex + 1}/${shuffledTracks.length}: ${track.title}',
     );
 
-    // Скачиваем трек (аудио)
-    String? localPath;
+    // Скачиваем трек с обложкой в единую папку
+    CachedTrack? cachedTrack;
     int retryCount = 0;
     const maxRetries = 2;
 
-    while (retryCount < maxRetries && localPath == null) {
+    while (retryCount < maxRetries && cachedTrack == null) {
       try {
-        localPath = await _cacheService.downloadAndCacheAudio(
-          track.url,
-          track.id,
+        cachedTrack = await _cacheService.downloadAndCacheTrackWithCover(
+          trackId: track.id,
+          title: track.title,
+          artist: track.artist,
+          audioUrl: track.url,
+          coverUrl: track.coverUrl,
+          duration: track.duration,
         );
-        if (localPath != null) {
-          final file = File(localPath);
-          if (await file.exists() && await file.length() > 0) {
-            debugPrint('[ScheduleService] Трек ${track.title} успешно скачан');
-            break;
-          } else {
-            localPath = null;
-          }
+
+        if (cachedTrack != null && await cachedTrack.hasAudio()) {
+          debugPrint(
+            '[ScheduleService] Трек ${track.title} успешно скачан с обложкой',
+          );
+          break;
+        } else {
+          cachedTrack = null;
         }
       } catch (e) {
         debugPrint(
@@ -1455,25 +1523,10 @@ class ScheduleService extends ChangeNotifier {
       }
     }
 
-    if (localPath == null) {
+    if (cachedTrack == null) {
       debugPrint(
         '[ScheduleService] Не удалось скачать трек ${track.title}, переходим к следующему',
       );
-    }
-
-    // Скачиваем обложку трека
-    if (track.coverUrl != null && track.coverUrl!.isNotEmpty) {
-      try {
-        debugPrint('[ScheduleService] Скачиваем обложку для ${track.title}');
-        await _cacheService.downloadAndCacheCover(track.coverUrl!, track.id);
-        debugPrint(
-          '[ScheduleService] Обложка для ${track.title} успешно скачана',
-        );
-      } catch (e) {
-        debugPrint(
-          '[ScheduleService] Ошибка скачивания обложки для ${track.title}: $e',
-        );
-      }
     }
 
     _currentDownloadingTrackIndex++;
