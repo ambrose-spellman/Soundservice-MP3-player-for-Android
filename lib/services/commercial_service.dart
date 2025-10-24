@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:convert';
 import '../models/commercial.dart';
 import 'api_service.dart';
+import '../exceptions/api_exceptions.dart';
 
 // Удалено: класс CommercialEvent - больше не используется
 
@@ -15,6 +16,7 @@ class CommercialService extends ChangeNotifier {
   final ApiService _apiService = ApiService();
   List<Commercial> _commercials = [];
   Timer? _checkTimer;
+  String? _authCode; // Сохраняем код авторизации для запросов
 
   // Удалено: событийная система рекламы (заменена на простой периодический таймер)
 
@@ -25,6 +27,9 @@ class CommercialService extends ChangeNotifier {
   // Callback для уведомления о необходимости проиграть рекламу
   Future<void> Function(List<CommercialTrack>, String commercialName)?
   onCommercialShouldPlay;
+
+  // Callback для обработки ошибок авторизации
+  void Function()? onUnauthorized;
 
   List<Commercial> get commercials => _commercials;
 
@@ -37,6 +42,9 @@ class CommercialService extends ChangeNotifier {
   /// Инициализация сервиса
   Future<void> initialize(String code) async {
     debugPrint('[CommercialService] Initializing...');
+
+    // Сохраняем код авторизации
+    _authCode = code;
 
     // Загружаем из кеша
     await _loadFromCache();
@@ -54,6 +62,9 @@ class CommercialService extends ChangeNotifier {
   Future<void> loadCommercials(String code) async {
     try {
       debugPrint('[CommercialService] Loading commercials from API...');
+
+      // Сохраняем код авторизации
+      _authCode = code;
 
       final commercials = await _apiService.getCommercials(code);
       _commercials = commercials;
@@ -77,6 +88,199 @@ class CommercialService extends ChangeNotifier {
     } catch (e) {
       debugPrint('[CommercialService] Error loading commercials: $e');
     }
+  }
+
+  /// Обновление рекламы с сервера (для периодической проверки)
+  Future<void> _updateCommercialsFromServer(String code) async {
+    try {
+      debugPrint('[CommercialService] Updating commercials from server...');
+
+      // Сохраняем старые данные для сравнения
+      final oldCommercials = List<Commercial>.from(_commercials);
+
+      // Загружаем новые данные с сервера
+      final newCommercials = await _apiService.getCommercials(
+        code,
+        checkAuth: true,
+      );
+
+      debugPrint(
+        '[CommercialService] Server returned ${newCommercials.length} commercials',
+      );
+
+      // Проверяем изменения
+      final hasChanges = _compareCommercials(oldCommercials, newCommercials);
+
+      if (hasChanges) {
+        debugPrint(
+          '[CommercialService] Commercials changed, updating cache and downloading new tracks',
+        );
+
+        // Обновляем список рекламы
+        _commercials = newCommercials;
+
+        // Сохраняем в кеш
+        await _saveToCache();
+
+        // Докачиваем только НОВЫЕ треки
+        await _downloadNewTracks(oldCommercials, newCommercials);
+
+        // Уведомляем слушателей
+        notifyListeners();
+
+        debugPrint('[CommercialService] Commercials updated successfully');
+      } else {
+        debugPrint('[CommercialService] No changes in commercials');
+      }
+    } catch (e) {
+      debugPrint('[CommercialService] Error updating commercials: $e');
+
+      // Если это ошибка авторизации, вызываем callback
+      if (e is UnauthorizedException) {
+        debugPrint(
+          '[CommercialService] Unauthorized access detected - triggering logout',
+        );
+        onUnauthorized?.call();
+        return;
+      }
+
+      // При других ошибках продолжаем работать с кешированными данными
+    }
+  }
+
+  /// Сравнение старых и новых рекламных данных
+  bool _compareCommercials(List<Commercial> oldList, List<Commercial> newList) {
+    // Если количество изменилось - точно есть изменения
+    if (oldList.length != newList.length) {
+      debugPrint(
+        '[CommercialService] Commercials count changed: ${oldList.length} -> ${newList.length}',
+      );
+      return true;
+    }
+
+    // Сравниваем каждую рекламу
+    for (int i = 0; i < newList.length; i++) {
+      final newCommercial = newList[i];
+
+      // Ищем соответствующую рекламу в старом списке
+      final oldCommercial = oldList.firstWhere(
+        (c) => c.name == newCommercial.name,
+        orElse: () => Commercial(
+          name: '',
+          startDate: '',
+          endDate: '',
+          startTime: '',
+          times: [],
+          days: [],
+          period: 0,
+          live: false,
+          tracks: [],
+        ),
+      );
+
+      // Если не нашли - это новая реклама
+      if (oldCommercial.name.isEmpty) {
+        debugPrint(
+          '[CommercialService] Found new commercial: ${newCommercial.name}',
+        );
+        return true;
+      }
+
+      // Сравниваем параметры
+      if (oldCommercial.live != newCommercial.live ||
+          oldCommercial.startDate != newCommercial.startDate ||
+          oldCommercial.endDate != newCommercial.endDate ||
+          oldCommercial.startTime != newCommercial.startTime ||
+          oldCommercial.period != newCommercial.period ||
+          !_listsEqual(oldCommercial.times, newCommercial.times) ||
+          !_listsEqual(oldCommercial.days, newCommercial.days)) {
+        debugPrint(
+          '[CommercialService] Commercial "${newCommercial.name}" parameters changed',
+        );
+        return true;
+      }
+
+      // Сравниваем количество треков
+      if (oldCommercial.tracks.length != newCommercial.tracks.length) {
+        debugPrint(
+          '[CommercialService] Commercial "${newCommercial.name}" tracks count changed: ${oldCommercial.tracks.length} -> ${newCommercial.tracks.length}',
+        );
+        return true;
+      }
+
+      // Сравниваем ID треков
+      for (int j = 0; j < newCommercial.tracks.length; j++) {
+        final oldTrackIds = oldCommercial.tracks.map((t) => t.id).toList();
+        if (!oldTrackIds.contains(newCommercial.tracks[j].id)) {
+          debugPrint(
+            '[CommercialService] Found new track ${newCommercial.tracks[j].id} in commercial "${newCommercial.name}"',
+          );
+          return true;
+        }
+      }
+    }
+
+    return false;
+  }
+
+  /// Вспомогательный метод для сравнения списков
+  bool _listsEqual<T>(List<T> list1, List<T> list2) {
+    if (list1.length != list2.length) return false;
+    for (int i = 0; i < list1.length; i++) {
+      if (list1[i] != list2[i]) return false;
+    }
+    return true;
+  }
+
+  /// Докачка только новых треков
+  Future<void> _downloadNewTracks(
+    List<Commercial> oldCommercials,
+    List<Commercial> newCommercials,
+  ) async {
+    debugPrint('[CommercialService] Checking for new tracks to download...');
+
+    // Собираем ID всех старых треков
+    final oldTrackIds = <int>{};
+    for (final commercial in oldCommercials) {
+      for (final track in commercial.tracks) {
+        oldTrackIds.add(track.id);
+      }
+    }
+
+    // Находим новые треки
+    final newTracks = <CommercialTrack>[];
+    for (final commercial in newCommercials) {
+      for (final track in commercial.tracks) {
+        if (!oldTrackIds.contains(track.id)) {
+          newTracks.add(track);
+          debugPrint(
+            '[CommercialService] Found new track to download: ${track.id}',
+          );
+        }
+      }
+    }
+
+    if (newTracks.isEmpty) {
+      debugPrint('[CommercialService] No new tracks to download');
+      return;
+    }
+
+    debugPrint(
+      '[CommercialService] Downloading ${newTracks.length} new tracks in background...',
+    );
+
+    // Скачиваем новые треки в фоне
+    for (final track in newTracks) {
+      await _downloadCommercialTrack(track);
+    }
+
+    // Обновляем локальные пути после скачивания
+    await _updateLocalPaths();
+    await _saveToCache();
+
+    debugPrint(
+      '[CommercialService] Finished downloading ${newTracks.length} new tracks',
+    );
   }
 
   /// Загрузка из кеша
@@ -217,7 +421,6 @@ class CommercialService extends ChangeNotifier {
       }
 
       final localPath = join(commercialDir.path, '${track.id}.mp3');
-      final file = File(localPath);
 
       debugPrint(
         '[CommercialService] Downloading commercial track ${track.id}...',
@@ -229,10 +432,11 @@ class CommercialService extends ChangeNotifier {
         localPath,
         onReceiveProgress: (received, total) {
           if (total != -1) {
-            final progress = (received / total * 100).toStringAsFixed(0);
-            debugPrint(
-              '[CommercialService] Commercial ${track.id}: $progress%',
-            );
+            // Убираем показ прогресса скачивания рекламы
+            // final progress = (received / total * 100).toStringAsFixed(0);
+            // debugPrint(
+            //   '[CommercialService] Commercial ${track.id}: $progress%',
+            // );
           }
         },
       );
@@ -274,15 +478,45 @@ class CommercialService extends ChangeNotifier {
   }
 
   /// Проверка и воспроизведение рекламы по расписанию
-  void _checkAndPlayCommercials() {
+  Future<void> _checkAndPlayCommercials() async {
     final now = DateTime.now();
-    debugPrint('[CommercialService] Periodic check at $now');
-    debugPrint('[CommercialService] Total commercials: ${_commercials.length}');
+    debugPrint(
+      '[CommercialService] ===== PERIODIC COMMERCIAL CHECK STARTED =====',
+    );
+    debugPrint('[CommercialService] Check time: $now');
+    debugPrint(
+      '[CommercialService] Total commercials in cache: ${_commercials.length}',
+    );
+    debugPrint(
+      '[CommercialService] Auth code: ${_authCode?.substring(0, 3)}***',
+    );
 
     // Если уже играем рекламу, пропускаем проверку
     if (_isPlayingCommercials) {
       debugPrint(
         '[CommercialService] Already playing commercials, skipping check',
+      );
+      return;
+    }
+
+    // ========== НОВАЯ ЛОГИКА: ЗАПРОС НА СЕРВЕР ==========
+    // Получаем актуальные данные с сервера
+    if (_authCode != null) {
+      await _updateCommercialsFromServer(_authCode!);
+    } else {
+      debugPrint('[CommercialService] No auth code, using cached commercials');
+      // Если нет кода авторизации, прекращаем проверку
+      debugPrint(
+        '[CommercialService] Auth code is null, stopping commercial checks',
+      );
+      return;
+    }
+    // ====================================================
+
+    // Проверяем, не остановлено ли вещание на сервере
+    if (_commercials.isEmpty) {
+      debugPrint(
+        '[CommercialService] Commercials list is empty - broadcasting stopped on server',
       );
       return;
     }
@@ -318,7 +552,13 @@ class CommercialService extends ChangeNotifier {
         '[CommercialService] Found ${commercialsToPlay.length} commercials to play',
       );
       _addToQueue(commercialsToPlay);
+    } else {
+      debugPrint('[CommercialService] No commercials to play at this time');
     }
+
+    debugPrint(
+      '[CommercialService] ===== PERIODIC COMMERCIAL CHECK COMPLETED =====',
+    );
   }
 
   // Удалено: _startCommercialEventTimer() и _handleCommercialEvent() - заменено на простой периодический таймер
@@ -496,6 +736,12 @@ class CommercialService extends ChangeNotifier {
       await prefs.remove('cached_commercials');
 
       _commercials = [];
+      _authCode = null; // Очищаем код авторизации
+
+      // Останавливаем таймер
+      _checkTimer?.cancel();
+      _checkTimer = null;
+
       notifyListeners();
     } catch (e) {
       debugPrint('[CommercialService] Error clearing cache: $e');

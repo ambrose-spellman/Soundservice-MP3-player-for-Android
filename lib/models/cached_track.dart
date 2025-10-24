@@ -11,6 +11,7 @@ class CachedTrack {
   final String audioPath;
   final String? coverPath;
   final DateTime cachedAt;
+  final int? expectedAudioSize; // Ожидаемый размер аудио файла в байтах
 
   CachedTrack({
     required this.id,
@@ -22,6 +23,7 @@ class CachedTrack {
     required this.audioPath,
     this.coverPath,
     required this.cachedAt,
+    this.expectedAudioSize,
   });
 
   /// Проверяет, есть ли все файлы трека в кеше
@@ -49,6 +51,35 @@ class CachedTrack {
     if (coverPath == null) return false;
     final coverFile = File(coverPath!);
     return await coverFile.exists();
+  }
+
+  /// Проверяет, что аудио файл скачан полностью и не поврежден
+  Future<bool> isAudioValid() async {
+    final audioFile = File(audioPath);
+    if (!await audioFile.exists()) return false;
+
+    final actualSize = await audioFile.length();
+
+    // Базовая проверка: файл не может быть пустым
+    if (actualSize == 0) return false;
+
+    // Если известен ожидаемый размер - проверяем точное совпадение
+    if (expectedAudioSize != null) {
+      // Допускаем небольшую погрешность (например, из-за округления)
+      // но в основном размеры должны совпадать
+      final sizeDifference = (actualSize - expectedAudioSize!).abs();
+      final isValid = sizeDifference == 0;
+
+      if (!isValid) {
+        // Файл поврежден - размер не совпадает с ожидаемым
+        return false;
+      }
+      return true;
+    }
+
+    // Если ожидаемый размер неизвестен - используем минимальный порог как fallback
+    // (для старых треков без метаданных о размере)
+    return actualSize >= 1024; // Минимум 1 KB
   }
 
   /// Получает размер кеша в байтах
@@ -81,6 +112,7 @@ class CachedTrack {
       audioPath: json['audio_path'],
       coverPath: json['cover_path'],
       cachedAt: DateTime.parse(json['cached_at']),
+      expectedAudioSize: json['expected_audio_size'],
     );
   }
 
@@ -95,6 +127,7 @@ class CachedTrack {
       'audio_path': audioPath,
       'cover_path': coverPath,
       'cached_at': cachedAt.toIso8601String(),
+      'expected_audio_size': expectedAudioSize,
     };
   }
 

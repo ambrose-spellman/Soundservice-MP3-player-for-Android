@@ -6,31 +6,13 @@ import '../screens/player/play_pause_button.dart';
 import '../screens/player/streaming_player_progress_bar.dart'; // Используем потоковый прогресс-бар
 import '../screens/player/current_track_info.dart';
 import '../screens/player/logout_dialog.dart';
+import '../screens/player/empty_playlists_widget.dart';
+import '../screens/player/no_active_playlists_widget.dart';
 import '../screens/playlists_screen.dart';
+import '../widgets/loading_skeleton.dart';
 
 class PlayerScreen extends StatelessWidget {
   const PlayerScreen({super.key});
-
-  // Проверяем, нужно ли показывать экран "нет интернета"
-  bool _shouldShowNoInternetScreen(AppProvider provider) {
-    // Показываем экран только если:
-    // 1. Есть сообщение об ошибке
-    // 2. Нет текущего плейлиста ИЛИ нет треков в кеше
-    if (provider.currentPlaylist == null) {
-      return true;
-    }
-
-    // Проверяем, есть ли треки в кеше для текущего плейлиста
-    final currentPlaylist = provider.currentPlaylist!;
-
-    // Проверяем через ScheduleService, есть ли скачанные треки
-    final downloadedCount = provider.scheduleService.getPlaylistDownloadedCount(
-      currentPlaylist.id,
-    );
-    final hasCachedTracks = downloadedCount > 0;
-
-    return !hasCachedTracks;
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -39,7 +21,137 @@ class PlayerScreen extends StatelessWidget {
         final audioService = provider.scheduleService.audioService;
         final isPlaylistSwitching = provider.isPlaylistSwitching;
 
+        // Показываем виджет пустых плейлистов, если нет плейлистов
+        if (provider.hasEmptyPlaylists) {
+          return Scaffold(
+            backgroundColor: AppColors.primaryBackground,
+            appBar: AppBar(
+              backgroundColor: AppColors.primaryBackground,
+              elevation: 0,
+              leading: Padding(
+                padding: const EdgeInsets.all(8.0),
+                child: Image.asset(
+                  'assets/icon/app_icon.png',
+                  width: 32,
+                  height: 32,
+                ),
+              ),
+              title: const Text(
+                'Sound Service',
+                style: TextStyle(
+                  color: AppColors.textPrimary,
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              centerTitle: true,
+              actions: [
+                IconButton(
+                  icon: const Icon(
+                    Icons.queue_music,
+                    color: AppColors.textPrimary,
+                  ),
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (context) => const PlaylistsScreen(),
+                      ),
+                    );
+                  },
+                  tooltip: 'Плейлисты',
+                ),
+                IconButton(
+                  icon: const Icon(Icons.logout, color: AppColors.textPrimary),
+                  onPressed: () => _showLogoutDialog(context),
+                  tooltip: 'Выйти',
+                ),
+              ],
+            ),
+            body: const EmptyPlaylistsWidget(),
+          );
+        }
 
+        // Показываем виджет отсутствия активных плейлистов
+        if (provider.hasNoActivePlaylists) {
+          return Scaffold(
+            backgroundColor: AppColors.primaryBackground,
+            appBar: AppBar(
+              backgroundColor: AppColors.primaryBackground,
+              elevation: 0,
+              leading: Padding(
+                padding: const EdgeInsets.all(8.0),
+                child: Image.asset(
+                  'assets/icon/app_icon.png',
+                  width: 32,
+                  height: 32,
+                ),
+              ),
+              title: const Text(
+                'Sound Service',
+                style: TextStyle(
+                  color: AppColors.textPrimary,
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              centerTitle: true,
+              actions: [
+                IconButton(
+                  icon: const Icon(
+                    Icons.queue_music,
+                    color: AppColors.textPrimary,
+                  ),
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (context) => const PlaylistsScreen(),
+                      ),
+                    );
+                  },
+                  tooltip: 'Плейлисты',
+                ),
+                IconButton(
+                  icon: const Icon(Icons.logout, color: AppColors.textPrimary),
+                  onPressed: () => _showLogoutDialog(context),
+                  tooltip: 'Выйти',
+                ),
+              ],
+            ),
+            body: const NoActivePlaylistsWidget(),
+          );
+        }
+
+        // Показываем скелетон при загрузке плейлиста
+        if (provider.isSkeletonLoading) {
+          return Scaffold(
+            backgroundColor: AppColors.primaryBackground,
+            appBar: AppBar(
+              backgroundColor: AppColors.primaryBackground,
+              elevation: 0,
+              leading: Padding(
+                padding: const EdgeInsets.all(8.0),
+                child: Image.asset(
+                  'assets/icon/app_icon.png',
+                  width: 32,
+                  height: 32,
+                ),
+              ),
+              title: const Text(
+                'Sound Service',
+                style: TextStyle(
+                  color: AppColors.textPrimary,
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              centerTitle: true,
+            ),
+            body: const LoadingSkeleton(
+              isLoading: true,
+              child: PlayerSkeleton(),
+            ),
+          );
+        }
 
         // Показываем лоадер только при переключении плейлистов
         if (provider.isPlaylistSwitching) {

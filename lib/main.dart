@@ -9,6 +9,7 @@ import 'widgets/loading_skeleton.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  print('🚀 MAIN FUNCTION CALLED - APP STARTING');
   runApp(const MusicPlayerApp());
 }
 
@@ -17,8 +18,12 @@ class MusicPlayerApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    print('🏗️ MusicPlayerApp BUILD CALLED');
     return ChangeNotifierProvider(
-      create: (context) => AppProvider()..initialize(),
+      create: (context) {
+        print('🏗️ Creating AppProvider...');
+        return AppProvider()..initialize();
+      },
       child: MaterialApp(
         title: 'Sound Service',
         theme: AppColors.darkTheme,
@@ -36,13 +41,8 @@ class AppRouter extends StatelessWidget {
   Widget build(BuildContext context) {
     return Consumer<AppProvider>(
       builder: (context, provider, child) {
-        // Первоначальная загрузка - показываем splash screen
-        if (provider.isInitialLoading) {
-          return const SplashScreen();
-        }
-
-        // Загрузка после авторизации - показываем скелетон плеера
-        if (provider.isPlaylistLoading || provider.isSkeletonLoading) {
+        // Скелетон плеера - показываем во время загрузки треков
+        if (provider.isSkeletonLoading) {
           return const LoadingSkeleton(
             isLoading: true,
             child: NavigationPanel(),
@@ -55,6 +55,11 @@ class AppRouter extends StatelessWidget {
             isLoading: true,
             child: NavigationPanel(),
           );
+        }
+
+        // Ожидание ответа от сервера - показываем splash screen
+        if (provider.isWaitingForServerResponse) {
+          return const SplashScreen();
         }
 
         if (provider.isAuthorized) {

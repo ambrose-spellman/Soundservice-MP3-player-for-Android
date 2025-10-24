@@ -110,6 +110,7 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
   ) {
     final now = provider.scheduleService.getNowSynced();
     final isActive = playlist.isActiveAt(now);
+    // Плейлист играет если он является текущим активным плейлистом
     final isCurrentlyPlaying = provider.currentPlaylist?.id == playlist.id;
     final downloadedCount = provider.scheduleService.getPlaylistDownloadedCount(
       playlist.id,
@@ -145,9 +146,7 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
       ),
       child: InkWell(
         borderRadius: BorderRadius.circular(12),
-        onTap: (isActive || isCurrentlyPlaying)
-            ? () => _playPlaylist(context, provider, playlist)
-            : null,
+        onTap: null, // Убираем возможность выбора плейлистов
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Column(
@@ -323,20 +322,7 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
               style: TextStyle(color: AppColors.accent),
             ),
           ),
-          if (downloadedCount > 0)
-            ElevatedButton(
-              onPressed: () {
-                _playPlaylist(context, provider, playlist);
-                Navigator.of(context).pop();
-              },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.accent,
-              ),
-              child: const Text(
-                'Воспроизвести',
-                style: TextStyle(color: Colors.white),
-              ),
-            ),
+          // Убрана кнопка "Воспроизвести" - плейлисты переключаются только по расписанию
         ],
       ),
     );
@@ -347,14 +333,7 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
     return days.map((day) => dayNames[day]).join(', ');
   }
 
-  void _playPlaylist(
-    BuildContext context,
-    AppProvider provider,
-    dynamic playlist,
-  ) {
-    provider.updateCurrentPlaylist(force: playlist);
-    Navigator.of(context).pop();
-  }
+  // Метод _playPlaylist удален - плейлисты переключаются только по расписанию
 
   Future<void> _refreshPlaylists(BuildContext context) async {
     final provider = Provider.of<AppProvider>(context, listen: false);

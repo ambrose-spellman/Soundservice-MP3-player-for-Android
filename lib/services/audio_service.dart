@@ -8,6 +8,7 @@ import '../models/playlist.dart';
 import '../models/commercial.dart';
 import 'blacklist_service.dart';
 import 'cache_service.dart';
+import 'api_service.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart';
 
@@ -34,6 +35,8 @@ class AudioPlayerService {
 
   BlacklistService? _blacklistService;
   CacheService? _cacheService;
+  ApiService? _apiService;
+  String? _authCode; // Код авторизации для отправки треков на сервер
   Timer? _refreshTracksTimer;
 
   // Реклама
@@ -132,6 +135,17 @@ class AudioPlayerService {
     _cacheService = cacheService;
   }
 
+  // Установка API сервиса
+  void setApiService(ApiService apiService) {
+    _apiService = apiService;
+  }
+
+  // Установка кода авторизации
+  void setAuthCode(String authCode) {
+    _authCode = authCode;
+    debugPrint('[AudioService] AuthCode set: ${authCode.substring(0, 3)}***');
+  }
+
   // Установка фонового обработчика (удалено)
   // void setBackgroundHandler(BackgroundAudioHandler handler) {
   //   _backgroundHandler = handler;
@@ -139,7 +153,10 @@ class AudioPlayerService {
   // }
 
   // Установка плейлиста с правильной последовательностью
-  Future<void> setPlaylist(Playlist playlist) async {
+  Future<void> setPlaylist(
+    Playlist playlist, {
+    bool isInitialization = false,
+  }) async {
     debugPrint('[AudioService] ========================================');
     debugPrint('[AudioService] Setting NEW playlist: ${playlist.name}');
     debugPrint('[AudioService] ========================================');
@@ -182,7 +199,8 @@ class AudioPlayerService {
     // Устанавливаем первый трек (уже перемешанный)
     if (_currentShuffledTracks.isNotEmpty) {
       debugPrint('[AudioService] Setting first track of new playlist');
-      await _setCurrentTrack(0);
+      // При инициализации не уведомляем о начале трека, чтобы не показывать предыдущий трек
+      await _setCurrentTrack(0, 0, isInitialization);
       debugPrint(
         '[AudioService] Playlist set, waiting for user to start playback',
       );
@@ -319,11 +337,9 @@ class AudioPlayerService {
     // Добавляем недоскаченные треки в фоновую докачку
     if (missingTracks.isNotEmpty) {
       debugPrint(
-        '[AudioService] Запускаем фоновую докачку ${missingTracks.length} треков...',
+        '[AudioService] Найдено ${missingTracks.length} недоскаченных треков, но фоновая загрузка отключена',
       );
-      for (final track in missingTracks) {
-        _cacheService!.addToBackgroundDownloadQueue(track.id, track.url);
-      }
+      // Фоновая загрузка отключена - треки загружаются только по требованию через ScheduleService
     }
   }
 
@@ -476,7 +492,11 @@ class AudioPlayerService {
   }
 
   // Установка текущего трека
-  Future<void> _setCurrentTrack(int index, [int skipAttempts = 0]) async {
+  Future<void> _setCurrentTrack(
+    int index, [
+    int skipAttempts = 0,
+    bool isInitialization = false,
+  ]) async {
     if (_currentShuffledTracks.isEmpty ||
         index >= _currentShuffledTracks.length) {
       debugPrint('[AudioService] Invalid track index: $index');
@@ -516,13 +536,54 @@ class AudioPlayerService {
 
     // ВАЖНО: Плеер ВСЕГДА использует ТОЛЬКО локальные файлы из кеша
     if (localPath != null) {
-      final file = File(localPath);
-      if (await file.exists()) {
-        audioSource = localPath;
-        debugPrint('[AudioService] Using local file from cache: $audioSource');
+      // Проверяем валидность файла через метаданные
+      final cachedTrack = await _cacheService?.loadCachedTrack(track.id);
+      bool isValid = false;
+
+      if (cachedTrack != null) {
+        // Используем умную валидацию с проверкой ожидаемого размера
+        isValid = await cachedTrack.isAudioValid();
+        if (!isValid) {
+          debugPrint(
+            '[AudioService] ВНИМАНИЕ: Файл поврежден (ожидаемый размер: ${cachedTrack.expectedAudioSize} байт), удаляем',
+          );
+          try {
+            final file = File(localPath);
+            if (await file.exists()) {
+              await file.delete();
+            }
+            _localPathsCache.remove(track.id);
+            debugPrint(
+              '[AudioService] Поврежденный файл удален, будет перезагружен',
+            );
+          } catch (e) {
+            debugPrint(
+              '[AudioService] Ошибка удаления поврежденного файла: $e',
+            );
+          }
+        }
       } else {
-        debugPrint('[AudioService] Local file not found in cache: $localPath');
-        _localPathsCache.remove(track.id);
+        // Fallback для файлов без метаданных - простая проверка существования
+        final file = File(localPath);
+        if (await file.exists()) {
+          final fileSize = await file.length();
+          isValid = fileSize > 0;
+          debugPrint(
+            '[AudioService] Using local file (no metadata): $localPath (size: $fileSize bytes)',
+          );
+        } else {
+          debugPrint(
+            '[AudioService] Local file not found in cache: $localPath',
+          );
+          _localPathsCache.remove(track.id);
+        }
+      }
+
+      if (isValid) {
+        audioSource = localPath;
+        debugPrint(
+          '[AudioService] Using validated local file from cache: $audioSource',
+        );
       }
     }
 
@@ -551,26 +612,28 @@ class AudioPlayerService {
           '[AudioService] Internet available, need to download track to cache first',
         );
 
-        // Скачиваем трек в кеш через CacheService
+        // Скачиваем трек в кеш через CacheService с полными метаданными
         if (_cacheService != null) {
           try {
             debugPrint(
-              '[AudioService] Downloading track ${track.id} to cache...',
+              '[AudioService] Downloading track ${track.id} with metadata to cache...',
             );
-            final downloadedPath = await _cacheService!.downloadAndCacheAudio(
-              track.url,
-              track.id,
-            );
-
-            if (downloadedPath != null) {
-              final file = File(downloadedPath);
-              if (await file.exists()) {
-                audioSource = downloadedPath;
-                _localPathsCache[track.id] = downloadedPath;
-                debugPrint(
-                  '[AudioService] Track downloaded to cache successfully: $downloadedPath',
+            final cachedTrack = await _cacheService!
+                .downloadAndCacheTrackWithCover(
+                  trackId: track.id,
+                  title: track.title,
+                  artist: track.artist,
+                  audioUrl: track.url,
+                  coverUrl: track.coverUrl,
+                  duration: track.duration,
                 );
-              }
+
+            if (cachedTrack != null && await cachedTrack.hasAudio()) {
+              audioSource = cachedTrack.audioPath;
+              _localPathsCache[track.id] = cachedTrack.audioPath;
+              debugPrint(
+                '[AudioService] Track "${track.title}" downloaded to cache successfully with metadata',
+              );
             }
           } catch (e) {
             debugPrint('[AudioService] Error downloading track to cache: $e');
@@ -583,10 +646,10 @@ class AudioPlayerService {
             '[AudioService] Failed to download track ${track.id}, adding to background queue',
           );
 
-          // Добавляем трек в очередь фоновой докачки
-          if (_cacheService != null) {
-            _cacheService!.addToBackgroundDownloadQueue(track.id, track.url);
-          }
+          // Фоновая загрузка отключена - треки загружаются только по требованию через ScheduleService
+          debugPrint(
+            '[AudioService] Фоновая загрузка отключена для трека ${track.id}',
+          );
 
           // Переходим к следующему треку
           if (_currentShuffledTracks.length > 1) {
@@ -616,9 +679,25 @@ class AudioPlayerService {
         AudioSource.uri(Uri.parse(audioSource)),
       );
 
-      // Уведомляем о начале воспроизведения трека
-      onTrackStarted?.call(track.id);
-      debugPrint('[AudioService] Notified track started: ${track.id}');
+      // Уведомляем о начале воспроизведения трека только если это не инициализация
+      if (!isInitialization) {
+        onTrackStarted?.call(track.id);
+        debugPrint('[AudioService] Notified track started: ${track.id}');
+      } else {
+        debugPrint(
+          '[AudioService] Skipping track started notification during initialization',
+        );
+      }
+
+      // Отправка трека на сервер временно отключена
+      // if (_apiService != null && _authCode != null) {
+      //   debugPrint(
+      //     '[AudioService] Sending current song to server: ${track.id}',
+      //   );
+      //   _apiService!.sendCurrentSong(track.id, _authCode!).catchError((e) {
+      //     debugPrint('[AudioService] Error sending current song to server: $e');
+      //   });
+      // }
 
       // Обновляем localCoverPath для трека в фоне (не блокируем переключение)
       _updateTrackCoverPath(track).catchError((e) {
@@ -636,7 +715,11 @@ class AudioPlayerService {
   }
 
   // Быстрая установка текущего трека (без fade эффектов)
-  Future<void> _setCurrentTrackQuick(int index, [int skipAttempts = 0]) async {
+  Future<void> _setCurrentTrackQuick(
+    int index, [
+    int skipAttempts = 0,
+    bool isInitialization = false,
+  ]) async {
     if (_currentShuffledTracks.isEmpty ||
         index >= _currentShuffledTracks.length) {
       debugPrint('[AudioService] Invalid track index: $index');
@@ -676,13 +759,54 @@ class AudioPlayerService {
 
     // ВАЖНО: Плеер ВСЕГДА использует ТОЛЬКО локальные файлы из кеша
     if (localPath != null) {
-      final file = File(localPath);
-      if (await file.exists()) {
-        audioSource = localPath;
-        debugPrint('[AudioService] Using local file from cache: $audioSource');
+      // Проверяем валидность файла через метаданные
+      final cachedTrack = await _cacheService?.loadCachedTrack(track.id);
+      bool isValid = false;
+
+      if (cachedTrack != null) {
+        // Используем умную валидацию с проверкой ожидаемого размера
+        isValid = await cachedTrack.isAudioValid();
+        if (!isValid) {
+          debugPrint(
+            '[AudioService] ВНИМАНИЕ: Файл поврежден (ожидаемый размер: ${cachedTrack.expectedAudioSize} байт), удаляем',
+          );
+          try {
+            final file = File(localPath);
+            if (await file.exists()) {
+              await file.delete();
+            }
+            _localPathsCache.remove(track.id);
+            debugPrint(
+              '[AudioService] Поврежденный файл удален, будет перезагружен',
+            );
+          } catch (e) {
+            debugPrint(
+              '[AudioService] Ошибка удаления поврежденного файла: $e',
+            );
+          }
+        }
       } else {
-        debugPrint('[AudioService] Local file not found in cache: $localPath');
-        _localPathsCache.remove(track.id);
+        // Fallback для файлов без метаданных - простая проверка существования
+        final file = File(localPath);
+        if (await file.exists()) {
+          final fileSize = await file.length();
+          isValid = fileSize > 0;
+          debugPrint(
+            '[AudioService] Using local file (no metadata): $localPath (size: $fileSize bytes)',
+          );
+        } else {
+          debugPrint(
+            '[AudioService] Local file not found in cache: $localPath',
+          );
+          _localPathsCache.remove(track.id);
+        }
+      }
+
+      if (isValid) {
+        audioSource = localPath;
+        debugPrint(
+          '[AudioService] Using validated local file from cache: $audioSource',
+        );
       }
     }
 
@@ -711,20 +835,26 @@ class AudioPlayerService {
           '[AudioService] Internet available, need to download track to cache first',
         );
 
-        // Скачиваем трек в кеш через CacheService
+        // Скачиваем трек в кеш через CacheService с полными метаданными
         if (_cacheService != null) {
           try {
             debugPrint(
-              '[AudioService] Downloading track ${track.id} to cache...',
+              '[AudioService] Downloading track ${track.id} with metadata to cache...',
             );
-            final downloadedPath = await _cacheService!.downloadAndCacheAudio(
-              track.url,
-              track.id,
-            );
-            if (downloadedPath != null) {
-              audioSource = downloadedPath;
+            final cachedTrack = await _cacheService!
+                .downloadAndCacheTrackWithCover(
+                  trackId: track.id,
+                  title: track.title,
+                  artist: track.artist,
+                  audioUrl: track.url,
+                  coverUrl: track.coverUrl,
+                  duration: track.duration,
+                );
+            if (cachedTrack != null && await cachedTrack.hasAudio()) {
+              audioSource = cachedTrack.audioPath;
+              _localPathsCache[track.id] = cachedTrack.audioPath;
               debugPrint(
-                '[AudioService] Track downloaded to cache successfully: $audioSource',
+                '[AudioService] Track "${track.title}" downloaded to cache successfully with metadata',
               );
             } else {
               debugPrint(
@@ -742,10 +872,10 @@ class AudioPlayerService {
             '[AudioService] Failed to download track ${track.id}, adding to background queue',
           );
 
-          // Добавляем трек в очередь фоновой докачки
-          if (_cacheService != null) {
-            _cacheService!.addToBackgroundDownloadQueue(track.id, track.url);
-          }
+          // Фоновая загрузка отключена - треки загружаются только по требованию через ScheduleService
+          debugPrint(
+            '[AudioService] Фоновая загрузка отключена для трека ${track.id}',
+          );
 
           // Переходим к следующему треку
           if (_currentShuffledTracks.length > 1) {
@@ -765,9 +895,25 @@ class AudioPlayerService {
         AudioSource.uri(Uri.parse(audioSource)),
       );
 
-      // Уведомляем о начале воспроизведения трека
-      onTrackStarted?.call(track.id);
-      debugPrint('[AudioService] Notified track started: ${track.id}');
+      // Уведомляем о начале воспроизведения трека только если это не инициализация
+      if (!isInitialization) {
+        onTrackStarted?.call(track.id);
+        debugPrint('[AudioService] Notified track started: ${track.id}');
+      } else {
+        debugPrint(
+          '[AudioService] Skipping track started notification during initialization',
+        );
+      }
+
+      // Отправка трека на сервер временно отключена
+      // if (_apiService != null && _authCode != null) {
+      //   debugPrint(
+      //     '[AudioService] Sending current song to server: ${track.id}',
+      //   );
+      //   _apiService!.sendCurrentSong(track.id, _authCode!).catchError((e) {
+      //     debugPrint('[AudioService] Error sending current song to server: $e');
+      //   });
+      // }
 
       // Обновляем localCoverPath для трека в фоне (не блокируем переключение)
       _updateTrackCoverPath(track).catchError((e) {
@@ -1175,6 +1321,20 @@ class AudioPlayerService {
           await _audioPlayer.play();
           debugPrint('[AudioService] Commercial playback started');
 
+          // Отправка рекламы на сервер временно отключена
+          // if (_apiService != null && _authCode != null) {
+          //   debugPrint(
+          //     '[AudioService] Sending current commercial to server: ${commercial.id}',
+          //   );
+          //   _apiService!
+          //       .sendCurrentCommercial(commercial.id, _authCode!)
+          //       .catchError((e) {
+          //         debugPrint(
+          //           '[AudioService] Error sending current commercial to server: $e',
+          //         );
+          //       });
+          // }
+
           // Проверяем состояние плеера после запуска
           await Future.delayed(const Duration(milliseconds: 100));
           debugPrint(
@@ -1183,28 +1343,36 @@ class AudioPlayerService {
           debugPrint('[AudioService] Player playing: ${_audioPlayer.playing}');
           debugPrint('[AudioService] Player volume: ${_audioPlayer.volume}');
 
+          // Ждем пока плеер загрузит файл и получит продолжительность
+          int attempts = 0;
+          while (_audioPlayer.duration == null && attempts < 50) {
+            await Future.delayed(const Duration(milliseconds: 100));
+            attempts++;
+          }
+
           // Проверяем продолжительность рекламного файла
           final duration = _audioPlayer.duration;
           debugPrint('[AudioService] Commercial duration: $duration');
 
-          // Ждем завершения рекламного ролика с таймаутом и дополнительными проверками
-          try {
-            // Создаем таймер для принудительного перехода к следующему ролику
-            Timer? timeoutTimer;
-            timeoutTimer = Timer(const Duration(seconds: 30), () {
-              debugPrint(
-                '[AudioService] Commercial ${i + 1} timeout - forcing next',
-              );
-              timeoutTimer?.cancel();
-            });
+          // Вычисляем таймаут: длительность ролика + 10 секунд запаса
+          final timeoutDuration = duration != null
+              ? duration + const Duration(seconds: 10)
+              : const Duration(
+                  minutes: 5,
+                ); // Максимум 5 минут если не удалось определить длительность
 
+          debugPrint(
+            '[AudioService] Commercial ${i + 1} timeout set to: ${timeoutDuration.inSeconds} seconds',
+          );
+
+          // Ждем завершения рекламного ролика с динамическим таймаутом
+          try {
             await _audioPlayer.playerStateStream
                 .firstWhere(
                   (state) => state.processingState == ProcessingState.completed,
                 )
-                .timeout(const Duration(seconds: 30));
+                .timeout(timeoutDuration);
 
-            timeoutTimer.cancel();
             debugPrint(
               '[AudioService] Commercial ${i + 1} completed naturally',
             );

@@ -29,9 +29,6 @@ class PlayPauseButton extends StatelessWidget {
           builder: (context, snapshot) {
             final playerState = snapshot.data ?? audioService.playerState;
             final isPlaying = playerState.playing;
-            final isLoading =
-                playerState.processingState == ProcessingState.loading ||
-                playerState.processingState == ProcessingState.buffering;
 
             // Проверяем готовность активного плейлиста
             final currentPlaylist = provider.currentPlaylist;
@@ -44,9 +41,9 @@ class PlayPauseButton extends StatelessWidget {
             // Проверяем есть ли текущий трек
             final hasCurrentTrack = audioService.currentTrack != null;
 
-            // Кнопка доступна только если плейлист готов, есть трек и не идет загрузка
-            final isButtonEnabled =
-                isPlaylistReady && hasCurrentTrack && !isLoading;
+            // Кнопка доступна только если плейлист готов и есть трек
+            // Убрали проверку isLoading - скелетон показывает состояние загрузки
+            final isButtonEnabled = isPlaylistReady && hasCurrentTrack;
 
             return Container(
               width: 80,
@@ -81,24 +78,13 @@ class PlayPauseButton extends StatelessWidget {
                       ? (isPlaying ? onPause : onPlay)
                       : null, // Кнопка заблокирована если не готова
                   child: Center(
-                    child: isButtonEnabled
-                        ? Icon(
-                            isPlaying
-                                ? Icons.pause_rounded
-                                : Icons.play_arrow_rounded,
-                            color: Colors.white,
-                            size: 40,
-                          )
-                        : const SizedBox(
-                            width: 24,
-                            height: 24,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              valueColor: AlwaysStoppedAnimation<Color>(
-                                AppColors.accent,
-                              ),
-                            ),
-                          ),
+                    child: Icon(
+                      isPlaying
+                          ? Icons.pause_rounded
+                          : Icons.play_arrow_rounded,
+                      color: Colors.white,
+                      size: 40,
+                    ),
                   ),
                 ),
               ),

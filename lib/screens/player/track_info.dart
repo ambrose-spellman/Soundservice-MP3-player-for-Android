@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import '../../models/playlist.dart';
 import '../../models/cached_track.dart';
@@ -30,6 +31,9 @@ class _TrackInfoState extends State<TrackInfo> {
   void didUpdateWidget(TrackInfo oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.track?.id != widget.track?.id) {
+      debugPrint(
+        '[TrackInfo] Track changed from ${oldWidget.track?.id} to ${widget.track?.id}',
+      );
       _loadCachedTrack();
     }
   }
@@ -49,21 +53,29 @@ class _TrackInfoState extends State<TrackInfo> {
 
     try {
       final cacheService = CacheService();
-      print('[TrackInfo] Loading cached track for ID: ${widget.track!.id}');
+      debugPrint(
+        '[TrackInfo] Loading cached track for ID: ${widget.track!.id}',
+      );
       final cachedTrack = await cacheService.loadCachedTrack(widget.track!.id);
-      print('[TrackInfo] Loaded cached track: ${cachedTrack?.title}');
-      print('[TrackInfo] Cached track cover path: ${cachedTrack?.coverPath}');
+      debugPrint('[TrackInfo] Loaded cached track: ${cachedTrack?.title}');
+      debugPrint(
+        '[TrackInfo] Cached track cover path: ${cachedTrack?.coverPath}',
+      );
 
-      setState(() {
-        _cachedTrack = cachedTrack;
-        _isLoading = false;
-      });
+      if (mounted) {
+        setState(() {
+          _cachedTrack = cachedTrack;
+          _isLoading = false;
+        });
+      }
     } catch (e) {
-      print('[TrackInfo] Error loading cached track: $e');
-      setState(() {
-        _cachedTrack = null;
-        _isLoading = false;
-      });
+      debugPrint('[TrackInfo] Error loading cached track: $e');
+      if (mounted) {
+        setState(() {
+          _cachedTrack = null;
+          _isLoading = false;
+        });
+      }
     }
   }
 

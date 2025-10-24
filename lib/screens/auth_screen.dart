@@ -176,7 +176,11 @@ class _AuthScreenState extends State<AuthScreen> {
                                 : null,
                             style: ElevatedButton.styleFrom(
                               backgroundColor: _isButtonEnabled
-                                  ? const Color(0xFFe85d04)
+                                  ? (provider.isLoading
+                                        ? const Color(
+                                            0xFFe85d04,
+                                          ).withOpacity(0.7)
+                                        : const Color(0xFFe85d04))
                                   : const Color(0xFFe85d04).withOpacity(0.3),
                               foregroundColor: Colors.white,
                               padding: const EdgeInsets.symmetric(
@@ -188,14 +192,40 @@ class _AuthScreenState extends State<AuthScreen> {
                               ),
                               elevation: _isButtonEnabled ? 2 : 0,
                             ),
-                            child: const Text(
-                              'Показать плейлисты',
-                              style: TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w600,
-                                letterSpacing: 0.5,
-                              ),
-                            ),
+                            child: provider.isLoading
+                                ? Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      SizedBox(
+                                        width: 20,
+                                        height: 20,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          valueColor:
+                                              AlwaysStoppedAnimation<Color>(
+                                                Colors.white,
+                                              ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 12),
+                                      const Text(
+                                        'Загрузка...',
+                                        style: TextStyle(
+                                          fontSize: 16,
+                                          fontWeight: FontWeight.w600,
+                                          letterSpacing: 0.5,
+                                        ),
+                                      ),
+                                    ],
+                                  )
+                                : const Text(
+                                    'Показать плейлисты',
+                                    style: TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w600,
+                                      letterSpacing: 0.5,
+                                    ),
+                                  ),
                           ),
                         ),
                       ),
