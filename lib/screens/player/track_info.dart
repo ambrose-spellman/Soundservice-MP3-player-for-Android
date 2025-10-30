@@ -10,20 +10,37 @@ import 'dart:io';
 class TrackInfo extends StatefulWidget {
   final Track? track;
   final double coverSize;
+  final bool isPlayingCommercial;
+  final String? playlistName;
 
-  const TrackInfo({super.key, required this.track, this.coverSize = 280});
+  const TrackInfo({
+    super.key,
+    required this.track,
+    this.coverSize = 280,
+    this.isPlayingCommercial = false,
+    this.playlistName,
+  });
 
   @override
   State<TrackInfo> createState() => _TrackInfoState();
 }
 
-class _TrackInfoState extends State<TrackInfo> {
+class _TrackInfoState extends State<TrackInfo> with TickerProviderStateMixin {
   CachedTrack? _cachedTrack;
   bool _isLoading = true;
+  late AnimationController _fadeController;
+  late Animation<double> _fadeAnimation;
 
   @override
   void initState() {
     super.initState();
+    _fadeController = AnimationController(
+      duration: const Duration(milliseconds: 500),
+      vsync: this,
+    );
+    _fadeAnimation = Tween<double>(begin: 0.0, end: 1.0).animate(
+      CurvedAnimation(parent: _fadeController, curve: Curves.easeInOut),
+    );
     _loadCachedTrack();
   }
 
@@ -34,8 +51,17 @@ class _TrackInfoState extends State<TrackInfo> {
       debugPrint(
         '[TrackInfo] Track changed from ${oldWidget.track?.id} to ${widget.track?.id}',
       );
-      _loadCachedTrack();
+      // Плавно скрываем старую обложку перед загрузкой новой
+      _fadeController.reverse().then((_) {
+        _loadCachedTrack();
+      });
     }
+  }
+
+  @override
+  void dispose() {
+    _fadeController.dispose();
+    super.dispose();
   }
 
   Future<void> _loadCachedTrack() async {
@@ -67,6 +93,8 @@ class _TrackInfoState extends State<TrackInfo> {
           _cachedTrack = cachedTrack;
           _isLoading = false;
         });
+        // Плавно показываем новую обложку
+        _fadeController.forward();
       }
     } catch (e) {
       debugPrint('[TrackInfo] Error loading cached track: $e');
@@ -87,41 +115,110 @@ class _TrackInfoState extends State<TrackInfo> {
 
     return Column(
       children: [
-        // Обложка трека
-        Container(
-          width: widget.coverSize,
-          height: widget.coverSize,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(20),
-            boxShadow: [
-              BoxShadow(
-                color: AppColors.accent.withAlpha((0.3 * 255).toInt()),
-                blurRadius: 20,
-                offset: const Offset(0, 10),
+        // Зарезервированное место для индикатора рекламы
+        SizedBox(
+          height: 52, // Увеличенная высота для рекламы
+          child: widget.isPlayingCommercial
+              ? Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.orange.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: Colors.orange, width: 1),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.campaign, color: Colors.orange, size: 18),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Реклама',
+                        style: TextStyle(
+                          color: Colors.orange,
+                          fontSize: 14,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              : const SizedBox.shrink(), // Пустое место когда реклама не играет
+        ),
+        // Обложка трека с анимацией
+        AnimatedBuilder(
+          animation: _fadeAnimation,
+          builder: (context, child) {
+            return Transform.scale(
+              scale: 0.8 + (0.2 * _fadeAnimation.value),
+              child: Opacity(
+                opacity: _fadeAnimation.value,
+                child: Container(
+                  width: widget.coverSize,
+                  height: widget.coverSize,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(20),
+                    boxShadow: [
+                      BoxShadow(
+                        color: AppColors.accent.withAlpha((0.3 * 255).toInt()),
+                        blurRadius: 20,
+                        offset: const Offset(0, 10),
+                      ),
+                    ],
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(20),
+                    child: _buildCoverWidget(),
+                  ),
+                ),
               ),
-            ],
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(20),
-            child: _buildCoverWidget(),
-          ),
+            );
+          },
         ),
         const SizedBox(height: 24),
-        // Информация о треке
-        Text(
-          widget.track!.title,
-          style: Theme.of(context).textTheme.headlineMedium,
-          textAlign: TextAlign.center,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-        ),
-        const SizedBox(height: 8),
-        Text(
-          widget.track!.artist,
-          style: Theme.of(context).textTheme.bodyMedium,
-          textAlign: TextAlign.center,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
+        // Информация о треке с анимацией
+        AnimatedBuilder(
+          animation: _fadeAnimation,
+          builder: (context, child) {
+            return Opacity(
+              opacity: _fadeAnimation.value,
+              child: Column(
+                children: [
+                  if (widget.playlistName != null &&
+                      widget.playlistName!.isNotEmpty) ...[
+                    Text(
+                      widget.playlistName!,
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        color: AppColors.textSecondary,
+                      ),
+                      textAlign: TextAlign.center,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 6),
+                  ],
+                  Text(
+                    widget.track!.title,
+                    style: Theme.of(context).textTheme.headlineMedium,
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    widget.track!.artist,
+                    style: Theme.of(context).textTheme.bodyMedium,
+                    textAlign: TextAlign.center,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
+            );
+          },
         ),
       ],
     );

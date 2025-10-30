@@ -39,6 +39,12 @@ class CommercialService extends ChangeNotifier {
     _startPeriodicCheckTimer();
   }
 
+  /// Немедленная проверка расписания (без ожидания таймера)
+  Future<void> checkNow() async {
+    debugPrint('[CommercialService] Manual checkNow() invoked');
+    await _checkAndPlayCommercials();
+  }
+
   /// Инициализация сервиса
   Future<void> initialize(String code) async {
     debugPrint('[CommercialService] Initializing...');
@@ -76,13 +82,11 @@ class CommercialService extends ChangeNotifier {
       // Сохраняем в кеш
       await _saveToCache();
 
-      // НЕ запускаем таймер здесь - он будет запущен через startTimer() если нужно
+      // Улучшено: всегда пробуем стартовать таймер после загрузки commercial'ов — он сам не стартует если _commercials.isEmpty
       debugPrint(
-        '[CommercialService] Commercials loaded, timer will be started manually if needed',
+        '[CommercialService] Always trying to start periodic timer after commercials load (auto/reload)...',
       );
-
-      // Скачиваем все рекламные треки в фоне
-      _downloadAllCommercials();
+      _startPeriodicCheckTimer();
 
       notifyListeners();
     } catch (e) {
@@ -554,6 +558,24 @@ class CommercialService extends ChangeNotifier {
       _addToQueue(commercialsToPlay);
     } else {
       debugPrint('[CommercialService] No commercials to play at this time');
+
+      // Доп. гарантия: если треки не скачаны, докачаем в фоне
+      final allLocal = _areAllCommercialTracksLocal();
+      debugPrint('[CommercialService] All commercial tracks local: $allLocal');
+      if (!allLocal) {
+        debugPrint(
+          '[CommercialService] Ensuring commercials are downloaded (background)...',
+        );
+        try {
+          await _downloadAllCommercials();
+          await _updateLocalPaths();
+          debugPrint('[CommercialService] Commercials ensured locally');
+        } catch (e) {
+          debugPrint(
+            '[CommercialService] Error ensuring commercials locally: $e',
+          );
+        }
+      }
     }
 
     debugPrint(
@@ -570,7 +592,7 @@ class CommercialService extends ChangeNotifier {
     );
 
     // Получаем все треки рекламы, которые скачаны локально
-    final tracksToPlay = commercial.tracks
+    List<CommercialTrack> tracksToPlay = commercial.tracks
         .where((track) => track.localPath != null)
         .toList();
 
@@ -612,6 +634,35 @@ class CommercialService extends ChangeNotifier {
         debugPrint(
           '[CommercialService] Track ${i + 1}: ID=${track.id}, localPath=${track.localPath}',
         );
+      }
+
+      // Пытаемся докачать треки и выполнить одноразовую попытку воспроизвести снова
+      debugPrint(
+        '[CommercialService] Attempting to download missing commercial tracks...',
+      );
+      for (final t in commercial.tracks) {
+        await _downloadCommercialTrack(t);
+      }
+
+      // Обновляем локальные пути
+      await _updateLocalPaths();
+
+      // Повторная выборка локальных треков
+      tracksToPlay = commercial.tracks
+          .where((track) => track.localPath != null)
+          .toList();
+
+      debugPrint(
+        '[CommercialService] After download, local tracks count: ${tracksToPlay.length}',
+      );
+      if (tracksToPlay.isNotEmpty) {
+        if (onCommercialShouldPlay != null) {
+          debugPrint(
+            '[CommercialService] Re-calling playback callback after download',
+          );
+          await onCommercialShouldPlay?.call(tracksToPlay, commercial.name);
+          debugPrint('[CommercialService] Callback completed after download');
+        }
       }
     }
   }
@@ -682,6 +733,24 @@ class CommercialService extends ChangeNotifier {
   /// Получить активные рекламные блоки в данный момент
   List<Commercial> getActiveCommercials(DateTime time) {
     return _commercials.where((c) => c.isActiveAt(time)).toList();
+  }
+
+  /// Проверка: все ли рекламные треки присутствуют локально
+  bool _areAllCommercialTracksLocal() {
+    if (_commercials.isEmpty) return true;
+
+    for (final commercial in _commercials) {
+      for (final track in commercial.tracks) {
+        if (track.localPath == null) {
+          return false;
+        }
+        final file = File(track.localPath!);
+        if (!file.existsSync()) {
+          return false;
+        }
+      }
+    }
+    return true;
   }
 
   /// Получить следующее время проигрывания любой рекламы

@@ -110,8 +110,6 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
   ) {
     final now = provider.scheduleService.getNowSynced();
     final isActive = playlist.isActiveAt(now);
-    // Плейлист играет если он является текущим активным плейлистом
-    final isCurrentlyPlaying = provider.currentPlaylist?.id == playlist.id;
     final downloadedCount = provider.scheduleService.getPlaylistDownloadedCount(
       playlist.id,
     );
@@ -125,15 +123,11 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
-        color: isCurrentlyPlaying
-            ? Colors.green.withOpacity(0.1)
-            : isActive
+        color: isActive
             ? AppColors.accent.withOpacity(0.1)
             : AppColors.cardBackground,
         borderRadius: BorderRadius.circular(12),
-        border: isCurrentlyPlaying
-            ? Border.all(color: Colors.green, width: 1.5)
-            : isActive
+        border: isActive
             ? Border.all(color: AppColors.accent, width: 1.5)
             : null,
         boxShadow: [
@@ -172,19 +166,13 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
                       vertical: 4,
                     ),
                     decoration: BoxDecoration(
-                      color: isCurrentlyPlaying
-                          ? Colors.green
-                          : isActive
+                      color: isActive
                           ? AppColors.accent
                           : AppColors.textSecondary,
                       borderRadius: BorderRadius.circular(16),
                     ),
                     child: Text(
-                      isCurrentlyPlaying
-                          ? 'Играет'
-                          : isActive
-                          ? 'Активен'
-                          : 'Не активен',
+                      isActive ? 'Активен' : 'Не активен',
                       style: const TextStyle(
                         color: Colors.white,
                         fontSize: 11,

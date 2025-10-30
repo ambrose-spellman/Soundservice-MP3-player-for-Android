@@ -3,12 +3,16 @@ import 'package:provider/provider.dart';
 import '../../providers/app_provider.dart';
 import '../../constants/colors.dart';
 import '../../models/playlist.dart';
-import 'playlist_tracks_modal.dart';
 import 'track_info.dart';
 
-class CurrentTrackInfo extends StatelessWidget {
+class CurrentTrackInfo extends StatefulWidget {
   const CurrentTrackInfo({super.key});
 
+  @override
+  State<CurrentTrackInfo> createState() => _CurrentTrackInfoState();
+}
+
+class _CurrentTrackInfoState extends State<CurrentTrackInfo> {
   @override
   Widget build(BuildContext context) {
     return Consumer<AppProvider>(
@@ -32,88 +36,14 @@ class CurrentTrackInfo extends StatelessWidget {
           child: SingleChildScrollView(
             child: Column(
               children: [
-                // Название плейлиста по центру и иконка рекламы рядом
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      // Индикатор рекламы (если играет реклама) - слева от названия
-                      if (isPlayingCommercial) ...[
-                        Container(
-                          margin: const EdgeInsets.only(right: 8),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.orange.withValues(alpha: 0.1),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: Colors.orange, width: 1),
-                          ),
-                          child: Icon(
-                            Icons.campaign,
-                            color: Colors.orange,
-                            size: 16,
-                          ),
-                        ),
-                      ],
-
-                      // Название плейлиста по центру
-                      GestureDetector(
-                        onTap: () => _showPlaylistTracks(
-                          context,
-                          currentPlaylist,
-                          currentTrack,
-                        ),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 6,
-                          ),
-                          decoration: BoxDecoration(
-                            color: AppColors.accent.withValues(alpha: 0.1),
-                            borderRadius: BorderRadius.circular(16),
-                          ),
-                          child: Text(
-                            currentPlaylist.name,
-                            style: const TextStyle(
-                              color: AppColors.accent,
-                              fontSize: 16,
-                              fontWeight: FontWeight.bold,
-                            ),
-                            overflow: TextOverflow.ellipsis,
-                            maxLines: 1,
-                          ),
-                        ),
-                      ),
-
-                      // Индикатор рекламы (если играет реклама) - справа от названия (дублируем для симметрии)
-                      if (isPlayingCommercial) ...[
-                        Container(
-                          margin: const EdgeInsets.only(left: 8),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.orange.withValues(alpha: 0.1),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: Colors.orange, width: 1),
-                          ),
-                          child: Icon(
-                            Icons.campaign,
-                            color: Colors.orange,
-                            size: 16,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 24),
                 // Обложка и информация о треке (объединены в TrackInfo)
-                TrackInfo(track: currentTrack, coverSize: 200),
+                TrackInfo(
+                  track: currentTrack,
+                  coverSize: 200,
+                  isPlayingCommercial: isPlayingCommercial,
+                  playlistName: provider.scheduleService
+                      .getPlaylistNameForTrack(currentTrack.id),
+                ),
               ],
             ),
           ),
@@ -127,41 +57,6 @@ class CurrentTrackInfo extends StatelessWidget {
       child: SingleChildScrollView(
         child: Column(
           children: [
-            // Название плейлиста (если есть)
-            if (currentPlaylist != null) ...[
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 8,
-                ),
-                decoration: BoxDecoration(
-                  color: AppColors.accent.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: Text(
-                  currentPlaylist.name,
-                  style: const TextStyle(
-                    color: AppColors.accent,
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                  ),
-                  overflow: TextOverflow.ellipsis,
-                  maxLines: 1,
-                ),
-              ),
-              const SizedBox(height: 16),
-
-              // Время расписания
-              Text(
-                '${currentPlaylist.startTime} - ${currentPlaylist.endTime}',
-                style: const TextStyle(
-                  color: AppColors.textSecondary,
-                  fontSize: 14,
-                ),
-              ),
-              const SizedBox(height: 24),
-            ],
-
             // Fallback обложка
             _buildFallbackCover(),
             const SizedBox(height: 24),
@@ -223,20 +118,6 @@ class CurrentTrackInfo extends StatelessWidget {
           color: AppColors.textSecondary,
         ),
       ),
-    );
-  }
-
-  void _showPlaylistTracks(
-    BuildContext context,
-    Playlist playlist,
-    Track currentTrack,
-  ) {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: AppColors.cardBackground,
-      isScrollControlled: true,
-      builder: (context) =>
-          PlaylistTracksModal(playlist: playlist, currentTrack: currentTrack),
     );
   }
 }

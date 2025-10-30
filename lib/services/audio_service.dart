@@ -9,12 +9,14 @@ import '../models/commercial.dart';
 import 'blacklist_service.dart';
 import 'cache_service.dart';
 import 'api_service.dart';
+import '../utils/logging_config.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart';
 
 class AudioPlayerService {
   final AudioPlayer _audioPlayer = AudioPlayer();
   Playlist? _currentPlaylist;
+  List<Playlist> _currentActivePlaylists = []; // Список активных плейлистов
   List<Track> _currentShuffledTracks = [];
   int _currentTrackIndex = 0;
 
@@ -30,6 +32,21 @@ class AudioPlayerService {
   // Callback для уведомления об изменении текущего трека (включая рекламу)
   Function()? onTrackChanged;
 
+  // Callback для уведомления UI о смене трека (вызывается сразу при смене)
+  Function()? onTrackSwitched;
+
+  // Callback для уведомления о смене плейлиста (для обновления UI)
+  Function()? onPlaylistChanged;
+
+  // Callback для уведомления о готовности плейлиста (для активации кнопок)
+  Function()? onPlaylistReady;
+
+  // Callback для проверки активных плейлистов при завершении треков
+  Function()? onCheckActivePlaylists;
+
+  // Callback для переключения на следующий активный плейлист
+  Function()? onSwitchToNextPlaylist;
+
   // Callback для получения оригинального плейлиста
   Function(int playlistId)? onGetOriginalPlaylist;
 
@@ -43,6 +60,204 @@ class AudioPlayerService {
   bool _isPlayingCommercial = false;
   double _normalVolume = 1.0; // Нормальная громкость музыки
 
+  // Предварительная подготовка к переключению плейлистов
+  bool _isPreparingNextPlaylist = false;
+  Playlist? _preparedNextPlaylist;
+  List<Track>? _preparedShuffledTracks;
+  Timer? _preparationTimer;
+
+  // Вспомогательный метод для условного логирования буфера
+  void _logBuffer(String message) {
+    LoggingConfig.logBuffer(message);
+  }
+
+  // Начало предварительной подготовки к переключению плейлиста
+  void _startPlaylistPreparation() {
+    if (_isPreparingNextPlaylist) {
+      debugPrint('[AudioService] Playlist preparation already in progress');
+      return;
+    }
+
+    _isPreparingNextPlaylist = true;
+    debugPrint('[AudioService] 🚀 Starting smooth playlist preparation...');
+
+    // Уведомляем ScheduleService о необходимости подготовки следующего плейлиста
+    onSwitchToNextPlaylist?.call();
+  }
+
+  // Установка подготовленного плейлиста для плавного переключения
+  void setPreparedPlaylist(Playlist playlist, List<Track> shuffledTracks) {
+    _preparedNextPlaylist = playlist;
+    _preparedShuffledTracks = shuffledTracks;
+    debugPrint(
+      '[AudioService] ✅ Prepared playlist: ${playlist.name} with ${shuffledTracks.length} tracks',
+    );
+  }
+
+  // Плавное переключение на подготовленный плейлист
+  Future<void> _switchToPreparedPlaylist([bool wasPlaying = true]) async {
+    if (_preparedNextPlaylist == null || _preparedShuffledTracks == null) {
+      debugPrint(
+        '[AudioService] No prepared playlist available for smooth switch',
+      );
+      return;
+    }
+
+    debugPrint(
+      '[AudioService] 🎵 SMOOTH SWITCHING to prepared playlist: ${_preparedNextPlaylist!.name}',
+    );
+
+    // Останавливаем текущий трек
+    try {
+      await _audioPlayer.stop();
+      _wasPlaying = false; // Сбрасываем флаг при остановке
+      debugPrint('[AudioService] Stopped current track for smooth switch');
+    } catch (e) {
+      debugPrint('[AudioService] Error stopping track for smooth switch: $e');
+    }
+
+    // Устанавливаем подготовленный плейлист
+    _currentPlaylist = _preparedNextPlaylist!;
+    _currentShuffledTracks = _preparedShuffledTracks!;
+    _currentTrackIndex = 0;
+    _tracksPlayedFromCurrentPlaylist = 0;
+
+    // ВАЖНО: Уведомляем ScheduleService о смене плейлиста для обновления UI
+    debugPrint(
+      '[AudioService] Notifying ScheduleService about playlist change to: ${_currentPlaylist!.name}',
+    );
+    onPlaylistChanged?.call();
+
+    // ВАЖНО: Уведомляем ScheduleService о готовности плейлиста для активации кнопок
+    debugPrint(
+      '[AudioService] Notifying ScheduleService about playlist readiness',
+    );
+    onPlaylistReady?.call();
+
+    // Генерируем новое случайное количество треков
+    _generateRandomTrackCount();
+
+    // Устанавливаем первый трек
+    if (_currentShuffledTracks.isNotEmpty) {
+      await _setCurrentTrack(0, 0, false);
+      debugPrint(
+        '[AudioService] ✅ Smooth switch completed to: ${_currentPlaylist!.name}',
+      );
+      debugPrint(
+        '[AudioService] Current track index: $_currentTrackIndex, total tracks: ${_currentShuffledTracks.length}',
+      );
+
+      // ВАЖНО: Уведомляем UI о смене плейлиста и трека
+      onTrackSwitched?.call();
+      debugPrint(
+        '[AudioService] Notified UI about playlist switch to: ${_currentPlaylist!.name}',
+      );
+
+      // ВАЖНО: Автоматически запускаем воспроизведение если плеер был в состоянии воспроизведения
+      if (wasPlaying) {
+        debugPrint(
+          '[AudioService] Was playing before switch, starting playback...',
+        );
+        await play(true); // Используем быстрый режим для плавности
+        debugPrint('[AudioService] Auto-started playing after smooth switch');
+      } else {
+        debugPrint(
+          '[AudioService] Was not playing before switch, skipping auto-play',
+        );
+      }
+    } else {
+      debugPrint('[AudioService] No tracks available in prepared playlist');
+    }
+
+    // Очищаем подготовленные данные
+    _preparedNextPlaylist = null;
+    _preparedShuffledTracks = null;
+    _isPreparingNextPlaylist = false;
+  }
+
+  // Проверка необходимости предварительной подготовки плейлиста
+  void _checkForPlaylistPreparation(Duration position) {
+    // Проверяем только если играет музыка (не реклама) и есть текущий трек
+    if (_isPlayingCommercial || _currentShuffledTracks.isEmpty) return;
+
+    // Проверяем, нужно ли переключиться на следующий плейлист
+    if (_tracksPlayedFromCurrentPlaylist >= _maxTracksPerPlaylist - 1) {
+      // Если это последний трек в плейлисте, начинаем подготовку за 15 секунд до конца
+      final currentTrack = _currentShuffledTracks[_currentTrackIndex];
+      final trackDuration = Duration(seconds: currentTrack.duration);
+      final remainingTime = trackDuration - position;
+
+      if (remainingTime.inSeconds <= 15 && !_isPreparingNextPlaylist) {
+        debugPrint(
+          '[AudioService] ⏰ Starting playlist preparation: ${remainingTime.inSeconds}s remaining',
+        );
+        _startPlaylistPreparation();
+      }
+    }
+  }
+
+  // Генерация случайного количества треков для воспроизведения из плейлиста (1-5)
+  void _generateRandomTrackCount() {
+    final random = Random();
+    _maxTracksPerPlaylist = random.nextInt(5) + 1; // От 1 до 5 треков
+    _tracksPlayedFromCurrentPlaylist = 0; // Сбрасываем счетчик
+    debugPrint(
+      '[AudioService] 🎲 RANDOM TRACK COUNT: Will play $_maxTracksPerPlaylist tracks from current playlist',
+    );
+  }
+
+  // Логирование текущего состояния плеера
+  void _logCurrentState() {
+    if (_currentPlaylist != null) {
+      debugPrint('[AudioService] ===== CURRENT STATE =====');
+      debugPrint(
+        '[AudioService] 🎵 CURRENT PLAYLIST: ${_currentPlaylist!.name}',
+      );
+      debugPrint(
+        '[AudioService] 🎲 RANDOM LIMIT: $_maxTracksPerPlaylist tracks',
+      );
+      debugPrint(
+        '[AudioService] Active playlists: ${_currentActivePlaylists.length}',
+      );
+      for (final playlist in _currentActivePlaylists) {
+        debugPrint('[AudioService] - Active: ${playlist.name}');
+      }
+
+      if (_currentShuffledTracks.isNotEmpty &&
+          _currentTrackIndex < _currentShuffledTracks.length) {
+        final currentTrack = _currentShuffledTracks[_currentTrackIndex];
+        debugPrint(
+          '[AudioService] Current track: ${currentTrack.title} (ID: ${currentTrack.id})',
+        );
+        debugPrint(
+          '[AudioService] Track index: $_currentTrackIndex/${_currentShuffledTracks.length}',
+        );
+        debugPrint(
+          '[AudioService] 🎵 TRACKS PROGRESS: $_tracksPlayedFromCurrentPlaylist/$_maxTracksPerPlaylist (random limit)',
+        );
+      } else {
+        debugPrint('[AudioService] No current track or invalid index');
+      }
+
+      debugPrint('[AudioService] Player playing: ${_audioPlayer.playing}');
+      debugPrint('[AudioService] Player state: ${_audioPlayer.playerState}');
+      debugPrint('[AudioService] =========================');
+    } else {
+      debugPrint('[AudioService] No current playlist set');
+    }
+  }
+
+  // Флаг для предотвращения двойного вызова setPlaylist
+  bool _isSettingPlaylist = false;
+
+  // Флаг для отслеживания необходимости уведомления о начале трека
+  bool _shouldNotifyTrackStarted = false;
+  int? _pendingTrackId;
+
+  // Логика переключения между плейлистами
+  int _tracksPlayedFromCurrentPlaylist = 0;
+  int _maxTracksPerPlaylist = 0; // Будет установлено рандомно (1-5)
+
   // Фоновое воспроизведение (удалено)
   // BackgroundAudioHandler? _backgroundHandler;
   bool _wasPlaying = false; // Флаг для отслеживания состояния воспроизведения
@@ -50,6 +265,18 @@ class AudioPlayerService {
   AudioPlayerService() {
     // Добавляем слушатель для автоматического переключения при завершении трека
     _audioPlayer.playerStateStream.listen((playerState) async {
+      // Уведомляем о начале трека когда он готов к воспроизведению
+      if (_shouldNotifyTrackStarted &&
+          playerState.processingState == ProcessingState.ready &&
+          _pendingTrackId != null) {
+        debugPrint(
+          '[AudioService] Track is ready, notifying track started: $_pendingTrackId',
+        );
+        onTrackStarted?.call(_pendingTrackId!);
+        _shouldNotifyTrackStarted = false;
+        _pendingTrackId = null;
+      }
+
       if (playerState.processingState == ProcessingState.completed) {
         // ВАЖНО: Не переключаем треки автоматически во время рекламы
         if (_isPlayingCommercial) {
@@ -64,6 +291,11 @@ class AudioPlayerService {
           true,
         ); // Используем быстрый режим для автоматического переключения
       }
+    });
+
+    // Добавляем слушатель позиции для предварительной подготовки плейлистов
+    _audioPlayer.positionStream.listen((position) {
+      _checkForPlaylistPreparation(position);
     });
 
     // Добавляем слушатель для обработки ошибок воспроизведения
@@ -152,24 +384,121 @@ class AudioPlayerService {
   //   _backgroundHandler!.setAudioPlayer(_audioPlayer);
   // }
 
-  // Установка плейлиста с правильной последовательностью
-  Future<void> setPlaylist(
+  // Плавное переключение плейлиста с fade эффектами
+  Future<void> switchPlaylistSmoothly(
     Playlist playlist, {
     bool isInitialization = false,
+    bool useExistingShuffle = false,
+  }) async {
+    debugPrint('[AudioService] ===== SMOOTH PLAYLIST SWITCH =====');
+    debugPrint('[AudioService] Switching to: ${playlist.name}');
+
+    // Предотвращаем двойной вызов
+    if (_isSettingPlaylist) {
+      debugPrint('[AudioService] setPlaylist already in progress, skipping');
+      return;
+    }
+
+    _isSettingPlaylist = true;
+
+    try {
+      // Если плеер играет, делаем fade-out
+      if (_audioPlayer.playing) {
+        debugPrint('[AudioService] Player is playing, performing fade-out');
+        await _fadeOut(const Duration(milliseconds: 800));
+      }
+
+      // Останавливаем текущий трек
+      await _audioPlayer.stop();
+      debugPrint('[AudioService] Stopped current track after fade-out');
+
+      // Устанавливаем новый плейлист (внутренний метод без проверки _isSettingPlaylist)
+      await _setPlaylistInternal(
+        playlist,
+        isInitialization: isInitialization,
+        useExistingShuffle: useExistingShuffle,
+      );
+
+      // Если это не инициализация, запускаем воспроизведение с fade-in
+      if (!isInitialization) {
+        debugPrint('[AudioService] Starting playback with fade-in');
+        await playWithFadeIn();
+      }
+
+      debugPrint('[AudioService] ===== SMOOTH SWITCH COMPLETED =====');
+    } catch (e) {
+      debugPrint('[AudioService] Error during smooth switch: $e');
+    } finally {
+      _isSettingPlaylist = false;
+    }
+  }
+
+  // Внутренний метод установки плейлиста (без проверки _isSettingPlaylist)
+  Future<void> _setPlaylistInternal(
+    Playlist playlist, {
+    bool isInitialization = false,
+    bool useExistingShuffle = false,
   }) async {
     debugPrint('[AudioService] ========================================');
     debugPrint('[AudioService] Setting NEW playlist: ${playlist.name}');
     debugPrint('[AudioService] ========================================');
 
+    // Логируем текущее состояние перед переключением
+    _logCurrentState();
+
+    // КРИТИЧЕСКИ ВАЖНО: Останавливаем текущий трек СРАЗУ
+    try {
+      // Сначала пауза, затем остановка для плавности
+      if (_audioPlayer.playing) {
+        await _audioPlayer.pause();
+        debugPrint('[AudioService] Paused current track for playlist switch');
+        await Future.delayed(const Duration(milliseconds: 50));
+      }
+
+      await _audioPlayer.stop();
+      debugPrint('[AudioService] Stopped current track for playlist switch');
+
+      // Дополнительная проверка - убеждаемся, что плеер действительно остановлен
+      await Future.delayed(const Duration(milliseconds: 100));
+      if (_audioPlayer.playing) {
+        debugPrint(
+          '[AudioService] WARNING: Player still playing after stop, forcing stop',
+        );
+        await _audioPlayer.stop();
+      }
+
+      debugPrint(
+        '[AudioService] Player state after stop: ${_audioPlayer.playerState}',
+      );
+      debugPrint(
+        '[AudioService] Player playing after stop: ${_audioPlayer.playing}',
+      );
+    } catch (e) {
+      debugPrint('[AudioService] Error stopping current track: $e');
+    }
+
     // КРИТИЧЕСКИ ВАЖНО: Очищаем ВСЁ состояние СРАЗУ и СИНХРОННО
     // чтобы UI не мог получить старые треки
     _currentShuffledTracks = []; // Очищаем сначала
     _currentTrackIndex = 0;
-    _currentPlaylist = null;
+    _currentPlaylist = playlist; // Устанавливаем текущий плейлист
+    _currentActivePlaylists = [
+      playlist,
+    ]; // Устанавливаем как единственный активный плейлист
     _localPathsCache.clear(); // Полностью очищаем кеш путей
 
     // ВАЖНО: Сбрасываем флаг рекламы при переключении плейлиста
     _isPlayingCommercial = false;
+
+    // Сбрасываем флаги уведомления
+    _shouldNotifyTrackStarted = false;
+    _pendingTrackId = null;
+
+    // Генерируем случайное количество треков для воспроизведения из этого плейлиста
+    debugPrint(
+      '[AudioService] 🎲 Generating random track count for playlist: ${playlist.name}',
+    );
+    _generateRandomTrackCount();
 
     // Уведомляем UI об изменении состояния рекламы
     onTrackChanged?.call();
@@ -181,10 +510,9 @@ class AudioPlayerService {
       debugPrint('[AudioService] Error stopping player: $e');
     }
 
-    // Устанавливаем новый плейлист
-    _currentPlaylist = playlist;
+    // Плейлист уже установлен выше, просто логируем
     debugPrint(
-      '[AudioService] Current playlist set to: ${_currentPlaylist!.name}',
+      '[AudioService] ✅ Current playlist set to: ${_currentPlaylist!.name}',
     );
 
     // Обновляем локальные пути для треков
@@ -193,17 +521,44 @@ class AudioPlayerService {
     // ФИЛЬТРУЕМ: Берем только скачанные треки для воспроизведения
     await _filterDownloadedTracks();
 
-    // Сразу перемешиваем только скачанные треки
-    _shuffleTracks();
+    // Перемешиваем только если не используем существующее перемешивание
+    if (!useExistingShuffle) {
+      _shuffleTracks();
+    } else {
+      debugPrint('[AudioService] Using existing shuffle from ScheduleService');
+      // ВАЖНО: Обновляем _currentShuffledTracks после фильтрации
+      _currentShuffledTracks = _currentPlaylist?.tracks ?? [];
+      debugPrint(
+        '[AudioService] Updated shuffled tracks after filtering: ${_currentShuffledTracks.length} tracks',
+      );
+    }
 
     // Устанавливаем первый трек (уже перемешанный)
     if (_currentShuffledTracks.isNotEmpty) {
       debugPrint('[AudioService] Setting first track of new playlist');
       // При инициализации не уведомляем о начале трека, чтобы не показывать предыдущий трек
       await _setCurrentTrack(0, 0, isInitialization);
+
+      // ВАЖНО: Принудительно устанавливаем первый трек из нового плейлиста
+      // чтобы избежать воспроизведения трека из предыдущего плейлиста
+      if (_currentShuffledTracks.isNotEmpty) {
+        final firstTrack = _currentShuffledTracks[0];
+        debugPrint(
+          '[AudioService] ✅ FORCED FIRST TRACK: ${firstTrack.title} from ${_currentPlaylist?.name}',
+        );
+      }
+    } else {
+      debugPrint('[AudioService] No tracks available for new playlist');
+    }
+
+    if (_currentShuffledTracks.isNotEmpty) {
       debugPrint(
         '[AudioService] Playlist set, waiting for user to start playback',
       );
+      // Уведомляем о готовности плейлиста сразу после установки первого трека,
+      // чтобы UI мог активировать кнопку плей/пауза без ожиданий
+      debugPrint('[AudioService] Notifying readiness after direct setPlaylist');
+      onPlaylistReady?.call();
     } else {
       debugPrint('[AudioService] No tracks available for playback');
     }
@@ -214,7 +569,61 @@ class AudioPlayerService {
 
     // Запускаем периодическую проверку новых скачанных треков
     _startRefreshTracksTimer();
+
+    // Флаг _isSettingPlaylist управляется вызывающим методом
+
+    // Логируем состояние после установки плейлиста
+    debugPrint('[AudioService] Playlist set successfully');
+    _logCurrentState();
   }
+
+  // Публичный метод установки плейлиста (использует плавное переключение)
+  Future<void> setPlaylist(
+    Playlist playlist, {
+    bool isInitialization = false,
+    bool useExistingShuffle = false,
+  }) async {
+    // Всегда используем прямое переключение без fade эффектов
+    debugPrint('[AudioService] Using direct switch without fade effects');
+    await _setPlaylistInternal(
+      playlist,
+      isInitialization: isInitialization,
+      useExistingShuffle: useExistingShuffle,
+    );
+  }
+
+  // Установка уже перемешанных треков из ScheduleService
+  void setShuffledTracks(List<Track> shuffledTracks) {
+    // Предотвращаем установку треков во время установки плейлиста
+    if (_isSettingPlaylist) {
+      debugPrint(
+        '[AudioService] setPlaylist in progress, skipping setShuffledTracks',
+      );
+      return;
+    }
+
+    debugPrint(
+      '[AudioService] Setting pre-shuffled tracks: ${shuffledTracks.length} tracks',
+    );
+    _currentShuffledTracks = List<Track>.from(shuffledTracks);
+    _currentTrackIndex = 0;
+
+    // Логируем первый трек для отладки
+    if (_currentShuffledTracks.isNotEmpty) {
+      debugPrint(
+        '[AudioService] First track from ScheduleService: ${_currentShuffledTracks[0].title}',
+      );
+    }
+  }
+
+  // Плавное переключение на объединенный список треков (УДАЛЕНО - больше не используется)
+  // Future<void> setCombinedTrackListSmoothly(...) { ... } - УДАЛЕНО
+
+  // Внутренний метод установки объединенного списка треков (УДАЛЕНО - больше не используется)
+  // Future<void> _setCombinedTrackListInternal(...) { ... } - УДАЛЕНО
+
+  // Публичный метод установки объединенного списка треков (УДАЛЕНО - больше не используется)
+  // Future<void> setCombinedTrackList(...) { ... } - УДАЛЕНО
 
   // Обновление локальных путей для треков
   Future<void> _updateLocalPaths() async {
@@ -388,11 +797,22 @@ class AudioPlayerService {
 
       _currentPlaylist = updatedPlaylist;
 
-      // Перемешиваем треки заново
-      _shuffleTracks();
+      // Обновляем _currentShuffledTracks, добавляя новые треки в конец
+      // но сохраняя существующий порядок уже перемешанных треков
+      final existingTrackIds = _currentShuffledTracks.map((t) => t.id).toSet();
+      final newTracks = newDownloadedTracks
+          .where((track) => !existingTrackIds.contains(track.id))
+          .toList();
+
+      if (newTracks.isNotEmpty) {
+        _currentShuffledTracks.addAll(newTracks);
+        debugPrint(
+          '[AudioService] Добавлено ${newTracks.length} новых треков в существующий порядок',
+        );
+      }
 
       debugPrint(
-        '[AudioService] Плейлист обновлен с ${newDownloadedTracks.length} скачанными треками',
+        '[AudioService] Плейлист обновлен с ${newDownloadedTracks.length} скачанными треками (порядок сохранен)',
       );
     }
   }
@@ -506,6 +926,17 @@ class AudioPlayerService {
     final track = _currentShuffledTracks[index];
     debugPrint(
       '[AudioService] Setting current track: ${track.title} (ID: ${track.id})',
+    );
+
+    // Логируем детальную информацию о треке
+    debugPrint('[AudioService] Track details:');
+    debugPrint('[AudioService] - Title: ${track.title}');
+    debugPrint('[AudioService] - Artist: ${track.artist}');
+    debugPrint(
+      '[AudioService] - Playlist: ${_currentPlaylist?.name ?? "Unknown"}',
+    );
+    debugPrint(
+      '[AudioService] - Index: $index/${_currentShuffledTracks.length}',
     );
 
     // Проверяем, не заблокирован ли трек
@@ -661,15 +1092,18 @@ class AudioPlayerService {
     }
 
     try {
-      // Плавно уменьшаем громкость перед переключением (fade out)
-      if (_wasPlaying) {
-        await _fadeOut(const Duration(milliseconds: 300));
-        debugPrint('[AudioService] Fade out completed before switching');
-      }
-
       // Останавливаем текущий трек
       await _audioPlayer.stop();
       debugPrint('[AudioService] Stopped current track before switching');
+
+      // Дополнительная проверка остановки
+      await Future.delayed(const Duration(milliseconds: 50));
+      if (_audioPlayer.playing) {
+        debugPrint(
+          '[AudioService] WARNING: Player still playing in _setCurrentTrack, forcing stop',
+        );
+        await _audioPlayer.stop();
+      }
 
       // ВСЕГДА устанавливаем источник как локальный файл из кеша
       debugPrint(
@@ -679,10 +1113,31 @@ class AudioPlayerService {
         AudioSource.uri(Uri.parse(audioSource)),
       );
 
-      // Уведомляем о начале воспроизведения трека только если это не инициализация
+      debugPrint(
+        '[AudioService] Audio source set successfully for: ${track.title}',
+      );
+      debugPrint(
+        '[AudioService] Player state after setAudioSource: ${_audioPlayer.playerState}',
+      );
+      debugPrint(
+        '[AudioService] Player playing after setAudioSource: ${_audioPlayer.playing}',
+      );
+
+      // Уведомляем UI о смене трека сразу
       if (!isInitialization) {
-        onTrackStarted?.call(track.id);
-        debugPrint('[AudioService] Notified track started: ${track.id}');
+        onTrackSwitched?.call();
+        debugPrint(
+          '[AudioService] Notified UI about track switch: ${track.id}',
+        );
+      }
+
+      // Устанавливаем флаги для уведомления о начале трека когда он будет готов
+      if (!isInitialization) {
+        _shouldNotifyTrackStarted = true;
+        _pendingTrackId = track.id;
+        debugPrint(
+          '[AudioService] Track set, will notify when ready: ${track.id}',
+        );
       } else {
         debugPrint(
           '[AudioService] Skipping track started notification during initialization',
@@ -705,6 +1160,15 @@ class AudioPlayerService {
       });
 
       debugPrint('[AudioService] Track set successfully from cache');
+
+      // ФИНАЛЬНАЯ ПРОВЕРКА: Убеждаемся, что трек установлен правильно
+      debugPrint('[AudioService] ✅ TRACK SET SUCCESSFULLY');
+      debugPrint('[AudioService] Current track index: $_currentTrackIndex');
+      debugPrint(
+        '[AudioService] Total shuffled tracks: ${_currentShuffledTracks.length}',
+      );
+      debugPrint('[AudioService] Player state: ${_audioPlayer.playerState}');
+      debugPrint('[AudioService] Player playing: ${_audioPlayer.playing}');
     } catch (e) {
       debugPrint('[AudioService] Error setting track: $e');
       // При ошибке переходим к следующему треку
@@ -895,10 +1359,21 @@ class AudioPlayerService {
         AudioSource.uri(Uri.parse(audioSource)),
       );
 
-      // Уведомляем о начале воспроизведения трека только если это не инициализация
+      // Уведомляем UI о смене трека сразу
       if (!isInitialization) {
-        onTrackStarted?.call(track.id);
-        debugPrint('[AudioService] Notified track started: ${track.id}');
+        onTrackSwitched?.call();
+        debugPrint(
+          '[AudioService] Notified UI about track switch: ${track.id}',
+        );
+      }
+
+      // Устанавливаем флаги для уведомления о начале трека когда он будет готов
+      if (!isInitialization) {
+        _shouldNotifyTrackStarted = true;
+        _pendingTrackId = track.id;
+        debugPrint(
+          '[AudioService] Track set, will notify when ready: ${track.id}',
+        );
       } else {
         debugPrint(
           '[AudioService] Skipping track started notification during initialization',
@@ -998,6 +1473,13 @@ class AudioPlayerService {
   // Воспроизведение (универсальный метод)
   Future<void> play([bool useQuickMode = false]) async {
     try {
+      // ВАЖНО: Проверяем, есть ли текущий трек для воспроизведения
+      if (_currentShuffledTracks.isEmpty ||
+          _currentTrackIndex >= _currentShuffledTracks.length) {
+        debugPrint('[AudioService] No current track available for playback');
+        return;
+      }
+
       // Убеждаемся, что громкость установлена правильно
       await _audioPlayer.setVolume(_normalVolume);
 
@@ -1066,12 +1548,9 @@ class AudioPlayerService {
   // Пауза
   Future<void> pause() async {
     try {
-      // Плавно уменьшаем громкость перед паузой (fade out)
-      await _fadeOut(const Duration(milliseconds: 300));
-
       await _audioPlayer.pause();
       _wasPlaying = false;
-      debugPrint('[AudioService] Playback paused with fade out');
+      debugPrint('[AudioService] Playback paused');
     } catch (e) {
       debugPrint('[AudioService] Error pausing playback: $e');
     }
@@ -1080,12 +1559,31 @@ class AudioPlayerService {
   // Остановка
   Future<void> stop() async {
     try {
-      // Плавно уменьшаем громкость перед остановкой (fade out)
-      await _fadeOut(const Duration(milliseconds: 300));
+      debugPrint('[AudioService] ===== STOPPING PLAYBACK =====');
 
       await _audioPlayer.stop();
       _wasPlaying = false;
-      debugPrint('[AudioService] Playback stopped with fade out');
+
+      // Сбрасываем флаги уведомления при остановке
+      _shouldNotifyTrackStarted = false;
+      _pendingTrackId = null;
+
+      // Дополнительная проверка - убеждаемся, что плеер действительно остановлен
+      await Future.delayed(const Duration(milliseconds: 100));
+      if (_audioPlayer.playing) {
+        debugPrint(
+          '[AudioService] WARNING: Player still playing after stop, forcing stop again',
+        );
+        await _audioPlayer.stop();
+      }
+
+      debugPrint(
+        '[AudioService] Player state after stop: ${_audioPlayer.playerState}',
+      );
+      debugPrint(
+        '[AudioService] Player playing after stop: ${_audioPlayer.playing}',
+      );
+      debugPrint('[AudioService] ===== PLAYBACK STOPPED SUCCESSFULLY =====');
     } catch (e) {
       debugPrint('[AudioService] Error stopping playback: $e');
     }
@@ -1101,15 +1599,24 @@ class AudioPlayerService {
     }
   }
 
-  // Следующий трек (универсальный метод)
+  // Следующий трек (упрощенная версия для мега-плейлиста)
   Future<void> next([bool useQuickMode = false]) async {
     if (_currentShuffledTracks.isEmpty) return;
 
-    final wasPlaying = _audioPlayer.playing;
+    // Сохраняем состояние воспроизведения
+    final wasPlaying = _audioPlayer.playing || _wasPlaying;
+
+    debugPrint('[AudioService] ===== NEXT TRACK IN MEGA PLAYLIST =====');
+
+    // Переход к следующему треку в мега-плейлисте
     _currentTrackIndex =
         (_currentTrackIndex + 1) % _currentShuffledTracks.length;
 
-    // Устанавливаем новый трек (с fade эффектами или быстро)
+    debugPrint(
+      '[AudioService] Moving to track ${_currentTrackIndex + 1}/${_currentShuffledTracks.length}',
+    );
+
+    // Устанавливаем новый трек
     if (useQuickMode) {
       await _setCurrentTrackQuick(_currentTrackIndex);
       debugPrint(
@@ -1169,12 +1676,28 @@ class AudioPlayerService {
         '[AudioService] Adding to blacklist: ${track.title} (wasPlaying: $wasPlaying)',
       );
 
-      // Добавляем в черный список и сразу переключаемся на следующий трек
+      // Добавляем в черный список
       await _blacklistService!.addToBlacklist(track.id);
 
-      // Мгновенно переключаемся на следующий трек (без fade out)
-      _currentTrackIndex =
-          (_currentTrackIndex + 1) % _currentShuffledTracks.length;
+      // Удаляем трек из текущего списка воспроизведения, сохраняя порядок остальных треков
+      _currentShuffledTracks.removeWhere((t) => t.id == track.id);
+
+      // Если список стал пустым, проверяем, есть ли еще треки
+      if (_currentShuffledTracks.isEmpty) {
+        debugPrint(
+          '[AudioService] All tracks blacklisted after adding current track',
+        );
+        await _audioPlayer.stop();
+        onAllTracksBlacklisted?.call(_currentPlaylist);
+        return;
+      }
+
+      // Корректируем индекс, если он выходит за границы
+      if (_currentTrackIndex >= _currentShuffledTracks.length) {
+        _currentTrackIndex = 0;
+      }
+
+      // Переключаемся на следующий трек (без fade out)
       await _setCurrentTrackQuick(_currentTrackIndex);
 
       // Если играл, сразу запускаем следующий трек
@@ -1186,8 +1709,31 @@ class AudioPlayerService {
     }
   }
 
+  // Обновление списка активных плейлистов (для внешнего использования)
+  void updateActivePlaylists(List<Playlist> activePlaylists) {
+    _currentActivePlaylists = List.from(activePlaylists);
+    debugPrint(
+      '[AudioService] Updated active playlists: ${activePlaylists.length} playlists',
+    );
+    for (final playlist in activePlaylists) {
+      debugPrint('[AudioService] - Active: ${playlist.name}');
+    }
+  }
+
   // Геттеры
   Playlist? get currentPlaylist => _currentPlaylist;
+  List<Playlist> get currentActivePlaylists => _currentActivePlaylists;
+  String get currentPlaylistName {
+    if (_currentActivePlaylists.isEmpty) {
+      // Если нет активных плейлистов, возвращаем пустую строку
+      // так как в этом случае плеер не отображается
+      return '';
+    }
+    if (_currentActivePlaylists.length == 1)
+      return _currentActivePlaylists.first.name;
+    return 'Микс (${_currentActivePlaylists.length} плейлистов)';
+  }
+
   List<Track> get currentShuffledTracks => _currentShuffledTracks;
   int get currentTrackIndex => _currentTrackIndex;
   Track? get currentTrack {
@@ -1547,9 +2093,26 @@ class AudioPlayerService {
   /// Проверка, проигрывается ли сейчас реклама
   bool get isPlayingCommercial => _isPlayingCommercial;
 
+  // Проверка, должен ли плеер автоматически воспроизводиться при переключении
+  bool get shouldAutoPlay => _wasPlaying && !_isPlayingCommercial;
+
+  // Геттер для проверки состояния предварительной подготовки
+  bool get isPreparingNextPlaylist => _isPreparingNextPlaylist;
+
+  /// Плавное уменьшение громкости (публичный метод)
+  Future<void> fadeOut(Duration duration) async {
+    await _fadeOut(duration);
+  }
+
+  /// Плавное увеличение громкости (публичный метод)
+  Future<void> fadeIn(Duration duration) async {
+    await _fadeIn(duration);
+  }
+
   // Освобождение ресурсов
   void dispose() {
     _stopRefreshTracksTimer();
+    _wasPlaying = false; // Сбрасываем флаг при освобождении ресурсов
     _audioPlayer.dispose();
   }
 }

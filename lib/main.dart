@@ -41,6 +41,11 @@ class AppRouter extends StatelessWidget {
   Widget build(BuildContext context) {
     return Consumer<AppProvider>(
       builder: (context, provider, child) {
+        // Ожидание ответа от сервера - показываем splash screen (ВЫСШИЙ ПРИОРИТЕТ)
+        if (provider.isWaitingForServerResponse) {
+          return const SplashScreen();
+        }
+
         // Скелетон плеера - показываем во время загрузки треков
         if (provider.isSkeletonLoading) {
           return const LoadingSkeleton(
@@ -55,11 +60,6 @@ class AppRouter extends StatelessWidget {
             isLoading: true,
             child: NavigationPanel(),
           );
-        }
-
-        // Ожидание ответа от сервера - показываем splash screen
-        if (provider.isWaitingForServerResponse) {
-          return const SplashScreen();
         }
 
         if (provider.isAuthorized) {

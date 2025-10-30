@@ -496,14 +496,14 @@ class CacheService {
       final trackDir = join(dir.path, 'track_cache', '$trackId');
       final metadataPath = join(trackDir, 'metadata.json');
 
-      debugPrint(
-        '[CacheService] Looking for cached track $trackId in: $trackDir',
-      );
-      debugPrint('[CacheService] Metadata path: $metadataPath');
+      // debugPrint(
+      //   '[CacheService] Looking for cached track $trackId in: $trackDir',
+      // );
+      // debugPrint('[CacheService] Metadata path: $metadataPath');
 
       final trackDirFile = Directory(trackDir);
       if (!await trackDirFile.exists()) {
-        debugPrint('[CacheService] Track directory does not exist: $trackDir');
+        // debugPrint('[CacheService] Track directory does not exist: $trackDir');
         return null;
       }
 
@@ -567,7 +567,7 @@ class CacheService {
     try {
       final directory = await getApplicationDocumentsDirectory();
 
-      debugPrint('[CacheService] Looking for track $trackId in cache...');
+      // debugPrint('[CacheService] Looking for track $trackId in cache...');
 
       // Сначала проверяем новую структуру кеша
       final newCachePath = join(
@@ -613,11 +613,11 @@ class CacheService {
             }
           }
         } else {
-          debugPrint('[CacheService] Directory does not exist: $dirPath');
+          // debugPrint('[CacheService] Directory does not exist: $dirPath');
         }
       }
 
-      debugPrint('[CacheService] No local file found for track $trackId');
+      // debugPrint('[CacheService] No local file found for track $trackId');
       return null;
     } catch (e) {
       debugPrint('[CacheService] Error getting track local path: $e');

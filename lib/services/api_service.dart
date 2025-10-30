@@ -30,6 +30,65 @@ class ApiService {
     };
   }
 
+  /// Загружает настройки воспроизведения с сервера
+  /// Возвращает значение song_is_random, если доступно (иначе null)
+  Future<bool?> getSongIsRandomSetting(String code) async {
+    try {
+      debugPrint(
+        '[ApiService] Requesting settings: $baseUrl/schedule/settings?code=$code',
+      );
+
+      final response = await _dio.get(
+        '$baseUrl/schedule/settings',
+        queryParameters: {
+          'code': code,
+          't': DateTime.now().millisecondsSinceEpoch,
+        },
+      );
+
+      // Централизованная проверка авторизации
+      _checkAuthorizationStatus(response.statusCode);
+
+      if (response.statusCode == 200) {
+        final Map<String, dynamic> data;
+        if (response.data is String && (response.data as String).isNotEmpty) {
+          data = jsonDecode(response.data);
+        } else if (response.data is Map) {
+          data = response.data;
+        } else {
+          throw Exception('Некорректный формат ответа настроек');
+        }
+
+        if (data['error'] != null && data['error'] == 'Unauthorized') {
+          onUnauthorized?.call();
+          throw UnauthorizedException(
+            'Код доступа недействителен',
+            statusCode: 401,
+          );
+        }
+
+        if (data.containsKey('song_is_random')) {
+          final value = data['song_is_random'];
+          if (value is bool) return value;
+          if (value is int) return value != 0;
+          if (value is String) return value.toLowerCase() == 'true';
+        }
+        return null;
+      }
+
+      throw Exception(
+        'Ошибка загрузки настроек (статус: ${response.statusCode})',
+      );
+    } on DioException catch (e) {
+      _checkAuthorizationStatus(e.response?.statusCode);
+      debugPrint('[ApiService] Settings load error: ${e.message}');
+      return null; // Не критично, вернем null и используем дефолт
+    } catch (e) {
+      debugPrint('[ApiService] Unexpected error in getSongIsRandomSetting: $e');
+      return null;
+    }
+  }
+
   /// Централизованная проверка авторизации
   void _checkAuthorizationStatus(int? statusCode) {
     if (statusCode == 401 || statusCode == 404 || statusCode == 403) {
