@@ -88,6 +88,20 @@ class AppProvider extends ChangeNotifier {
     // Устанавливаем callback для получения оригинального плейлиста
     _scheduleService.audioService.onGetOriginalPlaylist = (playlistId) {
       try {
+        // Возвращаем виртуальный мега‑плейлист, чтобы refreshDownloadedTracks мог подтянуть новые треки
+        if (playlistId == -1) {
+          final megaTracks = _scheduleService.megaPlaylistTracks;
+          return Playlist(
+            id: -1,
+            name: 'Mega Playlist',
+            startTime: '00:00',
+            endTime: '23:59',
+            days: [1, 2, 3, 4, 5, 6, 7],
+            startDate: '',
+            endDate: '',
+            tracks: megaTracks,
+          );
+        }
         return playlists.firstWhere((p) => p.id == playlistId);
       } catch (e) {
         return null;

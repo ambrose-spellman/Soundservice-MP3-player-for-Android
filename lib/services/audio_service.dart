@@ -592,9 +592,8 @@ class AudioPlayerService {
     );
   }
 
-  // Установка уже перемешанных треков из ScheduleService
+  // Установка уже перемешанных треков из ScheduleService (с сохранением текущего playing)
   void setShuffledTracks(List<Track> shuffledTracks) {
-    // Предотвращаем установку треков во время установки плейлиста
     if (_isSettingPlaylist) {
       debugPrint(
         '[AudioService] setPlaylist in progress, skipping setShuffledTracks',
@@ -602,18 +601,65 @@ class AudioPlayerService {
       return;
     }
 
-    debugPrint(
-      '[AudioService] Setting pre-shuffled tracks: ${shuffledTracks.length} tracks',
-    );
-    _currentShuffledTracks = List<Track>.from(shuffledTracks);
-    _currentTrackIndex = 0;
+    debugPrint('[AudioService] Setting pre-shuffled tracks: ${shuffledTracks.length} tracks');
 
-    // Логируем первый трек для отладки
-    if (_currentShuffledTracks.isNotEmpty) {
-      debugPrint(
-        '[AudioService] First track from ScheduleService: ${_currentShuffledTracks[0].title}',
-      );
+    // Пытаемся сохранить текущий playing трек по фактическому источнику плеера
+    Uri? playingUri;
+    try {
+      final source = _audioPlayer.audioSource;
+      if (source is ProgressiveAudioSource) {
+        playingUri = source.uri;
+      } else if (source is UriAudioSource) {
+        playingUri = source.uri;
+      }
+    } catch (_) {}
+
+    _currentShuffledTracks = List<Track>.from(shuffledTracks);
+
+    // СТРОГАЯ синхронизация: находим реально играющий трек по пути файла
+    int newIndex = _currentTrackIndex;
+    bool found = false;
+
+    if (playingUri != null) {
+      final playingPath = playingUri.toString();
+      debugPrint('[AudioService] Syncing: playingUri=$playingPath');
+
+      for (int i = 0; i < _currentShuffledTracks.length; i++) {
+        final t = _currentShuffledTracks[i];
+        final path = _getLocalPathForTrack(t);
+        if (path != null) {
+          final trackUri = Uri.file(path).toString();
+          // Сравниваем нормализованные пути (без чувствительности к слешам/экранированию)
+          if (trackUri == playingPath || path == playingPath) {
+            newIndex = i;
+            found = true;
+            debugPrint('[AudioService] SYNC FOUND: index=$i, track=${t.title} (ID: ${t.id})');
+            break;
+          }
+        }
+      }
+
+      if (!found) {
+        debugPrint('[AudioService] WARNING: Could not sync playing track in new list, keeping index $_currentTrackIndex');
+        // Если не нашли, оставляем текущий индекс, но проверяем границы
+      }
     }
+
+    // Страховка от выхода за границы
+    if (newIndex >= _currentShuffledTracks.length && _currentShuffledTracks.isNotEmpty) {
+      newIndex = _currentShuffledTracks.length - 1;
+      debugPrint('[AudioService] Corrected index to last track: $newIndex');
+    } else if (newIndex < 0 && _currentShuffledTracks.isNotEmpty) {
+      newIndex = 0;
+      debugPrint('[AudioService] Corrected index to first track: $newIndex');
+    }
+
+    final trackAtNewIndex = newIndex < _currentShuffledTracks.length ? _currentShuffledTracks[newIndex] : null;
+    debugPrint('[AudioService] Final index: $newIndex, track: ${trackAtNewIndex?.title ?? "N/A"} (ID: ${trackAtNewIndex?.id ?? "N/A"})');
+    _currentTrackIndex = newIndex;
+
+    // Дополнительная проверка: синхронизируем еще раз после обновления
+    syncCurrentTrackWithPlayer();
   }
 
   // Плавное переключение на объединенный список треков (УДАЛЕНО - больше не используется)
@@ -815,6 +861,7 @@ class AudioPlayerService {
         '[AudioService] Плейлист обновлен с ${newDownloadedTracks.length} скачанными треками (порядок сохранен)',
       );
     }
+    await syncCurrentTrackWithPlayer(); // <-- CRUCIAL: Синхронизируем индекс после обновления
   }
 
   // Запуск таймера для обновления скачанных треков
@@ -1126,6 +1173,7 @@ class AudioPlayerService {
       // Уведомляем UI о смене трека сразу
       if (!isInitialization) {
         onTrackSwitched?.call();
+        onTrackChanged?.call(); // Также уведомляем о смене трека
         debugPrint(
           '[AudioService] Notified UI about track switch: ${track.id}',
         );
@@ -1362,6 +1410,7 @@ class AudioPlayerService {
       // Уведомляем UI о смене трека сразу
       if (!isInitialization) {
         onTrackSwitched?.call();
+        onTrackChanged?.call(); // Также уведомляем о смене трека
         debugPrint(
           '[AudioService] Notified UI about track switch: ${track.id}',
         );
@@ -1740,10 +1789,17 @@ class AudioPlayerService {
     // УДАЛЕНО: Логика замены трека на рекламный
     // Теперь всегда возвращаем обычный трек, даже во время рекламы
 
-    return _currentShuffledTracks.isNotEmpty &&
-            _currentTrackIndex < _currentShuffledTracks.length
-        ? _currentShuffledTracks[_currentTrackIndex]
-        : null;
+    // Страховка от невалидного индекса
+    if (_currentShuffledTracks.isEmpty) return null;
+    if (_currentTrackIndex < 0 || _currentTrackIndex >= _currentShuffledTracks.length) {
+      debugPrint('[AudioService] WARNING: Invalid currentTrackIndex $_currentTrackIndex (max: ${_currentShuffledTracks.length}), syncing...');
+      // Синхронизируем асинхронно (не блокируем геттер)
+      syncCurrentTrackWithPlayer();
+      // Возвращаем первый трек как fallback
+      return _currentShuffledTracks.isNotEmpty ? _currentShuffledTracks[0] : null;
+    }
+
+    return _currentShuffledTracks[_currentTrackIndex];
   }
 
   bool get isPlaying => _audioPlayer.playing;
@@ -2114,5 +2170,65 @@ class AudioPlayerService {
     _stopRefreshTracksTimer();
     _wasPlaying = false; // Сбрасываем флаг при освобождении ресурсов
     _audioPlayer.dispose();
+  }
+
+  // --- ЭТОТ МЕТОД синхронизирует _currentTrackIndex с реально играющим аудиофайлом ---
+  Future<void> syncCurrentTrackWithPlayer() async {
+    try {
+      if (_currentShuffledTracks.isEmpty) return;
+
+      // Получаем путь текущего source just_audio (если возможно)
+      final source = _audioPlayer.audioSource;
+      Uri? playingUri;
+      if (source is ProgressiveAudioSource) {
+        playingUri = source.uri;
+      } else if (source is UriAudioSource) {
+        playingUri = source.uri;
+      }
+      if (playingUri == null) {
+        debugPrint('[AudioService] SYNC: No playing URI available');
+        return;
+      }
+
+      final playingPath = playingUri.toString();
+      debugPrint('[AudioService] SYNC: Playing URI = $playingPath');
+
+      // Находим соответствующий трек в _currentShuffledTracks
+      int found = _currentTrackIndex; // дефолтно не меняем индекс
+      bool matched = false;
+
+      for (int i = 0; i < _currentShuffledTracks.length; i++) {
+        final t = _currentShuffledTracks[i];
+        final path = _getLocalPathForTrack(t);
+        if (path != null) {
+          final trackUri = Uri.file(path).toString();
+          // Сравниваем нормализованные пути (учитываем разные форматы)
+          if (trackUri == playingPath || path == playingPath || trackUri.replaceAll('file:///', 'file://') == playingPath.replaceAll('file:///', 'file://')) {
+            found = i;
+            matched = true;
+            debugPrint('[AudioService] SYNC MATCH: index=$i, track=${t.title} (ID: ${t.id}), path=$path');
+            break;
+          }
+        }
+      }
+
+      if (!matched) {
+        debugPrint('[AudioService] SYNC: No match found, keeping index $_currentTrackIndex');
+        // Если не нашли, проверяем что текущий индекс валидный
+        if (_currentTrackIndex >= _currentShuffledTracks.length) {
+          debugPrint('[AudioService] SYNC: Current index $_currentTrackIndex out of bounds, correcting to 0');
+          _currentTrackIndex = 0;
+          onTrackChanged?.call();
+        }
+      } else if (found != _currentTrackIndex) {
+        debugPrint('[AudioService] SYNC: Correcting _currentTrackIndex ${_currentTrackIndex} → ${found} to match current playing source');
+        _currentTrackIndex = found;
+        onTrackChanged?.call(); // явно уведомим UI
+      } else {
+        debugPrint('[AudioService] SYNC: Index already correct ($_currentTrackIndex)');
+      }
+    } catch (e) {
+      debugPrint('[AudioService] ERROR in syncCurrentTrackWithPlayer: $e');
+    }
   }
 }
