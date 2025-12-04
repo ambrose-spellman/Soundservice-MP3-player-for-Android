@@ -71,50 +71,43 @@ class _AuthScreenState extends State<AuthScreen> {
             backgroundColor: Colors.transparent,
             resizeToAvoidBottomInset: true,
             body: SafeArea(
-              child: SingleChildScrollView(
-                padding: EdgeInsets.only(
-                  bottom: MediaQuery.of(context).viewInsets.bottom,
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.all(24.0),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      // Логотип/Иконка
-                      SizedBox(
-                        width: 160,
-                        height: 160,
-                        child: Padding(
-                          padding: const EdgeInsets.all(16.0),
-                          child: Image.asset(
-                            'assets/icon/main_logo.png',
-                            fit: BoxFit.contain,
-                          ),
-                        ),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final keyboardHeight = MediaQuery.of(context).viewInsets.bottom;
+                  
+                  return SingleChildScrollView(
+                    padding: EdgeInsets.only(
+                      bottom: MediaQuery.of(context).viewInsets.bottom,
+                    ),
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        minHeight: constraints.maxHeight - keyboardHeight,
                       ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(24.0),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            // Заголовок
+                            const Text(
+                              'Добро пожаловать',
+                              style: TextStyle(
+                                fontSize: 28,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.white,
+                              ),
+                              textAlign: TextAlign.center,
+                            ),
 
-                      const SizedBox(height: 32),
+                            const SizedBox(height: 8),
 
-                      // Заголовок
-                      const Text(
-                        'Добро пожаловать',
-                        style: TextStyle(
-                          fontSize: 28,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.white,
-                        ),
-                        textAlign: TextAlign.center,
-                      ),
+                            const Text(
+                              'Введите код доступа для продолжения',
+                              style: TextStyle(fontSize: 16, color: Colors.white70),
+                              textAlign: TextAlign.center,
+                            ),
 
-                      const SizedBox(height: 8),
-
-                      const Text(
-                        'Введите код доступа для продолжения',
-                        style: TextStyle(fontSize: 16, color: Colors.white70),
-                        textAlign: TextAlign.center,
-                      ),
-
-                      const SizedBox(height: 48),
+                            const SizedBox(height: 48),
 
                       // Поле ввода кода с скелетоном - оранжевый цвет на 10% темнее
                       LoadingSkeleton(
@@ -166,7 +159,7 @@ class _AuthScreenState extends State<AuthScreen> {
                         child: SizedBox(
                           width: double.infinity,
                           child: ElevatedButton(
-                            onPressed: _isButtonEnabled
+                            onPressed: (_isButtonEnabled && !provider.isLoading)
                                 ? () {
                                     debugPrint(
                                       '[AuthScreen] Button pressed, code: ${_codeController.text}',
@@ -282,8 +275,11 @@ class _AuthScreenState extends State<AuthScreen> {
                         ),
                       ],
                     ],
-                  ),
-                ),
+                        ),
+                      ),
+                    ),
+                  );
+                },
               ),
             ),
           ),
@@ -295,6 +291,9 @@ class _AuthScreenState extends State<AuthScreen> {
   void _authenticate(String code) async {
     if (code.length == 6) {
       final provider = Provider.of<AppProvider>(context, listen: false);
+
+      // ВАЖНО: Устанавливаем loading сразу при нажатии, чтобы показать лоадер
+      provider.setLoading(true);
 
       // Очищаем предыдущие ошибки перед началом нового запроса
       provider.clearError();
@@ -340,6 +339,9 @@ class _AuthScreenState extends State<AuthScreen> {
 
         // Устанавливаем ошибку в провайдере только если она действительно произошла
         provider.setError(errorMessage);
+      } finally {
+        // ВАЖНО: Сбрасываем loading в любом случае (успех или ошибка)
+        provider.setLoading(false);
       }
     }
   }

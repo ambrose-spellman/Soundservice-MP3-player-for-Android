@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:just_audio/just_audio.dart';
 import '../../providers/app_provider.dart';
 import '../../constants/colors.dart';
 import '../../models/playlist.dart';
@@ -32,6 +33,13 @@ class _CurrentTrackInfoState extends State<CurrentTrackInfo> {
           return const SizedBox.shrink();
         }
 
+        // Проверяем готовность трека
+        final playerState = audioService.playerState;
+        final isTrackReady = currentTrack != null &&
+            (playerState.processingState == ProcessingState.ready ||
+                playerState.processingState == ProcessingState.completed ||
+                playerState.processingState == ProcessingState.buffering);
+
         return Flexible(
           child: SingleChildScrollView(
             child: Column(
@@ -43,6 +51,8 @@ class _CurrentTrackInfoState extends State<CurrentTrackInfo> {
                   isPlayingCommercial: isPlayingCommercial,
                   playlistName: provider.scheduleService
                       .getPlaylistNameForTrack(currentTrack.id),
+                  processingState: playerState.processingState,
+                  isTrackReady: isTrackReady,
                 ),
               ],
             ),

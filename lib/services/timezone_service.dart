@@ -1,9 +1,10 @@
-import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 class TimezoneService {
-  // Сервер находится в Астане (UTC+6)
-  static const int _serverUtcOffset = 6; // UTC+6 для Астаны
+  // Сервер находится в Алматы (UTC+5)
+  static const int _serverUtcOffset = 5; // UTC+5 для Алматы
+
+  static int get serverUtcOffset => _serverUtcOffset;
 
   // Получаем текущий часовой пояс устройства
   static int getDeviceUtcOffset() {
@@ -17,24 +18,24 @@ class TimezoneService {
     return _serverUtcOffset - deviceOffset;
   }
 
-  // Конвертируем локальное время в серверное (Астана)
+  // Конвертируем локальное время в серверное (Алматы)
   static DateTime toServerTime(DateTime localTime) {
     final difference = getTimezoneDifference();
     return localTime.add(Duration(hours: difference));
   }
 
-  // Конвертируем серверное время (Астана) в локальное
+  // Конвертируем серверное время (Алматы) в локальное
   static DateTime fromServerTime(DateTime serverTime) {
     final difference = getTimezoneDifference();
     return serverTime.subtract(Duration(hours: difference));
   }
 
-  // Получаем текущее время сервера (Астана)
+  // Получаем текущее время сервера (Алматы)
   static DateTime getServerTime() {
     return toServerTime(DateTime.now());
   }
 
-  // Проверяем, активен ли плейлист по серверному времени (Астана)
+  // Проверяем, активен ли плейлист по серверному времени (Алматы)
   static bool isPlaylistActiveByServerTime(String startTime, String endTime) {
     final serverNow = getServerTime();
     return _isTimeInRange(serverNow, startTime, endTime);

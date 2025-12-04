@@ -41,32 +41,29 @@ class AppRouter extends StatelessWidget {
   Widget build(BuildContext context) {
     return Consumer<AppProvider>(
       builder: (context, provider, child) {
-        // Ожидание ответа от сервера - показываем splash screen (ВЫСШИЙ ПРИОРИТЕТ)
-        if (provider.isWaitingForServerResponse) {
-          return const SplashScreen();
-        }
+        // Используем централизованное состояние приложения из AppProvider
+        // Это упрощает логику и устраняет дублирование кода
+        switch (provider.currentState) {
+          case AppState.initializing:
+            return const SplashScreen();
 
-        // Скелетон плеера - показываем во время загрузки треков
-        if (provider.isSkeletonLoading) {
-          return const LoadingSkeleton(
-            isLoading: true,
-            child: NavigationPanel(),
-          );
-        }
+          case AppState.downloadingInitialTracks:
+            // Во время загрузки первых треков показываем NavigationPanel
+            // с прогресс-баром (обрабатывается внутри NavigationPanel)
+            return const NavigationPanel();
 
-        // Переключение плейлистов - показываем скелетон плеера
-        if (provider.isPlaylistSwitching) {
-          return const LoadingSkeleton(
-            isLoading: true,
-            child: NavigationPanel(),
-          );
-        }
+          case AppState.loadingSkeleton:
+            return const LoadingSkeleton(
+              isLoading: true,
+              child: NavigationPanel(),
+            );
 
-        if (provider.isAuthorized) {
-          return const NavigationPanel();
-        }
+          case AppState.ready:
+            return const NavigationPanel();
 
-        return const AuthScreen();
+          case AppState.unauthorized:
+            return const AuthScreen();
+        }
       },
     );
   }

@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:just_audio/just_audio.dart';
 import '../../models/playlist.dart';
 import '../../models/cached_track.dart';
-import '../../services/cache_service.dart';
+import '../../services/cache_service.dart' hide debugPrint;
 import '../../constants/colors.dart';
 import 'dart:io';
 
@@ -12,6 +13,8 @@ class TrackInfo extends StatefulWidget {
   final double coverSize;
   final bool isPlayingCommercial;
   final String? playlistName;
+  final ProcessingState? processingState;
+  final bool isTrackReady;
 
   const TrackInfo({
     super.key,
@@ -19,6 +22,8 @@ class TrackInfo extends StatefulWidget {
     this.coverSize = 280,
     this.isPlayingCommercial = false,
     this.playlistName,
+    this.processingState,
+    this.isTrackReady = true,
   });
 
   @override
@@ -171,7 +176,17 @@ class _TrackInfoState extends State<TrackInfo> with TickerProviderStateMixin {
                   ),
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(20),
-                    child: _buildCoverWidget(),
+                    clipBehavior: Clip.antiAlias, // Улучшенное сглаживание краев
+                    child: Stack(
+                      children: [
+                        // Используем SizedBox для ограничения размера, чтобы изображение не обрезалось
+                        SizedBox(
+                          width: widget.coverSize,
+                          height: widget.coverSize,
+                          child: _buildCoverWidget(),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -179,7 +194,7 @@ class _TrackInfoState extends State<TrackInfo> with TickerProviderStateMixin {
           },
         ),
         const SizedBox(height: 24),
-        // Информация о треке с анимацией
+        // Информация о треке без лоадера/скелетона
         AnimatedBuilder(
           animation: _fadeAnimation,
           builder: (context, child) {
@@ -238,7 +253,7 @@ class _TrackInfoState extends State<TrackInfo> with TickerProviderStateMixin {
     } else if (widget.track?.coverUrl != null) {
       return CachedNetworkImage(
         imageUrl: widget.track!.coverUrl!,
-        fit: BoxFit.cover,
+        fit: BoxFit.contain, // Изменено с cover на contain, чтобы изображение не обрезалось
         placeholder: (context, url) => _loadingPlaceholder(),
         errorWidget: (context, url, error) {
           print('[TrackInfo] Error loading network cover: $error');
@@ -255,7 +270,7 @@ class _TrackInfoState extends State<TrackInfo> with TickerProviderStateMixin {
     if (path.startsWith('assets/')) {
       return Image.asset(
         path,
-        fit: BoxFit.cover,
+        fit: BoxFit.contain, // Изменено с cover на contain, чтобы изображение не обрезалось
         errorBuilder: (context, error, stackTrace) {
           print('[TrackInfo] Error loading asset cover: $error');
           return _fallbackCover();
@@ -265,7 +280,7 @@ class _TrackInfoState extends State<TrackInfo> with TickerProviderStateMixin {
       // Локальный файл
       return Image.file(
         File(path),
-        fit: BoxFit.cover,
+        fit: BoxFit.contain, // Изменено с cover на contain, чтобы изображение не обрезалось
         errorBuilder: (context, error, stackTrace) {
           print('[TrackInfo] Error loading local cover: $error');
           return _fallbackCover();

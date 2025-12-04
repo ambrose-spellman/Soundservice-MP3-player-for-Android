@@ -9,8 +9,7 @@ import 'dart:convert';
 import '../models/commercial.dart';
 import 'api_service.dart';
 import '../exceptions/api_exceptions.dart';
-
-// Удалено: класс CommercialEvent - больше не используется
+import 'timezone_service.dart';
 
 class CommercialService extends ChangeNotifier {
   final ApiService _apiService = ApiService();
@@ -18,11 +17,16 @@ class CommercialService extends ChangeNotifier {
   Timer? _checkTimer;
   String? _authCode; // Сохраняем код авторизации для запросов
 
-  // Удалено: событийная система рекламы (заменена на простой периодический таймер)
-
   // Очередь рекламных слотов для обработки пересекающихся времен
   List<Commercial> _commercialQueue = [];
   bool _isPlayingCommercials = false;
+
+  // Счетчик времени последнего проигрывания рекламы (по имени рекламы)
+  // Ключ: имя рекламы, Значение: DateTime последнего проигрывания
+  Map<String, DateTime> _lastPlayTime = {};
+
+  // Callback для получения синхронизированного времени (NTP)
+  DateTime Function()? getNowSynced;
 
   // Callback для уведомления о необходимости проиграть рекламу
   Future<void> Function(List<CommercialTrack>, String commercialName)?
@@ -32,6 +36,27 @@ class CommercialService extends ChangeNotifier {
   void Function()? onUnauthorized;
 
   List<Commercial> get commercials => _commercials;
+
+  DateTime _getSyncedTime({bool log = false}) {
+    final localTime = DateTime.now();
+    if (getNowSynced != null) {
+      final serverTime = getNowSynced!();
+      if (log) {
+        debugPrint(
+          '[CommercialService] Synced time via ScheduleService: local=$localTime, server=$serverTime',
+        );
+      }
+      return serverTime;
+    }
+
+    final fallback = TimezoneService.toServerTime(localTime);
+    if (log) {
+      debugPrint(
+        '[CommercialService] Synced time via TimezoneService fallback: local=$localTime, server=$fallback',
+      );
+    }
+    return fallback;
+  }
 
   /// Запуск таймера проверки рекламы (вызывается после готовности плеера)
   void startTimer() {
@@ -52,15 +77,41 @@ class CommercialService extends ChangeNotifier {
     // Сохраняем код авторизации
     _authCode = code;
 
-    // Загружаем из кеша
+    // Загружаем из кеша (включая время последнего проигрывания)
     await _loadFromCache();
 
     // Загружаем с сервера
     await loadCommercials(code);
 
-    // НЕ запускаем таймер сразу - он будет запущен после готовности плеера
+    // ВАЖНО: Загружаем время последнего проигрывания, если оно не было загружено из кеша
+    if (_lastPlayTime.isEmpty) {
+      await _loadLastPlayTimes();
+    }
+
+    // ВАЖНО: Скачиваем рекламу в фоне сразу после инициализации
+    // (loadCommercials уже запускает скачивание, но на всякий случай запускаем еще раз)
+    if (_commercials.isNotEmpty) {
+      debugPrint(
+        '[CommercialService] Starting background download of commercials after initialization...',
+      );
+      _downloadAllCommercials().catchError((e) {
+        debugPrint(
+          '[CommercialService] Error downloading commercials in background: $e',
+        );
+      });
+    } else {
+      // Если реклама пустая после загрузки, таймер не запустится
+      debugPrint(
+        '[CommercialService] No commercials available after initialization',
+      );
+    }
+
+    // ВАЖНО: Таймер будет запущен:
+    // 1. В loadCommercials() после загрузки с сервера
+    // 2. В _downloadAllCommercials() после скачивания
+    // 3. В startTimer() если вызывается извне
     debugPrint(
-      '[CommercialService] Initialized with ${_commercials.length} commercials (timer will start when player is ready)',
+      '[CommercialService] Initialized with ${_commercials.length} commercials',
     );
   }
 
@@ -82,11 +133,18 @@ class CommercialService extends ChangeNotifier {
       // Сохраняем в кеш
       await _saveToCache();
 
-      // Улучшено: всегда пробуем стартовать таймер после загрузки commercial'ов — он сам не стартует если _commercials.isEmpty
+      // ВАЖНО: Скачиваем рекламу в фоне сразу после загрузки с сервера
+      // Таймер запустится автоматически после скачивания в _downloadAllCommercials()
       debugPrint(
-        '[CommercialService] Always trying to start periodic timer after commercials load (auto/reload)...',
+        '[CommercialService] Starting background download of commercials after load...',
       );
-      _startPeriodicCheckTimer();
+      _downloadAllCommercials().catchError((e) {
+        debugPrint(
+          '[CommercialService] Error downloading commercials in background: $e',
+        );
+        // Если скачивание не удалось, все равно запускаем таймер для проверки расписания
+        _startPeriodicCheckTimer();
+      });
 
       notifyListeners();
     } catch (e) {
@@ -306,6 +364,9 @@ class CommercialService extends ChangeNotifier {
         // Обновляем локальные пути для треков
         await _updateLocalPaths();
 
+        // Загружаем время последнего проигрывания
+        await _loadLastPlayTimes();
+
         // НЕ запускаем таймер здесь - он будет запущен через startTimer() если нужно
         debugPrint(
           '[CommercialService] Commercials loaded from cache, timer will be started manually if needed',
@@ -385,22 +446,23 @@ class CommercialService extends ChangeNotifier {
 
   /// Скачивание всех рекламных треков в фоне
   Future<void> _downloadAllCommercials() async {
-    debugPrint(
-      '[CommercialService] Starting background download of all commercials...',
-    );
-
     for (Commercial commercial in _commercials) {
       for (CommercialTrack track in commercial.tracks) {
         await _downloadCommercialTrack(track);
+        // Обновляем локальные пути и прогресс после каждого трека
+        await _updateLocalPaths();
+        notifyListeners();
       }
     }
 
-    debugPrint('[CommercialService] Finished downloading all commercials');
-
-    // Обновляем локальные пути после скачивания
-    await _updateLocalPaths();
     await _saveToCache();
-    notifyListeners();
+
+    // ВАЖНО: Запускаем таймер проверки после скачивания рекламы
+    // _startPeriodicCheckTimer() сам отменяет предыдущий таймер, если он есть
+    debugPrint(
+      '[CommercialService] Starting timer after downloading commercials',
+    );
+    _startPeriodicCheckTimer();
   }
 
   /// Скачивание одного рекламного трека
@@ -455,11 +517,6 @@ class CommercialService extends ChangeNotifier {
     }
   }
 
-  // Удалено: _calculateCommercialEvents() - заменено на простой периодический таймер
-
-  // Удалено: методы событийной системы (_getCommercialStartEvents, _isDateInRange, _parseDate)
-  // Теперь используется только периодический таймер каждую минуту
-
   /// Запуск периодического таймера проверки рекламы
   void _startPeriodicCheckTimer() {
     _checkTimer?.cancel();
@@ -483,7 +540,8 @@ class CommercialService extends ChangeNotifier {
 
   /// Проверка и воспроизведение рекламы по расписанию
   Future<void> _checkAndPlayCommercials() async {
-    final now = DateTime.now();
+    // ВАЖНО: Используем синхронизированное время (NTP) вместо локального времени телефона
+    final now = _getSyncedTime(log: true);
     debugPrint(
       '[CommercialService] ===== PERIODIC COMMERCIAL CHECK STARTED =====',
     );
@@ -503,10 +561,11 @@ class CommercialService extends ChangeNotifier {
       return;
     }
 
-    // ========== НОВАЯ ЛОГИКА: ЗАПРОС НА СЕРВЕР ==========
     // Получаем актуальные данные с сервера
     if (_authCode != null) {
       await _updateCommercialsFromServer(_authCode!);
+      // Обновляем локальные пути после обновления с сервера
+      await _updateLocalPaths();
     } else {
       debugPrint('[CommercialService] No auth code, using cached commercials');
       // Если нет кода авторизации, прекращаем проверку
@@ -529,23 +588,52 @@ class CommercialService extends ChangeNotifier {
     final commercialsToPlay = <Commercial>[];
 
     for (final commercial in _commercials) {
-      debugPrint('[CommercialService] Checking commercial: ${commercial.name}');
-      debugPrint('[CommercialService] - live: ${commercial.live}');
-      debugPrint(
-        '[CommercialService] - isActiveAt(now): ${commercial.isActiveAt(now)}',
-      );
-      debugPrint(
-        '[CommercialService] - shouldPlayAt(now): ${commercial.shouldPlayAt(now)}',
-      );
-
       if (commercial.shouldPlayAt(now)) {
-        debugPrint(
-          '[CommercialService] Commercial "${commercial.name}" should play now (periodic check)',
-        );
+        // ВАЖНО: Проверяем, не проигрывали ли мы эту рекламу недавно
+        // чтобы избежать повторного проигрывания в том же периоде
+        final lastPlayTime = _lastPlayTime[commercial.name];
+        if (lastPlayTime != null) {
+          // Если есть период, проверяем, прошло ли достаточно времени
+          if (commercial.period > 0) {
+            final timeSinceLastPlay = now.difference(lastPlayTime);
+            final periodDuration = Duration(minutes: commercial.period);
+
+            // Если прошло меньше периода, пропускаем эту рекламу
+            if (timeSinceLastPlay < periodDuration) {
+              debugPrint(
+                '[CommercialService] Skipping "${commercial.name}": played ${timeSinceLastPlay.inMinutes} minutes ago, period is ${commercial.period} minutes',
+              );
+              continue;
+            }
+          } else {
+            // Если нет периода, но есть точные времена, проверяем, не проигрывали ли сегодня
+            final today = DateTime(now.year, now.month, now.day);
+            final lastPlayDay = DateTime(
+              lastPlayTime.year,
+              lastPlayTime.month,
+              lastPlayTime.day,
+            );
+
+            if (today == lastPlayDay && commercial.times.isNotEmpty) {
+              // Если проигрывали сегодня и это точное время, пропускаем
+              final currentMinutes = now.hour * 60 + now.minute;
+              final lastPlayMinutes =
+                  lastPlayTime.hour * 60 + lastPlayTime.minute;
+
+              // Если это то же самое время (в пределах минуты), пропускаем
+              if ((currentMinutes - lastPlayMinutes).abs() < 2) {
+                debugPrint(
+                  '[CommercialService] Skipping "${commercial.name}": already played at this exact time today',
+                );
+                continue;
+              }
+            }
+          }
+        }
+
         commercialsToPlay.add(commercial);
-      } else {
         debugPrint(
-          '[CommercialService] Commercial "${commercial.name}" should NOT play now',
+          '[CommercialService] Commercial "${commercial.name}" will be played',
         );
       }
     }
@@ -583,8 +671,6 @@ class CommercialService extends ChangeNotifier {
     );
   }
 
-  // Удалено: _startCommercialEventTimer() и _handleCommercialEvent() - заменено на простой периодический таймер
-
   /// Запуск воспроизведения рекламы
   Future<void> _triggerCommercialPlayback(Commercial commercial) async {
     debugPrint(
@@ -615,13 +701,7 @@ class CommercialService extends ChangeNotifier {
 
       // Проверяем, установлен ли callback
       if (onCommercialShouldPlay != null) {
-        debugPrint('[CommercialService] Callback is set, calling it...');
         await onCommercialShouldPlay?.call(tracksToPlay, commercial.name);
-        debugPrint('[CommercialService] Callback completed');
-      } else {
-        debugPrint(
-          '[CommercialService] ERROR: No callback set for commercial playback!',
-        );
       }
     } else {
       debugPrint(
@@ -712,7 +792,14 @@ class CommercialService extends ChangeNotifier {
 
         await _triggerCommercialPlayback(commercial);
 
-        // Пауза между рекламными блоками убрана
+        // ВАЖНО: Сохраняем время проигрывания рекламы (используем синхронизированное время)
+        _lastPlayTime[commercial.name] = _getSyncedTime();
+        debugPrint(
+          '[CommercialService] Saved play time for "${commercial.name}": ${_lastPlayTime[commercial.name]}',
+        );
+
+        // Сохраняем в SharedPreferences для персистентности
+        await _saveLastPlayTimes();
       }
     } catch (e) {
       debugPrint('[CommercialService] Error processing commercial queue: $e');
@@ -756,7 +843,8 @@ class CommercialService extends ChangeNotifier {
   /// Получить следующее время проигрывания любой рекламы
   DateTime? getNextCommercialTime() {
     DateTime? nextTime;
-    final now = DateTime.now();
+    // ВАЖНО: Используем синхронизированное время (NTP) вместо локального времени телефона
+    final now = _getSyncedTime();
 
     for (Commercial commercial in _commercials) {
       final commercialNextTime = commercial.getNextPlayTime(now);
@@ -803,8 +891,12 @@ class CommercialService extends ChangeNotifier {
 
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove('cached_commercials');
+      await prefs.remove(
+        'commercial_last_play_times',
+      ); // Очищаем счетчик рекламы
 
       _commercials = [];
+      _lastPlayTime.clear(); // Очищаем счетчик в памяти
       _authCode = null; // Очищаем код авторизации
 
       // Останавливаем таймер
@@ -814,6 +906,57 @@ class CommercialService extends ChangeNotifier {
       notifyListeners();
     } catch (e) {
       debugPrint('[CommercialService] Error clearing cache: $e');
+    }
+  }
+
+  /// Сохранение времени последнего проигрывания рекламы
+  Future<void> _saveLastPlayTimes() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final Map<String, String> playTimesMap = {};
+
+      _lastPlayTime.forEach((name, dateTime) {
+        playTimesMap[name] = dateTime.toIso8601String();
+      });
+
+      await prefs.setString(
+        'commercial_last_play_times',
+        jsonEncode(playTimesMap),
+      );
+      debugPrint(
+        '[CommercialService] Saved ${_lastPlayTime.length} commercial play times',
+      );
+    } catch (e) {
+      debugPrint('[CommercialService] Error saving last play times: $e');
+    }
+  }
+
+  /// Загрузка времени последнего проигрывания рекламы
+  Future<void> _loadLastPlayTimes() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final playTimesJson = prefs.getString('commercial_last_play_times');
+
+      if (playTimesJson != null) {
+        final Map<String, dynamic> playTimesMap = jsonDecode(playTimesJson);
+        _lastPlayTime.clear();
+
+        playTimesMap.forEach((name, dateTimeString) {
+          try {
+            _lastPlayTime[name] = DateTime.parse(dateTimeString);
+          } catch (e) {
+            debugPrint(
+              '[CommercialService] Error parsing play time for "$name": $e',
+            );
+          }
+        });
+
+        debugPrint(
+          '[CommercialService] Loaded ${_lastPlayTime.length} commercial play times',
+        );
+      }
+    } catch (e) {
+      debugPrint('[CommercialService] Error loading last play times: $e');
     }
   }
 

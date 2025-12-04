@@ -1,8 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:provider/provider.dart';
 import '../constants/colors.dart';
-import '../providers/app_provider.dart';
 import 'player_screen.dart';
 import 'profile_screen.dart';
 

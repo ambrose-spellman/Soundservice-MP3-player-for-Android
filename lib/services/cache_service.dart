@@ -5,9 +5,17 @@ import 'package:path/path.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart'; // Добавляем этот импорт
+import 'package:flutter/foundation.dart' as foundation; // Добавляем этот импорт
 import '../models/playlist.dart';
 import '../models/cached_track.dart';
+
+const bool _cacheServiceLogsEnabled = false;
+
+void debugPrint(String? message, {int? wrapWidth}) {
+  if (_cacheServiceLogsEnabled) {
+    foundation.debugPrint(message, wrapWidth: wrapWidth);
+  }
+}
 
 class CacheService {
   static Database? _database;
@@ -110,8 +118,32 @@ class CacheService {
   }
 
   Future<void> clearCache() async {
+    // Очищаем базу данных
     final db = await database;
     await db.delete(_tableName);
+    
+    // ВАЖНО: Удаляем все физические файлы треков из кеша
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      
+      // Удаляем новую структуру кеша (track_cache)
+      final trackCacheDir = Directory(join(dir.path, 'track_cache'));
+      if (await trackCacheDir.exists()) {
+        await trackCacheDir.delete(recursive: true);
+        debugPrint('[CacheService] Track cache directory deleted');
+      }
+      
+      // Удаляем старую структуру кеша (audio_cache) для совместимости
+      final audioCacheDir = Directory(join(dir.path, 'audio_cache'));
+      if (await audioCacheDir.exists()) {
+        await audioCacheDir.delete(recursive: true);
+        debugPrint('[CacheService] Audio cache directory deleted');
+      }
+      
+      debugPrint('[CacheService] All cached files deleted successfully');
+    } catch (e) {
+      debugPrint('[CacheService] Error deleting cached files: $e');
+    }
   }
 
   String _tracksToJson(List<Track> tracks) {

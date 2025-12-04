@@ -125,12 +125,12 @@ class ApiService {
       );
 
       // Для отладки
-      debugPrint('[ApiService] Response Status: ${response.statusCode}');
-      debugPrint('[ApiService] Response Headers: ${response.headers}');
-      debugPrint('[ApiService] Response Data: ${response.data}');
-      debugPrint(
-        '[ApiService] Response Data Type: ${response.data.runtimeType}',
-      );
+      // debugPrint('[ApiService] Response Status: ${response.statusCode}');
+      // debugPrint('[ApiService] Response Headers: ${response.headers}');
+      // debugPrint('[ApiService] Response Data: ${response.data}');
+      // debugPrint(
+      //   '[ApiService] Response Data Type: ${response.data.runtimeType}',
+      // );
 
       // Дополнительное логирование для диагностики ошибок авторизации
       if (response.data is Map && response.data['error'] != null) {
@@ -159,7 +159,7 @@ class ApiService {
           debugPrint(
             '[ApiService] Unauthorized error in response body - triggering logout',
           );
-          debugPrint('[ApiService] Full response data: $data');
+          // debugPrint('[ApiService] Full response data: $data');
           if (checkAuth) {
             onUnauthorized?.call();
             throw UnauthorizedException(
@@ -259,10 +259,10 @@ class ApiService {
         queryParameters: {'code': code},
       );
 
-      debugPrint(
-        '[ApiService] Commercials Response Status: ${response.statusCode}',
-      );
-      debugPrint('[ApiService] Commercials Response Data: ${response.data}');
+      // debugPrint(
+      //   '[ApiService] Commercials Response Status: ${response.statusCode}',
+      // );
+      // debugPrint('[ApiService] Commercials Response Data: ${response.data}');
 
       // Дополнительное логирование для диагностики ошибок авторизации
       if (response.data is Map && response.data['error'] != null) {

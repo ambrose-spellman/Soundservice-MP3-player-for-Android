@@ -32,11 +32,14 @@ class PlayPauseButton extends StatelessWidget {
 
             // Проверяем готовность активного плейлиста
             final currentPlaylist = provider.currentPlaylist;
+            final audioPlaylist = audioService.currentPlaylist;
+            
+            // Для мега-плейлиста используем ID = -1, для обычных - ID плейлиста
+            final playlistId = audioPlaylist?.id ?? currentPlaylist?.id ?? -1;
+            
             final isPlaylistReady =
-                currentPlaylist != null &&
-                provider.scheduleService.isPlaylistReadyToPlay(
-                  currentPlaylist.id,
-                );
+                (currentPlaylist != null || audioPlaylist != null) &&
+                provider.scheduleService.isPlaylistReadyToPlay(playlistId);
 
             // Проверяем есть ли текущий трек
             final hasCurrentTrack = audioService.currentTrack != null;
