@@ -19,15 +19,6 @@ enum LoadingStage {
   ready, // Готово, показываем плеер
 }
 
-// Общее состояние приложения для управления UI
-enum AppState {
-  initializing, // Ожидание ответа сервера (splash screen)
-  downloadingInitialTracks, // Загрузка первых треков (с прогресс-баром)
-  loadingSkeleton, // Переключение плейлиста или другие фоновые загрузки
-  ready, // Приложение готово к работе
-  unauthorized, // Не авторизован
-}
-
 class AppProvider extends ChangeNotifier {
   final CommercialService _commercialService = CommercialService();
   late final ScheduleService _scheduleService;
@@ -158,6 +149,27 @@ class AppProvider extends ChangeNotifier {
         _isLoadingFirstTracks = false;
       }
 
+      // ВАЖНО: Скрываем skeleton когда плеер готов и идет воспроизведение
+      final audioService = _scheduleService.audioService;
+      if (_isSkeletonLoading && audioService.playing) {
+        final playerState = audioService.playerState;
+        final isTrackReady = audioService.currentTrack != null &&
+            (playerState.processingState == ProcessingState.ready ||
+                playerState.processingState == ProcessingState.buffering);
+        
+        if (isTrackReady) {
+          _isSkeletonLoading = false;
+          _setLoading(false);
+          if (_skeletonStartTime != null) {
+            final skeletonDuration = DateTime.now().difference(_skeletonStartTime!);
+            debugPrint(
+              '[AppProvider] 🦴 SKELETON SCREEN ENDED (player ready and playing) - Duration: ${skeletonDuration.inMilliseconds}ms',
+            );
+            _skeletonStartTime = null;
+          }
+        }
+      }
+
       final stageHidden = _hideDownloadingTracksStageIfReady(
         'track changed callback',
       );
@@ -204,6 +216,50 @@ class AppProvider extends ChangeNotifier {
         }
       }
     });
+
+    // Устанавливаем callback для уведомления о переключении плейлиста по расписанию
+    _scheduleService.onPlaylistSwitchedBySchedule = () {
+      debugPrint('[AppProvider] onPlaylistSwitchedBySchedule callback STARTED');
+      try {
+        // Показываем skeleton при переключении плейлиста по расписанию
+        if (!_isSkeletonLoading) {
+          _isSkeletonLoading = true;
+          _skeletonStartTime = DateTime.now();
+          debugPrint(
+            '[AppProvider] 🦴 SKELETON SCREEN STARTED (playlist switch by schedule) at $_skeletonStartTime',
+          );
+          notifyListeners();
+          
+          // Скрываем skeleton через 2 секунды после переключения или когда трек начнет играть
+          Timer(const Duration(seconds: 2), () {
+            final audioService = _scheduleService.audioService;
+            if (_isSkeletonLoading && audioService.playing) {
+              final playerState = audioService.playerState;
+              final isTrackReady = audioService.currentTrack != null &&
+                  (playerState.processingState == ProcessingState.ready ||
+                      playerState.processingState == ProcessingState.buffering);
+              
+              if (isTrackReady) {
+                _isSkeletonLoading = false;
+                _setLoading(false);
+                if (_skeletonStartTime != null) {
+                  final skeletonDuration = DateTime.now().difference(_skeletonStartTime!);
+                  debugPrint(
+                    '[AppProvider] 🦴 SKELETON SCREEN ENDED (playlist switch, player ready) - Duration: ${skeletonDuration.inMilliseconds}ms',
+                  );
+                  _skeletonStartTime = null;
+                }
+                notifyListeners();
+              }
+            }
+          });
+        }
+      } catch (e) {
+        debugPrint(
+          '[AppProvider] Error in onPlaylistSwitchedBySchedule callback: $e',
+        );
+      }
+    };
 
     // Устанавливаем callback для уведомления о готовности плейлиста с 2 треками
     _scheduleService.onPlaylistReadyWithTwoTracks = () {
@@ -307,8 +363,9 @@ class AppProvider extends ChangeNotifier {
         // Отменяем таймер ожидания загрузки треков
         _trackLoadingTimer?.cancel();
 
-        // Скрываем скелетон только если он был показан
-        if (_isSkeletonLoading) {
+        // Скрываем скелетон только если он был показан при начальной загрузке
+        // ВАЖНО: При переключении плейлиста по расписанию skeleton скрывается отдельно
+        if (_isSkeletonLoading && _isInitialLoading) {
           _isSkeletonLoading = false;
           _setLoading(false);
 
@@ -317,8 +374,9 @@ class AppProvider extends ChangeNotifier {
               _skeletonStartTime!,
             );
             debugPrint(
-              '[AppProvider] 🦴 SKELETON SCREEN ENDED - Duration: ${skeletonDuration.inMilliseconds}ms (${(skeletonDuration.inMilliseconds / 1000).toStringAsFixed(1)}s)',
+              '[AppProvider] 🦴 SKELETON SCREEN ENDED (initial loading) - Duration: ${skeletonDuration.inMilliseconds}ms (${(skeletonDuration.inMilliseconds / 1000).toStringAsFixed(1)}s)',
             );
+            _skeletonStartTime = null;
           }
         }
 
@@ -694,10 +752,24 @@ class AppProvider extends ChangeNotifier {
       }
     } else if (!hasActivePlaylists && _playlists.isNotEmpty) {
       // Если есть плейлисты с сервера, но нет активных - это нормально
+      final wasNoActivePlaylists = _hasNoActivePlaylists;
       _hasNoActivePlaylists = true;
       debugPrint(
         '[AppProvider] No active playlists by schedule - setting no active playlists flag',
       );
+      
+      // ВАЖНО: Скрываем skeleton когда показалось, что нет активных плейлистов
+      if (!wasNoActivePlaylists && _isSkeletonLoading) {
+        _isSkeletonLoading = false;
+        _setLoading(false);
+        if (_skeletonStartTime != null) {
+          final skeletonDuration = DateTime.now().difference(_skeletonStartTime!);
+          debugPrint(
+            '[AppProvider] 🦴 SKELETON SCREEN ENDED (no active playlists shown) - Duration: ${skeletonDuration.inMilliseconds}ms',
+          );
+          _skeletonStartTime = null;
+        }
+      }
     } else if (hasActivePlaylists && !hasEnoughTracks) {
       // Если есть активные плейлисты, но еще нет треков - не сбрасываем флаг
       // чтобы не показывать схлопнутый плеер
@@ -1093,37 +1165,6 @@ class AppProvider extends ChangeNotifier {
   bool get isWaitingForServerResponse => _isWaitingForServerResponse;
   LoadingStage get currentLoadingStage => _currentLoadingStage;
 
-  // Определение текущего состояния приложения для управления UI
-  // Централизует логику отображения, которая раньше была в AppRouter
-  AppState get currentState {
-    // Ожидание ответа от сервера - показываем splash screen (ВЫСШИЙ ПРИОРИТЕТ)
-    // НО если уже началось скачивание первых треков, показываем экран с прогресс-баром
-    if (_isWaitingForServerResponse &&
-        !(_currentLoadingStage == LoadingStage.downloadingTracks &&
-            _isLoadingFirstTracks)) {
-      return AppState.initializing;
-    }
-
-    // Загрузка первых треков с прогресс-баром
-    if (_currentLoadingStage == LoadingStage.downloadingTracks &&
-        _isLoadingFirstTracks) {
-      return AppState.downloadingInitialTracks;
-    }
-
-    // Скелетон плеера - показываем во время загрузки треков или переключения плейлистов
-    if (_isSkeletonLoading || _isPlaylistSwitching) {
-      return AppState.loadingSkeleton;
-    }
-
-    // Не авторизован
-    if (!_isAuthorized) {
-      return AppState.unauthorized;
-    }
-
-    // Приложение готово к работе
-    return AppState.ready;
-  }
-
   // Получение количества треков в мега-плейлисте (для проверки возможности добавления в черный список)
   int get megaPlaylistTracksCount {
     return _scheduleService.megaPlaylistTracks.length;
@@ -1470,7 +1511,28 @@ class AppProvider extends ChangeNotifier {
     // Очищаем все ошибки при инициализации
     _clearError();
 
-    _isAuthorized = false; // Инициализируем авторизацию как false
+    // ВАЖНО: Проверяем сохраненный код ДО установки _isAuthorized = false
+    // чтобы не показывать экран авторизации, если код есть
+    final prefs = await SharedPreferences.getInstance();
+    final savedCode = prefs.getString('auth_code');
+    
+    if (savedCode != null) {
+      // Есть сохраненный код - временно устанавливаем авторизацию как true
+      // и включаем splash screen, чтобы не показывать экран авторизации во время проверки
+      _isAuthorized = true;
+      _isWaitingForServerResponse = true;
+      _splashStartTime = DateTime.now();
+      debugPrint('[AppProvider] Found saved code, temporarily setting isAuthorized = true and showing splash screen');
+      debugPrint(
+        '[AppProvider] 🚀 SPLASH SCREEN STARTED (initialize) at $_splashStartTime',
+      );
+      notifyListeners(); // Уведомляем UI, чтобы показать splash screen вместо auth screen
+    } else {
+      // Нет сохраненного кода - показываем экран авторизации
+      _isAuthorized = false;
+      debugPrint('[AppProvider] No saved code, setting isAuthorized = false');
+    }
+    
     _isInitialLoading = true;
 
     debugPrint('[AppProvider] Starting initialization...');
@@ -1666,6 +1728,16 @@ class AppProvider extends ChangeNotifier {
         _isLoadingFirstTracks = true;
         _firstTracksDownloaded = 0;
         _firstTracksTotal = 2;
+        
+        // Показываем skeleton при инициализации плеера
+        if (!_isSkeletonLoading) {
+          _isSkeletonLoading = true;
+          _skeletonStartTime = DateTime.now();
+          debugPrint(
+            '[AppProvider] 🦴 SKELETON SCREEN STARTED (initialization) at $_skeletonStartTime',
+          );
+        }
+        
         debugPrint(
           '[AppProvider] 🎯 STAGE: Downloading first tracks (showing BEFORE initialize)...',
         );
@@ -1880,6 +1952,18 @@ class AppProvider extends ChangeNotifier {
       _currentLoadingStage = LoadingStage.none;
       _isLoadingFirstTracks = false;
       _firstTracksDownloaded = _firstTracksTotal;
+    }
+
+    // Показываем skeleton при загрузке первых треков после авторизации
+    if (_isInitialLoading && !_scheduleService.audioService.playing) {
+      if (!_isSkeletonLoading) {
+        _isSkeletonLoading = true;
+        _skeletonStartTime = DateTime.now();
+        debugPrint(
+          '[AppProvider] 🦴 SKELETON SCREEN STARTED (first tracks loading) at $_skeletonStartTime',
+        );
+        notifyListeners();
+      }
     }
 
     // Находим и устанавливаем плейлист (это инициирует скачивание, если нужно)
@@ -2932,77 +3016,11 @@ class AppProvider extends ChangeNotifier {
     );
 
     if (force != null) {
-      // Показываем скелетон переключения
-      _isPlaylistSwitching = true;
-      notifyListeners();
-
-      // Запускаем таймер для скелетона переключения на 2 секунды
-      _switchingTimer?.cancel();
-      _switchingTimer = Timer(const Duration(seconds: 2), () {
-        _isPlaylistSwitching = false;
-        debugPrint('[AppProvider] Playlist switching timeout after 2 seconds');
-        notifyListeners();
-      });
-
-      // Принудительно переключаемся на выбранный плейлист
-      // Переключение по расписанию
-
-      debugPrint('[AppProvider] User selected playlist: ${force.name}');
-
-      try {
-        // Проверяем готовность плейлиста
-        final isReady = _scheduleService.isPlaylistReadyToPlay(force.id);
-        final downloadedCount = _scheduleService.getPlaylistDownloadedCount(
-          force.id,
-        );
-
-        debugPrint(
-          '[AppProvider] Playlist readiness: $isReady, downloaded: $downloadedCount',
-        );
-
-        if (isReady) {
-          // Плейлист готов - устанавливаем и начинаем воспроизведение
-          debugPrint(
-            '[AppProvider] Playlist is ready, setting in audio service',
-          );
-          await _scheduleService.audioService.setPlaylist(force);
-
-          // Сбрасываем лоадер, так как плейлист уже готов
-          _setLoading(false);
-
-          await _scheduleService.audioService.play();
-        } else {
-          // Плейлист не готов - начинаем прогрессивное скачивание
-          debugPrint(
-            '[AppProvider] Playlist not ready, starting progressive download',
-          );
-
-          // Устанавливаем плейлист в аудиосервис (для отображения информации)
-          await _scheduleService.audioService.setPlaylist(force);
-
-          // Показываем лоадер загрузки треков
-          _setLoading(true);
-
-          // Начинаем прогрессивное скачивание
-          await _scheduleService.startProgressiveDownload(force);
-
-          // Если есть хотя бы один скачанный трек, начинаем воспроизведение
-          if (downloadedCount > 2) {
-            debugPrint('[AppProvider] Starting playback with available tracks');
-            await _scheduleService.audioService.play();
-          }
-        }
-
-        // Отменяем таймер переключения
-        _switchingTimer?.cancel();
-        _isPlaylistSwitching = false;
-        notifyListeners();
-      } catch (e) {
-        debugPrint('[AppProvider] Error switching playlist: $e');
-        _switchingTimer?.cancel();
-        _isPlaylistSwitching = false;
-        notifyListeners();
-      }
+      // Ручное переключение плейлиста убрано - плейлисты переключаются только по расписанию
+      debugPrint(
+        '[AppProvider] Manual playlist switching is disabled - playlists switch only by schedule',
+      );
+      return;
     } else {
       // Автоматическое обновление только если пользователь не выбрал плейлист
       // Убрана проверка пользовательского выбора - плейлисты переключаются только по расписанию

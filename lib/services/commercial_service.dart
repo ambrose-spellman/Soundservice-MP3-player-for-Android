@@ -589,24 +589,9 @@ class CommercialService extends ChangeNotifier {
 
     for (final commercial in _commercials) {
       if (commercial.shouldPlayAt(now)) {
-        // ВАЖНО: Проверяем, не проигрывали ли мы эту рекламу недавно
-        // чтобы избежать повторного проигрывания в том же периоде
+        // ВАЖНО: Проверяем повторы, но не блокируем разные точные времена в один день
         final lastPlayTime = _lastPlayTime[commercial.name];
         if (lastPlayTime != null) {
-          // Если есть период, проверяем, прошло ли достаточно времени
-          if (commercial.period > 0) {
-            final timeSinceLastPlay = now.difference(lastPlayTime);
-            final periodDuration = Duration(minutes: commercial.period);
-
-            // Если прошло меньше периода, пропускаем эту рекламу
-            if (timeSinceLastPlay < periodDuration) {
-              debugPrint(
-                '[CommercialService] Skipping "${commercial.name}": played ${timeSinceLastPlay.inMinutes} minutes ago, period is ${commercial.period} minutes',
-              );
-              continue;
-            }
-          } else {
-            // Если нет периода, но есть точные времена, проверяем, не проигрывали ли сегодня
             final today = DateTime(now.year, now.month, now.day);
             final lastPlayDay = DateTime(
               lastPlayTime.year,
@@ -614,19 +599,31 @@ class CommercialService extends ChangeNotifier {
               lastPlayTime.day,
             );
 
-            if (today == lastPlayDay && commercial.times.isNotEmpty) {
-              // Если проигрывали сегодня и это точное время, пропускаем
               final currentMinutes = now.hour * 60 + now.minute;
-              final lastPlayMinutes =
-                  lastPlayTime.hour * 60 + lastPlayTime.minute;
+          final lastPlayMinutes = lastPlayTime.hour * 60 + lastPlayTime.minute;
 
-              // Если это то же самое время (в пределах минуты), пропускаем
-              if ((currentMinutes - lastPlayMinutes).abs() < 2) {
+          // 1) Если заданы точные времена (times не пустой):
+          //    Разрешаем проигрывать разные слоты даже если период установлен.
+          //    Блокируем только повтор в ту же минуту.
+          if (commercial.times.isNotEmpty) {
+            if (today == lastPlayDay &&
+                (currentMinutes - lastPlayMinutes).abs() < 1) {
                 debugPrint(
-                  '[CommercialService] Skipping "${commercial.name}": already played at this exact time today',
+                '[CommercialService] Skipping "${commercial.name}": already played this exact minute',
                 );
                 continue;
               }
+          }
+          // 2) Если times пустой, используем периодичность (period)
+          else if (commercial.period > 0) {
+            final timeSinceLastPlay = now.difference(lastPlayTime);
+            final periodDuration = Duration(minutes: commercial.period);
+
+            if (timeSinceLastPlay < periodDuration) {
+              debugPrint(
+                '[CommercialService] Skipping "${commercial.name}": played ${timeSinceLastPlay.inMinutes} minutes ago, period is ${commercial.period} minutes',
+              );
+              continue;
             }
           }
         }
@@ -671,82 +668,6 @@ class CommercialService extends ChangeNotifier {
     );
   }
 
-  /// Запуск воспроизведения рекламы
-  Future<void> _triggerCommercialPlayback(Commercial commercial) async {
-    debugPrint(
-      '[CommercialService] Triggering commercial playback: ${commercial.name}',
-    );
-
-    // Получаем все треки рекламы, которые скачаны локально
-    List<CommercialTrack> tracksToPlay = commercial.tracks
-        .where((track) => track.localPath != null)
-        .toList();
-
-    debugPrint(
-      '[CommercialService] Commercial "${commercial.name}" has ${commercial.tracks.length} total tracks, ${tracksToPlay.length} local tracks',
-    );
-
-    if (tracksToPlay.isNotEmpty) {
-      debugPrint(
-        '[CommercialService] Playing ${tracksToPlay.length} commercial tracks for ${commercial.name}',
-      );
-
-      // Логируем детали о треках
-      for (int i = 0; i < tracksToPlay.length; i++) {
-        final track = tracksToPlay[i];
-        debugPrint(
-          '[CommercialService] Track ${i + 1}: ID=${track.id}, localPath=${track.localPath}, url=${track.url}',
-        );
-      }
-
-      // Проверяем, установлен ли callback
-      if (onCommercialShouldPlay != null) {
-        await onCommercialShouldPlay?.call(tracksToPlay, commercial.name);
-      }
-    } else {
-      debugPrint(
-        '[CommercialService] No local tracks available for commercial "${commercial.name}"',
-      );
-
-      // Показываем детали о треках
-      for (int i = 0; i < commercial.tracks.length; i++) {
-        final track = commercial.tracks[i];
-        debugPrint(
-          '[CommercialService] Track ${i + 1}: ID=${track.id}, localPath=${track.localPath}',
-        );
-      }
-
-      // Пытаемся докачать треки и выполнить одноразовую попытку воспроизвести снова
-      debugPrint(
-        '[CommercialService] Attempting to download missing commercial tracks...',
-      );
-      for (final t in commercial.tracks) {
-        await _downloadCommercialTrack(t);
-      }
-
-      // Обновляем локальные пути
-      await _updateLocalPaths();
-
-      // Повторная выборка локальных треков
-      tracksToPlay = commercial.tracks
-          .where((track) => track.localPath != null)
-          .toList();
-
-      debugPrint(
-        '[CommercialService] After download, local tracks count: ${tracksToPlay.length}',
-      );
-      if (tracksToPlay.isNotEmpty) {
-        if (onCommercialShouldPlay != null) {
-          debugPrint(
-            '[CommercialService] Re-calling playback callback after download',
-          );
-          await onCommercialShouldPlay?.call(tracksToPlay, commercial.name);
-          debugPrint('[CommercialService] Callback completed after download');
-        }
-      }
-    }
-  }
-
   /// Добавление рекламы в очередь
   void _addToQueue(List<Commercial> commercials) {
     debugPrint(
@@ -783,22 +704,43 @@ class CommercialService extends ChangeNotifier {
     );
 
     try {
-      // Играем рекламу по очереди в порядке добавления в массив
-      for (int i = 0; i < _commercialQueue.length; i++) {
-        final commercial = _commercialQueue[i];
+      // Объединяем все треки рекламного блока, чтобы проигрывать без возврата к музыке
+      final List<CommercialTrack> allTracks = [];
+      final List<String> names = [];
+      for (final commercial in _commercialQueue) {
+        // Добавляем только локально доступные треки, чтобы избежать пауз на загрузку
+        final localTracks = commercial.tracks
+            .where((t) => t.localPath != null)
+            .toList();
+        if (localTracks.isNotEmpty) {
+          allTracks.addAll(localTracks);
+          names.add(commercial.name);
+        }
+      }
+
+      if (allTracks.isEmpty) {
         debugPrint(
-          '[CommercialService] Processing queue item ${i + 1}/${_commercialQueue.length}: ${commercial.name}',
+          '[CommercialService] No local tracks to play in queue, skipping',
+        );
+        // ВАЖНО: Не делаем return здесь - finally блок должен сбросить флаг
+        // Просто пропускаем вызов onCommercialShouldPlay
+      } else {
+        final blockName = names.join(' + ');
+        debugPrint(
+          '[CommercialService] Playing commercial block (${_commercialQueue.length} items): $blockName, tracks=${allTracks.length}',
         );
 
-        await _triggerCommercialPlayback(commercial);
+        // Запускаем единый блок рекламы без промежуточного возврата к музыке
+        await onCommercialShouldPlay?.call(allTracks, blockName);
 
-        // ВАЖНО: Сохраняем время проигрывания рекламы (используем синхронизированное время)
-        _lastPlayTime[commercial.name] = _getSyncedTime();
+        // Фиксируем время проигрывания для всех коммерсий из блока
+        final playedAt = _getSyncedTime();
+        for (final commercial in _commercialQueue) {
+          _lastPlayTime[commercial.name] = playedAt;
         debugPrint(
           '[CommercialService] Saved play time for "${commercial.name}": ${_lastPlayTime[commercial.name]}',
         );
-
-        // Сохраняем в SharedPreferences для персистентности
+        }
         await _saveLastPlayTimes();
       }
     } catch (e) {

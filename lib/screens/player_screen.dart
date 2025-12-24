@@ -10,7 +10,6 @@ import '../screens/player/logout_dialog.dart';
 import '../screens/player/empty_playlists_widget.dart';
 import '../screens/player/no_active_playlists_widget.dart';
 import '../screens/playlists_screen.dart';
-import '../widgets/loading_skeleton.dart';
 
 class PlayerScreen extends StatelessWidget {
   const PlayerScreen({super.key});
@@ -96,7 +95,7 @@ class PlayerScreen extends StatelessWidget {
                   const Text(
                     'Смотрим какие плейлисты активны',
                     style: TextStyle(
-                      color: AppColors.textPrimary,
+                    color: AppColors.textPrimary,
                       fontSize: 18,
                     ),
                     textAlign: TextAlign.center,
@@ -163,38 +162,6 @@ class PlayerScreen extends StatelessWidget {
                   ],
                 ),
               ),
-            ),
-          );
-        }
-
-        // Показываем скелетон при загрузке плейлиста (если не идет загрузка первых треков)
-        if (provider.isSkeletonLoading) {
-          return Scaffold(
-            backgroundColor: AppColors.primaryBackground,
-            appBar: AppBar(
-              backgroundColor: AppColors.primaryBackground,
-              elevation: 0,
-              leading: Padding(
-                padding: const EdgeInsets.all(8.0),
-                child: Image.asset(
-                  'assets/icon/app_icon.png',
-                  width: 32,
-                  height: 32,
-                ),
-              ),
-              title: const Text(
-                'Sound Service',
-                style: TextStyle(
-                  color: AppColors.textPrimary,
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              centerTitle: true,
-            ),
-            body: const LoadingSkeleton(
-              isLoading: true,
-              child: PlayerSkeleton(),
             ),
           );
         }
@@ -314,7 +281,7 @@ class PlayerScreen extends StatelessWidget {
                               child: Stack(
                                 alignment: Alignment.center,
                                 children: [
-                                  IconButton(
+                            IconButton(
                                     onPressed: isPreviousLoading
                                         ? null
                                         : () {
@@ -331,8 +298,8 @@ class PlayerScreen extends StatelessWidget {
                                               },
                                             );
                                           },
-                                    icon: const Icon(Icons.skip_previous),
-                                    iconSize: 32,
+                              icon: const Icon(Icons.skip_previous),
+                              iconSize: 32,
                                     color: isPreviousLoading
                                         ? AppColors.textSecondary
                                         : AppColors.textPrimary,

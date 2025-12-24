@@ -76,38 +76,38 @@ class _AuthScreenState extends State<AuthScreen> {
                   final keyboardHeight = MediaQuery.of(context).viewInsets.bottom;
                   
                   return SingleChildScrollView(
-                    padding: EdgeInsets.only(
-                      bottom: MediaQuery.of(context).viewInsets.bottom,
+                padding: EdgeInsets.only(
+                  bottom: MediaQuery.of(context).viewInsets.bottom,
                     ),
                     child: ConstrainedBox(
                       constraints: BoxConstraints(
                         minHeight: constraints.maxHeight - keyboardHeight,
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(24.0),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      // Заголовок
+                      const Text(
+                        'Добро пожаловать',
+                        style: TextStyle(
+                          fontSize: 28,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white,
+                        ),
+                        textAlign: TextAlign.center,
                       ),
-                      child: Padding(
-                        padding: const EdgeInsets.all(24.0),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            // Заголовок
-                            const Text(
-                              'Добро пожаловать',
-                              style: TextStyle(
-                                fontSize: 28,
-                                fontWeight: FontWeight.bold,
-                                color: Colors.white,
-                              ),
-                              textAlign: TextAlign.center,
-                            ),
 
-                            const SizedBox(height: 8),
+                      const SizedBox(height: 8),
 
-                            const Text(
-                              'Введите код доступа для продолжения',
-                              style: TextStyle(fontSize: 16, color: Colors.white70),
-                              textAlign: TextAlign.center,
-                            ),
+                      const Text(
+                        'Введите код доступа для продолжения',
+                        style: TextStyle(fontSize: 16, color: Colors.white70),
+                        textAlign: TextAlign.center,
+                      ),
 
-                            const SizedBox(height: 48),
+                      const SizedBox(height: 48),
 
                       // Поле ввода кода с скелетоном - оранжевый цвет на 10% темнее
                       LoadingSkeleton(
@@ -275,8 +275,8 @@ class _AuthScreenState extends State<AuthScreen> {
                         ),
                       ],
                     ],
-                        ),
-                      ),
+                  ),
+                ),
                     ),
                   );
                 },

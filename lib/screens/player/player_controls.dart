@@ -36,6 +36,7 @@ class PlayerControls extends StatelessWidget {
           icon: const Icon(Icons.skip_previous_rounded),
           iconSize: 40,
           color: AppColors.textPrimary,
+          tooltip: isCompleted ? 'Предыдущий трек' : 'Ожидание загрузки',
         ),
         Container(
           width: 80,
@@ -66,6 +67,9 @@ class PlayerControls extends StatelessWidget {
               size: 50,
               color: Colors.white,
             ),
+            tooltip: isCompleted
+                ? (isPlaying ? 'Пауза' : 'Воспроизведение')
+                : 'Ожидание загрузки трека',
           ),
         ),
         IconButton(
@@ -73,6 +77,7 @@ class PlayerControls extends StatelessWidget {
           icon: const Icon(Icons.skip_next_rounded),
           iconSize: 40,
           color: AppColors.textPrimary,
+          tooltip: isCompleted ? 'Следующий трек' : 'Ожидание загрузки',
         ),
       ],
     );

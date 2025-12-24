@@ -36,6 +36,7 @@ class ScheduleService extends ChangeNotifier {
   VoidCallback?
   onPlaylistReadyWithTwoTracks; // Новый callback для готовности с 2 треками
   VoidCallback? onDownloadStarted; // Callback для начала загрузки
+  VoidCallback? onPlaylistSwitchedBySchedule; // Callback для переключения плейлиста по расписанию
 
   List<Playlist> _playlists = [];
   Playlist? _currentActivePlaylist;
@@ -109,6 +110,51 @@ class ScheduleService extends ChangeNotifier {
   // Геттер для мега-плейлиста
   List<Track> get megaPlaylistTracks => _megaPlaylistTracks;
   bool get isSongRandomMode => _songIsRandom;
+
+  /// Применяем режим воспроизведения (random / round‑robin) и перестраиваем мега‑плейлист
+  Future<void> _applySongRandomSetting(
+    bool isRandom, {
+    String source = 'unknown',
+  }) async {
+    if (_songIsRandom == isRandom) {
+      debugPrint(
+        '[ScheduleService] song_is_random unchanged ($isRandom), source=$source',
+      );
+      return;
+    }
+
+    debugPrint(
+      '[ScheduleService] Applying song_is_random from server: $isRandom (source=$source)',
+    );
+
+    _songIsRandom = isRandom;
+    debugPrint(
+      '[ScheduleService] song_is_random updated to $_songIsRandom (source=$source), rebuilding mega playlist',
+    );
+
+    // Перестраиваем мега‑плейлист согласно новому режиму
+    await _createMegaPlaylist();
+
+    if (_megaPlaylistTracks.isEmpty) {
+      debugPrint('[ScheduleService] Mega playlist is empty after mode change');
+      return;
+    }
+
+    // Обновляем треки в аудиосервисе без прерывания текущего трека
+    _safeUpdateMegaPlaylist(_megaPlaylistTracks);
+
+    // Если плеер уже играет — принудительно обновляем список треков,
+    // чтобы следующий трек был по новому режиму
+    if (_audioService.playing || _audioService.currentTrack != null) {
+      final activePlaylists = getAllActivePlaylists();
+      _audioService.updateActivePlaylists(activePlaylists);
+      _audioService.setShuffledTracks(_megaPlaylistTracks);
+    } else {
+      _audioService.setShuffledTracks(_megaPlaylistTracks);
+    }
+
+    notifyListeners();
+  }
   String? getPlaylistNameForTrack(int trackId) {
     // Сначала проверяем маппинг
     final mappedName = _trackIdToPlaylistName[trackId];
@@ -338,7 +384,9 @@ class ScheduleService extends ChangeNotifier {
 
   /// Создает мега-плейлист из всех активных плейлистов
   Future<void> _createMegaPlaylist() async {
-    debugPrint('[ScheduleService] ===== CREATING MEGA PLAYLIST =====');
+    debugPrint(
+      '[ScheduleService] ===== CREATING MEGA PLAYLIST ===== (mode: ${_songIsRandom ? 'random' : 'round-robin'})',
+    );
 
     final now = getNowSynced();
     final activePlaylists = getAllActivePlaylists(now);
@@ -355,8 +403,11 @@ class ScheduleService extends ChangeNotifier {
     final perPlaylistTracks = <int, List<Track>>{}; // playlistId -> tracks
     for (final playlist in activePlaylists) {
       final downloadedTracks = await _getDownloadedTracksForPlaylist(playlist);
-      // Локально перемешиваем внутри каждого плейлиста для разнообразия
-      downloadedTracks.shuffle();
+      // ВАЖНО: Перемешиваем треки внутри плейлиста только в режиме random
+      // В режиме round-robin сохраняем порядок для равномерного чередования
+      if (_songIsRandom) {
+        downloadedTracks.shuffle();
+      }
       perPlaylistTracks[playlist.id] = downloadedTracks;
       debugPrint(
         '[ScheduleService] Added ${downloadedTracks.length} tracks from ${playlist.name}',
@@ -419,9 +470,10 @@ class ScheduleService extends ChangeNotifier {
       // Сначала равномерно чередуем треки из всех плейлистов
       // Это гарантирует, что из каждого плейлиста будет сыграно примерно одинаковое количество
       for (int round = 0; round < minCount; round++) {
-        // Перемешиваем порядок плейлистов для каждого раунда, чтобы избежать предсказуемости
-        final shuffledIds = List<int>.from(ids)..shuffle();
-        for (final id in shuffledIds) {
+        // ВАЖНО: В режиме round-robin НЕ перемешиваем порядок плейлистов для строгого чередования
+        // Используем фиксированный порядок для равномерного распределения
+        final orderedIds = List<int>.from(ids);
+        for (final id in orderedIds) {
           final list = perPlaylistTracks[id]!;
           if (round < list.length) {
             result.add(list[round]);
@@ -452,7 +504,8 @@ class ScheduleService extends ChangeNotifier {
             }
           }
         }
-        remainingPlaylists.shuffle(); // Перемешиваем для разнообразия
+        // ВАЖНО: В режиме round-robin НЕ перемешиваем оставшиеся треки для строгого чередования
+        // Оставляем их в порядке плейлистов для равномерного распределения
 
         // Распределяем оставшиеся треки
         for (int i = 0; i < remainingPlaylists.length; i++) {
@@ -502,7 +555,9 @@ class ScheduleService extends ChangeNotifier {
 
   /// Обновляет мега-плейлист (добавляет новые треки, убирает старые)
   Future<void> _updateMegaPlaylist() async {
-    debugPrint('[ScheduleService] ===== UPDATING MEGA PLAYLIST =====');
+    debugPrint(
+      '[ScheduleService] ===== UPDATING MEGA PLAYLIST ===== (mode: ${_songIsRandom ? 'random' : 'round-robin'})',
+    );
 
     // ВАЖНО: В офлайне НЕ обновляем мега-плейлист, чтобы не нарушить текущее воспроизведение
     // Мега-плейлист остается с текущими скачанными треками из кеша
@@ -528,7 +583,11 @@ class ScheduleService extends ChangeNotifier {
     final perPlaylistTracks = <int, List<Track>>{}; // playlistId -> tracks
     for (final playlist in activePlaylists) {
       final downloadedTracks = await _getDownloadedTracksForPlaylist(playlist);
-      downloadedTracks.shuffle();
+      // ВАЖНО: Перемешиваем треки внутри плейлиста только в режиме random
+      // В режиме round-robin сохраняем порядок для строгого чередования
+      if (_songIsRandom) {
+        downloadedTracks.shuffle();
+      }
       perPlaylistTracks[playlist.id] = downloadedTracks;
       for (final t in downloadedTracks) {
         _trackIdToPlaylistName[t.id] = playlist.name;
@@ -554,9 +613,10 @@ class ScheduleService extends ChangeNotifier {
       final minCount = trackCounts.values.reduce((a, b) => a < b ? a : b);
 
       // Сначала равномерно чередуем треки из всех плейлистов
+      // ВАЖНО: В режиме round-robin НЕ перемешиваем порядок плейлистов для строгого чередования
       for (int round = 0; round < minCount; round++) {
-        final shuffledIds = List<int>.from(ids)..shuffle();
-        for (final id in shuffledIds) {
+        final orderedIds = List<int>.from(ids);
+        for (final id in orderedIds) {
           final list = perPlaylistTracks[id]!;
           if (round < list.length) {
             rebuilt.add(list[round]);
@@ -575,7 +635,8 @@ class ScheduleService extends ChangeNotifier {
           }
         }
       }
-      remainingPlaylists.shuffle();
+      // ВАЖНО: В режиме round-robin НЕ перемешиваем оставшиеся треки для строгого чередования
+      // Оставляем их в порядке плейлистов для равномерного распределения
 
       for (int i = 0; i < remainingPlaylists.length; i++) {
         final id = remainingPlaylists[i];
@@ -1140,6 +1201,11 @@ class ScheduleService extends ChangeNotifier {
       }
     };
 
+    // Подключаем callback для удаления трека из мега-плейлиста
+    _audioService.onRemoveTrackFromMegaPlaylist = (int trackId) {
+      removeTrackFromMegaPlaylist(trackId);
+    };
+
     // Передаем сервисы в AudioPlayerService
     _audioService.setCacheService(_cacheService);
     _audioService.setApiService(_apiService);
@@ -1418,25 +1484,23 @@ class ScheduleService extends ChangeNotifier {
       _startSyncTimer();
       _startPlaylistCheckTimer();
 
-      // Загружаем настройки воспроизведения (song_is_random) В ФОНЕ
+      // Загружаем настройки воспроизведения (song_is_random) и сразу применяем
       if (_authCode != null) {
-        _apiService
-            .getSongIsRandomSetting(_authCode!)
-            .then((setting) {
-              if (setting != null) {
-                _songIsRandom = setting;
-                debugPrint(
-                  '[ScheduleService] Loaded song_is_random from server: $_songIsRandom',
-                );
-              } else {
-                debugPrint(
-                  '[ScheduleService] song_is_random not provided, using default: $_songIsRandom',
-                );
-              }
-            })
-            .catchError((e) {
-              debugPrint('[ScheduleService] Error loading song_is_random: $e');
-            });
+        try {
+          final setting = await _apiService.getSongIsRandomSetting(_authCode!);
+          if (setting != null) {
+            await _applySongRandomSetting(
+              setting,
+              source: 'initialize',
+            );
+          } else {
+            debugPrint(
+              '[ScheduleService] song_is_random not provided, using default: $_songIsRandom',
+            );
+          }
+        } catch (e) {
+          debugPrint('[ScheduleService] Error loading song_is_random: $e');
+        }
       }
 
       // Создаем мега-плейлист БЕЗ предзагрузки (для быстрого старта UI)
@@ -1656,6 +1720,24 @@ class ScheduleService extends ChangeNotifier {
 
     try {
       await _updatePlaylistsFromServer(_authCode!);
+      
+      // ВАЖНО: Также проверяем настройки воспроизведения при периодической проверке
+      if (_authCode != null) {
+        try {
+          final setting = await _apiService.getSongIsRandomSetting(_authCode!);
+          if (setting != null) {
+            await _applySongRandomSetting(
+              setting,
+              source: 'periodic_check',
+            );
+          }
+        } catch (e) {
+          debugPrint(
+            '[ScheduleService] Error loading song_is_random during periodic check: $e',
+          );
+        }
+      }
+      
       debugPrint(
         '[ScheduleService] ===== PERIODIC PLAYLIST CHECK COMPLETED =====',
       );
@@ -2867,6 +2949,20 @@ class ScheduleService extends ChangeNotifier {
           '[ScheduleService] 🎲 RANDOM LIMIT: Will be generated by AudioService',
         );
 
+        // Уведомляем AppProvider о переключении плейлиста по расписанию
+        if (onPlaylistSwitchedBySchedule != null) {
+          try {
+            debugPrint(
+              '[ScheduleService] Calling onPlaylistSwitchedBySchedule callback',
+            );
+            onPlaylistSwitchedBySchedule?.call();
+          } catch (e) {
+            debugPrint(
+              '[ScheduleService] Error calling onPlaylistSwitchedBySchedule: $e',
+            );
+          }
+        }
+
         // ВАЖНО: Автоматически воспроизводим после переключения плейлистов для естественности
         // Это нужно чтобы трек начал играть после установки нового плейлиста
         debugPrint(
@@ -3324,9 +3420,9 @@ class ScheduleService extends ChangeNotifier {
       if (_authCode != null) {
         final setting = await _apiService.getSongIsRandomSetting(_authCode!);
         if (setting != null) {
-          _songIsRandom = setting;
-          debugPrint(
-            '[ScheduleService] (sync) Updated song_is_random: $_songIsRandom',
+          await _applySongRandomSetting(
+            setting,
+            source: 'sync',
           );
         }
       }
@@ -4809,6 +4905,30 @@ class ScheduleService extends ChangeNotifier {
     return null;
   }
 
+  // Удаляет трек из мега-плейлиста (например, при добавлении в черный список)
+  void removeTrackFromMegaPlaylist(int trackId) {
+    final initialLength = _megaPlaylistTracks.length;
+    _megaPlaylistTracks.removeWhere((track) => track.id == trackId);
+    final removed = initialLength - _megaPlaylistTracks.length;
+    
+    if (removed > 0) {
+      debugPrint(
+        '[ScheduleService] Removed track $trackId from mega playlist (${_megaPlaylistTracks.length} tracks remaining)',
+      );
+      
+      // Обновляем треки в аудиосервисе безопасно
+      if (_megaPlaylistTracks.isNotEmpty) {
+        _safeUpdateMegaPlaylist(_megaPlaylistTracks);
+      }
+      
+      notifyListeners();
+    } else {
+      debugPrint(
+        '[ScheduleService] Track $trackId not found in mega playlist, nothing to remove',
+      );
+    }
+  }
+
   // Безопасное обновление мега-плейлиста без пауз
   // Если плеер играет - сохраняет в pending, иначе применяет сразу
   void _safeUpdateMegaPlaylist(List<Track> newTracks) {
@@ -4866,6 +4986,20 @@ class ScheduleService extends ChangeNotifier {
       return;
     }
     debugPrint('[ScheduleService] Track started: $trackId');
+    
+    // Отправляем текущий трек на сервер
+    if (_authCode != null) {
+      debugPrint(
+        '[ScheduleService] Sending current song to server: $trackId',
+      );
+      _apiService.sendCurrentSong(trackId, _authCode!).catchError((e) {
+        debugPrint(
+          '[ScheduleService] Error sending current song to server: $e',
+        );
+        // Не критично, продолжаем работу даже если запрос не прошел
+      });
+    }
+    
     await initializeCommercialsIfReady();
 
     // Новый блок вместо старого поиска плейлиста (делаем это функцией)

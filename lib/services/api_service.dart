@@ -378,6 +378,37 @@ class ApiService {
     }
   }
 
+  /// Добавляет песню в черный список на сервере
+  Future<void> banSong(int songId, String authCode) async {
+    try {
+      debugPrint('[ApiService] Banning song ID on server: $songId');
+
+      final response = await _dio.post(
+        '$baseUrl/schedule/ban_song',
+        data: {'id': songId},
+        options: Options(
+          contentType: 'application/json',
+          headers: {'X-Auth-Token': authCode},
+        ),
+      );
+
+      if (response.statusCode == 201 || response.statusCode == 200) {
+        debugPrint('[ApiService] Song banned successfully on server: $songId');
+      } else {
+        debugPrint(
+          '[ApiService] Unexpected response status when banning song: ${response.statusCode}',
+        );
+      }
+    } on DioException catch (e) {
+      debugPrint('[ApiService] Error banning song: ${e.message}');
+      // Не выбрасываем исключение - это не критичная операция
+      // Просто логируем ошибку
+    } catch (e) {
+      debugPrint('[ApiService] Unexpected error in banSong: $e');
+      // Не выбрасываем исключение - это не критичная операция
+    }
+  }
+
   /// Отправляет ID текущей играющей рекламы на сервер
   Future<void> sendCurrentCommercial(int commercialId, String authCode) async {
     try {

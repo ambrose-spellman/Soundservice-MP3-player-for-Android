@@ -3,6 +3,8 @@ import 'package:provider/provider.dart';
 import '../providers/app_provider.dart';
 import '../constants/colors.dart';
 import '../widgets/refresh_overlay.dart';
+import '../models/playlist.dart';
+import 'player/playlist_tracks_modal.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 
 class PlaylistsScreen extends StatefulWidget {
@@ -41,6 +43,7 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
                   color: AppColors.textPrimary,
                 ),
                 onPressed: () => Navigator.of(context).pop(),
+                tooltip: 'Назад',
               ),
               title: const Text(
                 'Плейлисты',
@@ -106,7 +109,7 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
   Widget _buildPlaylistCard(
     BuildContext context,
     AppProvider provider,
-    dynamic playlist,
+    Playlist playlist,
   ) {
     final now = provider.scheduleService.getNowSynced();
     final isActive = playlist.isActiveAt(now);
@@ -140,8 +143,10 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
       ),
       child: InkWell(
         borderRadius: BorderRadius.circular(12),
-        onTap: null, // Убираем возможность выбора плейлистов
-        child: Padding(
+        onTap: () => _openPlaylistTracks(context, provider, playlist),
+        child: Tooltip(
+          message: 'Открыть список треков плейлиста',
+          child: Padding(
           padding: const EdgeInsets.all(16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -209,6 +214,7 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
                       minWidth: 28,
                       minHeight: 28,
                     ),
+                    tooltip: 'Информация о плейлисте',
                   ),
                 ],
               ),
@@ -248,6 +254,7 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
               ),
             ],
           ),
+          ),
         ),
       ),
     );
@@ -256,7 +263,7 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
   void _showPlaylistInfo(
     BuildContext context,
     AppProvider provider,
-    dynamic playlist,
+    Playlist playlist,
   ) {
     final now = provider.scheduleService.getNowSynced();
     final isActive = playlist.isActiveAt(now);
@@ -312,6 +319,25 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
           ),
           // Убрана кнопка "Воспроизвести" - плейлисты переключаются только по расписанию
         ],
+      ),
+    );
+  }
+
+  void _openPlaylistTracks(
+    BuildContext context,
+    AppProvider provider,
+    Playlist playlist,
+  ) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.cardBackground,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (_) => PlaylistTracksModal(
+        playlist: playlist,
+        currentTrack: provider.currentTrack,
       ),
     );
   }

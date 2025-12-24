@@ -80,13 +80,18 @@ class PlayPauseButton extends StatelessWidget {
                   onTap: isButtonEnabled
                       ? (isPlaying ? onPause : onPlay)
                       : null, // Кнопка заблокирована если не готова
-                  child: Center(
-                    child: Icon(
-                      isPlaying
-                          ? Icons.pause_rounded
-                          : Icons.play_arrow_rounded,
-                      color: Colors.white,
-                      size: 40,
+                  child: Tooltip(
+                    message: isButtonEnabled
+                        ? (isPlaying ? 'Пауза' : 'Воспроизведение')
+                        : 'Ожидание загрузки трека',
+                    child: Center(
+                      child: Icon(
+                        isPlaying
+                            ? Icons.pause_rounded
+                            : Icons.play_arrow_rounded,
+                        color: Colors.white,
+                        size: 40,
+                      ),
                     ),
                   ),
                 ),

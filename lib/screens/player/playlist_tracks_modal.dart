@@ -144,6 +144,7 @@ class _PlaylistTracksModalState extends State<PlaylistTracksModal> {
                 IconButton(
                   onPressed: () => Navigator.of(context).pop(),
                   icon: Icon(Icons.close, color: AppColors.textSecondary),
+                  tooltip: 'Закрыть',
                 ),
               ],
             ),
@@ -159,50 +160,55 @@ class _PlaylistTracksModalState extends State<PlaylistTracksModal> {
                 final isActive =
                     widget.currentTrack != null &&
                     track.id == widget.currentTrack!.id;
-                return Container(
-                  color: isActive
-                      ? AppColors.accent.withValues(alpha: 0.1)
-                      : Colors.transparent,
-                  child: ListTile(
-                    leading: Container(
-                      width: 40,
-                      height: 40,
-                      decoration: BoxDecoration(
-                        color: isActive ? AppColors.accent : AppColors.surface,
-                        borderRadius: BorderRadius.circular(8),
+                return Tooltip(
+                  message: isActive
+                      ? 'Текущий трек'
+                      : 'Нажмите, чтобы закрыть список',
+                  child: Container(
+                    color: isActive
+                        ? AppColors.accent.withValues(alpha: 0.1)
+                        : Colors.transparent,
+                    child: ListTile(
+                      leading: Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color: isActive ? AppColors.accent : AppColors.surface,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Icon(
+                          isActive ? Icons.equalizer : Icons.music_note,
+                          color: isActive
+                              ? Colors.white
+                              : AppColors.textSecondary,
+                          size: 20,
+                        ),
                       ),
-                      child: Icon(
-                        isActive ? Icons.equalizer : Icons.music_note,
-                        color: isActive
-                            ? Colors.white
-                            : AppColors.textSecondary,
-                        size: 20,
+                      title: Text(
+                        track.title,
+                        style: TextStyle(
+                          color: isActive
+                              ? AppColors.accent
+                              : AppColors.textPrimary,
+                          fontWeight: isActive
+                              ? FontWeight.w600
+                              : FontWeight.normal,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
-                    ),
-                    title: Text(
-                      track.title,
-                      style: TextStyle(
-                        color: isActive
-                            ? AppColors.accent
-                            : AppColors.textPrimary,
-                        fontWeight: isActive
-                            ? FontWeight.w600
-                            : FontWeight.normal,
+                      subtitle: Text(
+                        track.artist,
+                        style: TextStyle(color: AppColors.textSecondary),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                      trailing: _buildTrailingWidget(track, isActive),
+                      onTap: () {
+                        // Здесь можно добавить логику для переключения на трек
+                        Navigator.of(context).pop();
+                      },
                     ),
-                    subtitle: Text(
-                      track.artist,
-                      style: TextStyle(color: AppColors.textSecondary),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    trailing: _buildTrailingWidget(track, isActive),
-                    onTap: () {
-                      // Здесь можно добавить логику для переключения на трек
-                      Navigator.of(context).pop();
-                    },
                   ),
                 );
               },
