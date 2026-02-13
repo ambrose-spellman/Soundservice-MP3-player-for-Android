@@ -2,9 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../constants/colors.dart';
 import '../providers/app_provider.dart';
-import '../models/playlist.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
-import 'blacklist_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -50,10 +48,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
                 // Рекламный блок
                 _buildCommercialSection(provider),
-                const SizedBox(height: 24),
-
-                // Черный список
-                _buildBlacklistSection(provider),
                 const SizedBox(height: 24),
 
                 // Информация о приложении
@@ -235,124 +229,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
-  Widget _buildBlacklistSection(AppProvider provider) {
-    final blacklistedTracks = provider.getBlacklistedTracks();
-
-    return Container(
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Row(
-          children: [
-            const Icon(Icons.block, color: AppColors.accent, size: 24),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Черный список',
-                    style: TextStyle(
-                      color: AppColors.textPrimary,
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  Text(
-                    '${blacklistedTracks.length} треков',
-                    style: const TextStyle(
-                      color: AppColors.textSecondary,
-                      fontSize: 14,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 12),
-            IconButton(
-              onPressed: () => _openBlacklistScreen(context),
-              icon: const Icon(
-                Icons.arrow_forward_ios,
-                color: AppColors.accent,
-                size: 16,
-              ),
-              tooltip: 'Открыть черный список',
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildBlacklistItem(
-    BuildContext context,
-    AppProvider provider,
-    Track track,
-  ) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: AppColors.primaryBackground,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: AppColors.textSecondary.withOpacity(0.2)),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              color: AppColors.textSecondary.withOpacity(0.1),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: const Icon(
-              Icons.block,
-              color: AppColors.textSecondary,
-              size: 20,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  track.title,
-                  style: const TextStyle(
-                    color: AppColors.textPrimary,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w500,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                if (track.artist != null && track.artist!.isNotEmpty)
-                  Text(
-                    track.artist!,
-                    style: const TextStyle(
-                      color: AppColors.textSecondary,
-                      fontSize: 12,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-              ],
-            ),
-          ),
-          IconButton(
-            icon: const Icon(Icons.undo, color: AppColors.accent, size: 20),
-            onPressed: () => _removeFromBlacklist(context, provider, track),
-            tooltip: 'Убрать из черного списка',
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildAppInfo() {
     return Container(
       decoration: BoxDecoration(
@@ -389,22 +265,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
             ),
           ],
         ),
-      ),
-    );
-  }
-
-  void _removeFromBlacklist(
-    BuildContext context,
-    AppProvider provider,
-    Track track,
-  ) {
-    provider.removeFromBlacklist(track.id);
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('${track.title} убран из черного списка'),
-        backgroundColor: AppColors.accent,
-        duration: const Duration(seconds: 2),
       ),
     );
   }
@@ -501,11 +361,5 @@ class _ProfileScreenState extends State<ProfileScreen> {
         ),
       );
     }
-  }
-
-  void _openBlacklistScreen(BuildContext context) {
-    Navigator.of(
-      context,
-    ).push(MaterialPageRoute(builder: (context) => const BlacklistScreen()));
   }
 }

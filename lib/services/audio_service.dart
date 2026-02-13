@@ -88,6 +88,8 @@ class AudioPlayerService {
   ProcessingState? _lastLoggedProcessingState;
   bool? _lastLoggedPlayingState;
   StreamSubscription<bool>? _playingStateSubscription;
+  // Последний отправленный статус канала ("active" / "inactive")
+  String? _lastSentChannelStatus;
 
   // Таймеры для fade-эффектов (чтобы можно было отменить)
   Timer? _fadeOutTimer;
@@ -667,6 +669,24 @@ class AudioPlayerService {
         _lastLoggedPlayingState = isPlaying;
       }
 
+      // Отправляем статус канала при изменении состояния воспроизведения
+      try {
+        final currentStatus = isPlaying ? 'active' : 'inactive';
+        if (_lastSentChannelStatus != currentStatus) {
+          if (_apiService != null && _authCode != null && _authCode!.isNotEmpty) {
+            _apiService!.sendChannelStatus(currentStatus, _authCode!).catchError((e) {
+              debugPrint('[AudioService] Error sending channel status: $e');
+            });
+            debugPrint('[AudioService] Channel status sent: $currentStatus');
+            _lastSentChannelStatus = currentStatus;
+          } else {
+            debugPrint('[AudioService] ApiService or authCode not ready, skipping channel status send');
+          }
+        }
+      } catch (e) {
+        debugPrint('[AudioService] Exception while sending channel status: $e');
+      }
+
       // ВАЖНО: Логируем все изменения состояния для отладки, особенно в офлайне
       if (processingState == ProcessingState.completed) {
         debugPrint('[AudioService] ===== PLAYER STATE: COMPLETED =====');
@@ -689,6 +709,9 @@ class AudioPlayerService {
           '[AudioService] Track is ready, notifying track started: $_pendingTrackId',
         );
         onTrackStarted?.call(_pendingTrackId!);
+
+        // Уведомление о начале трека выполнено; отправку current_song обрабатывает ScheduleService
+        // чтобы избежать дублирующих запросов к серверу.
         _shouldNotifyTrackStarted = false;
         _pendingTrackId = null;
         // ВАЖНО: Сбрасываем флаг навигации по истории после начала воспроизведения,
@@ -816,18 +839,32 @@ class AudioPlayerService {
       }
 
       const completionWindowMs = 2000;
+      
+      // ВАЖНО: Для длинных треков (>10 мин) используем относительный порог
+      // вместо абсолютного окна, чтобы избежать ложных срабатываний на Bluetooth
+      final isLongTrack = durationMs > 600000; // > 10 минут
+      final completionThresholdMs = isLongTrack
+          ? (durationMs * 0.01).toInt() // 1% от длины трека
+          : completionWindowMs; // 2 секунды для коротких треков
+      
       final isWithinCompletionWindow =
-          positionMs >= durationMs - completionWindowMs;
+          positionMs >= durationMs - completionThresholdMs;
+      
       // ВАЖНО: Проверяем stoppedNearEnd только если трек действительно остановился
       // и мы очень близко к концу (в пределах окна завершения)
       // Игнорируем эту проверку во время fade эффектов или других операций
+      // Для длинных треков используем более мягкое условие (требуем, чтобы позиция была очень стабильна)
+      // чтобы избежать ложных срабатываний на нестабильном Bluetooth
       final stoppedNearEnd =
           !_audioPlayer.playing &&
           !_isFadingOut &&
           !_isFadingIn &&
           !_isSeeking &&
-          remainingMs <= completionWindowMs &&
-          remainingMs >= -completionWindowMs;
+          remainingMs <= completionThresholdMs &&
+          remainingMs >= -completionThresholdMs &&
+          // Для длинных треков требуем дополнительное условие: позиция должна быть очень близко к концу
+          // чтобы свести к минимуму ложные срабатывания на Bluetooth
+          (!isLongTrack || remainingMs <= (completionThresholdMs * 0.1).toInt());
 
       final now = DateTime.now();
       bool positionStalled = false;
@@ -890,9 +927,10 @@ class AudioPlayerService {
           );
         }
         // ВАЖНО: Не запускаем completion guard timer во время активного seek
-        if (remainingMs <= 1500 && !isRecentlySeeking) {
+        // Для длинных треков на Bluetooth отключаем guard timer, чтобы избежать ложных срабатываний
+        if (remainingMs <= completionThresholdMs && !isRecentlySeeking && !isLongTrack) {
           _completionGuardTimer ??= Timer(
-            const Duration(milliseconds: 1500),
+            Duration(milliseconds: completionThresholdMs ~/ 2),
             () async {
               // Проверяем еще раз, что мы не в процессе seek
               if (_isSeeking ||
@@ -912,7 +950,7 @@ class AudioPlayerService {
               }
               final latestRemaining =
                   (latestDuration - latestPosition).inMilliseconds;
-              if (latestRemaining <= 2000 &&
+              if (latestRemaining <= completionThresholdMs &&
                   !_isCheckingCompletion &&
                   !_isPlayingCommercial &&
                   !_isResumingAfterCommercial) {
@@ -3521,131 +3559,80 @@ class AudioPlayerService {
     _isAddingToBlacklist = true;
 
     try {
-      // Сохраняем состояние воспроизведения
       final wasPlaying = _audioPlayer.playing;
-      debugPrint(
-        '[AudioService] Adding to blacklist: ${track.title} (ID: ${track.id}, wasPlaying: $wasPlaying)',
-      );
 
-      // Сначала сразу добавляем трек в черный список в памяти (быстро, без сохранения)
-      _blacklistService!.addToBlacklistFast(track.id);
-
-      // Отправляем запрос на сервер для добавления в черный список
+      // ВАЖНО: Сначала отправляем запрос на сервер и ждем успешного ответа (201)
+      // Только после успешного ответа добавляем трек в локальный черный список
+      bool serverBanSuccess = false;
       if (_apiService != null && _authCode != null) {
-        debugPrint(
-          '[AudioService] Sending ban song request to server: ${track.id}',
-        );
-        _apiService!.banSong(track.id, _authCode!).catchError((e) {
-          debugPrint('[AudioService] Error sending ban song to server: $e');
-          // Не критично, продолжаем работу даже если запрос не прошел
-        });
+        try {
+          await _apiService!.banSong(track.id, _authCode!);
+          serverBanSuccess = true;
+        } catch (e) {
+          throw Exception('Не удалось добавить трек в черный список на сервере: $e');
+        }
+      } else {
+        throw Exception('Не настроен ApiService или authCode для отправки запроса на сервер');
       }
 
-      // Сохранение в SharedPreferences делаем в фоне (не блокируем UI)
+      // Только после успешного ответа от сервера (201) добавляем трек в локальный черный список
+      if (serverBanSuccess) {
+      _blacklistService!.addToBlacklistFast(track.id);
       _blacklistService!.addToBlacklist(track.id).catchError((e) {
-        debugPrint('[AudioService] Error saving blacklist to storage: $e');
-        // В случае ошибки убираем из черного списка
         _blacklistService!.removeFromBlacklist(track.id);
       });
+      }
 
-      // Проверяем, что трек все еще текущий (защита от race condition при быстрых нажатиях)
       final currentTrackNow = currentTrack;
       if (currentTrackNow?.id != track.id) {
-        debugPrint(
-          '[AudioService] Track changed during blacklist operation (was: ${track.id}, now: ${currentTrackNow?.id}), aborting',
-        );
         return;
       }
 
-      // Если играл, делаем плавный fade-out (4-5 секунд)
       if (wasPlaying) {
         try {
           final currentDuration = _audioPlayer.duration ?? Duration.zero;
           final currentPosition = _audioPlayer.position;
           final remainingDuration = currentDuration - currentPosition;
-
-          // Fade-out на 5 секунд, но не больше оставшегося времени
           final fadeOutDuration = remainingDuration.inMilliseconds < 2000
               ? remainingDuration
               : const Duration(milliseconds: 2000);
 
           if (fadeOutDuration.inMilliseconds > 0) {
-            debugPrint(
-              '[AudioService] Starting fade-out before switching: ${fadeOutDuration.inSeconds} seconds',
-            );
-            // Запускаем fade-out в фоне (не блокируем переключение)
-            _fadeOut(fadeOutDuration).catchError((e) {
-              debugPrint('[AudioService] Error during fade-out: $e');
-            });
-            // Даем немного времени для начала fade-out
+            _fadeOut(fadeOutDuration).catchError((_) {});
             await Future.delayed(const Duration(milliseconds: 300));
           }
-        } catch (e) {
-          debugPrint('[AudioService] Error preparing fade-out: $e');
-        }
+        } catch (_) {}
       }
 
-      // Удаляем трек из текущего списка воспроизведения
-      final tracksBefore = _currentShuffledTracks.length;
       _currentShuffledTracks.removeWhere((t) => t.id == track.id);
-      final tracksAfter = _currentShuffledTracks.length;
 
-      debugPrint(
-        '[AudioService] Removed track from playlist: $tracksBefore -> $tracksAfter tracks',
-      );
-
-      // Удаляем трек из мега-плейлиста через callback
       if (onRemoveTrackFromMegaPlaylist != null) {
-        debugPrint(
-          '[AudioService] Notifying schedule service to remove track ${track.id} from mega playlist',
-        );
         onRemoveTrackFromMegaPlaylist!(track.id);
       }
 
-      // Если список стал пустым, проверяем, есть ли еще треки
       if (_currentShuffledTracks.isEmpty) {
-        debugPrint(
-          '[AudioService] All tracks blacklisted after adding current track',
-        );
         await _audioPlayer.stop();
         onAllTracksBlacklisted?.call(_currentPlaylist);
         return;
       }
 
-      // Корректируем индекс, если он выходит за границы
       if (_currentTrackIndex >= _currentShuffledTracks.length) {
         _currentTrackIndex = 0;
       }
 
-      // Переключаемся на следующий трек с плавным fade-in
       await _setCurrentTrackQuick(_currentTrackIndex);
 
-      // Если играл, запускаем следующий трек с fade-in
       if (wasPlaying) {
-        debugPrint('[AudioService] Starting next track with fade-in');
         await playWithFadeIn(const Duration(milliseconds: 4500));
         _wasPlaying = true;
-        debugPrint('[AudioService] Next track started with smooth fade-in');
       }
-
-      debugPrint(
-        '[AudioService] Successfully added track ${track.id} to blacklist and switched to next track',
-      );
-    } catch (e, stackTrace) {
-      debugPrint('[AudioService] Error adding track to blacklist: $e');
-      debugPrint('[AudioService] Stack trace: $stackTrace');
-      // В случае ошибки останавливаем воспроизведение для безопасности
+    } catch (e) {
+      debugPrint('[AudioService] Error adding to blacklist: $e');
       try {
         await _audioPlayer.stop();
-      } catch (stopError) {
-        debugPrint(
-          '[AudioService] Error stopping player after blacklist error: $stopError',
-        );
-      }
+      } catch (_) {}
     } finally {
-      // ВАЖНО: Сбрасываем флаг только после полного завершения всех операций
       _isAddingToBlacklist = false;
-      debugPrint('[AudioService] Blacklist operation completed, flag reset');
     }
   }
 
