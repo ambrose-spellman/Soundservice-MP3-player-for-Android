@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:math';
 import 'dart:io';
-import 'package:just_audio/just_audio.dart';
+import 'package:just_audio/just_audio.dart' as just_audio;
+import 'package:just_audio/just_audio.dart' show ProcessingState, AudioSource, ProgressiveAudioSource, UriAudioSource;
 import 'package:flutter/foundation.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import '../models/playlist.dart';
@@ -12,9 +13,11 @@ import 'api_service.dart';
 import '../utils/logging_config.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart';
+import 'audio/adapters/i_audio_player.dart';
+import 'audio/adapters/just_audio_adapter.dart';
 
 class AudioPlayerService {
-  final AudioPlayer _audioPlayer = AudioPlayer();
+  final IAudioPlayer _audioPlayer = JustAudioAdapter();
   Playlist? _currentPlaylist;
   List<Playlist> _currentActivePlaylists = []; // Список активных плейлистов
   List<Track> _currentShuffledTracks = [];
