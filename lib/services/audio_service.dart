@@ -659,7 +659,7 @@ class AudioPlayerService {
       final isPlaying = playerState.playing;
       if (_lastLoggedProcessingState != processingState ||
           _lastLoggedPlayingState != isPlaying) {
-        final positionMs = _audioPlayer.position.inMilliseconds;
+        final positionMs = _audioPlayer.position?.inMilliseconds ?? 0;
         debugPrint(
           '[AudioService] PLAYER STATE -> processing=$processingState, playing=$isPlaying, position=${positionMs}ms',
         );
@@ -799,7 +799,7 @@ class AudioPlayerService {
     });
 
     _playingStateSubscription = _audioPlayer.playingStream.listen((isPlaying) {
-      final positionMs = _audioPlayer.position.inMilliseconds;
+      final positionMs = _audioPlayer.position?.inMilliseconds ?? 0;
       debugPrint(
         '[AudioService] playingStream update: playing=$isPlaying at ${positionMs}ms',
       );
@@ -952,7 +952,7 @@ class AudioPlayerService {
                 return;
               }
               final latestRemaining =
-                  (latestDuration - latestPosition).inMilliseconds;
+                  (latestDuration - (latestPosition ?? Duration.zero)).inMilliseconds;
               if (latestRemaining <= completionThresholdMs &&
                   !_isCheckingCompletion &&
                   !_isPlayingCommercial &&
@@ -961,7 +961,7 @@ class AudioPlayerService {
                   '[AudioService] ⚠️ Completion guard timeout triggered (remaining=${latestRemaining}ms)',
                 );
                 await _completeCurrentTrack(
-                  position: latestPosition,
+                  position: latestPosition ?? Duration.zero,
                   duration: latestDuration,
                   reason: 'Completion guard timeout',
                 );
@@ -2969,7 +2969,7 @@ class AudioPlayerService {
         // CROSSFADE ЭФФЕКТ: наложение 5 секунд
         try {
           final currentDuration = _audioPlayer.duration ?? Duration.zero;
-          final currentPosition = _audioPlayer.position;
+          final currentPosition = _audioPlayer.position ?? Duration.zero;
           final remainingDuration = currentDuration - currentPosition;
 
           // Определяем время для fade-out (5 секунд, но не больше оставшегося времени)
@@ -3307,7 +3307,7 @@ class AudioPlayerService {
           _playedTracksHistory.isEmpty ||
           (_playedTracksHistory.length == 1 &&
               _playedTracksHistory.last == currentTrackId &&
-              currentPosition.inSeconds < 2);
+              (currentPosition?.inSeconds ?? 0) < 2);
 
       if (isFirstTrackAndJustStarted) {
         await _restartCurrentTrack(wasPlaying);
@@ -3594,7 +3594,7 @@ class AudioPlayerService {
       if (wasPlaying) {
         try {
           final currentDuration = _audioPlayer.duration ?? Duration.zero;
-          final currentPosition = _audioPlayer.position;
+          final currentPosition = _audioPlayer.position ?? Duration.zero;
           final remainingDuration = currentDuration - currentPosition;
           final fadeOutDuration = remainingDuration.inMilliseconds < 2000
               ? remainingDuration
@@ -3695,10 +3695,11 @@ class AudioPlayerService {
   bool get isPlaying => _audioPlayer.playing;
   bool get isPaused => !_audioPlayer.playing;
   bool get playing => _audioPlayer.playing;
-  Duration get position => _audioPlayer.position;
+  Duration get position => _audioPlayer.position ?? Duration.zero;
   Duration get duration => _audioPlayer.duration ?? Duration.zero;
 
-  PlayerState get playerState => _audioPlayer.playerState;
+  // Возвращает just_audio PlayerState (для совместимости с существующим кодом)
+  dynamic get playerState => _audioPlayer.playerState;
 
   Stream<Track?> get currentTrackStream {
     return Stream.periodic(
@@ -3709,7 +3710,7 @@ class AudioPlayerService {
 
   Stream<Duration> get positionStream => _audioPlayer.positionStream;
   Stream<Duration?> get durationStream => _audioPlayer.durationStream;
-  Stream<PlayerState> get playerStateStream => _audioPlayer.playerStateStream;
+  Stream<PlayerState> get playerStateStream => _audioPlayer.stateStream;
 
   // ========== РЕКЛАМА ==========
 
@@ -4018,7 +4019,7 @@ class AudioPlayerService {
 
           // ВАЖНО: Устанавливаем позицию, с которой остановились
           // Треки в мега-плейлисте и кеше уже валидны, поэтому всегда восстанавливаем сохраненную позицию
-          await _audioPlayer.seek(currentPosition);
+          await _audioPlayer.seek(currentPosition ?? Duration.zero);
           debugPrint(
             '[AudioService] Seeked to position: $currentPosition (duration: ${_audioPlayer.duration})',
           );
@@ -4028,9 +4029,9 @@ class AudioPlayerService {
           int positionCheckAttempts = 0;
           while (positionCheckAttempts < 10) {
             await Future.delayed(const Duration(milliseconds: 50));
-            final actualPosition = _audioPlayer.position;
+            final actualPosition = _audioPlayer.position ?? Duration.zero;
             final positionDiff =
-                (actualPosition.inMilliseconds - currentPosition.inMilliseconds)
+                (actualPosition.inMilliseconds - (currentPosition?.inMilliseconds ?? 0))
                     .abs();
             debugPrint(
               '[AudioService] Position check $positionCheckAttempts: actual=$actualPosition, expected=$currentPosition, diff=${positionDiff}ms',
@@ -4050,7 +4051,7 @@ class AudioPlayerService {
               debugPrint(
                 '[AudioService] Position not set correctly, retrying seek...',
               );
-              await _audioPlayer.seek(currentPosition);
+              await _audioPlayer.seek(currentPosition ?? Duration.zero);
             }
           }
 
@@ -4080,16 +4081,16 @@ class AudioPlayerService {
           }
 
           // ВАЖНО: Если позиция все еще не установлена правильно, устанавливаем еще раз
-          final positionAfterPlay = _audioPlayer.position;
+          final positionAfterPlay = _audioPlayer.position ?? Duration.zero;
           final positionDiffAfterPlay =
               (positionAfterPlay.inMilliseconds -
-                      currentPosition.inMilliseconds)
+                      (currentPosition?.inMilliseconds ?? 0))
                   .abs();
           if (positionDiffAfterPlay > 1000) {
             debugPrint(
               '[AudioService] ⚠️ Position still incorrect after play ($positionAfterPlay vs $currentPosition), seeking again...',
             );
-            await _audioPlayer.seek(currentPosition);
+            await _audioPlayer.seek(currentPosition ?? Duration.zero);
             await Future.delayed(const Duration(milliseconds: 100));
             debugPrint(
               '[AudioService] Position after second seek: ${_audioPlayer.position}',

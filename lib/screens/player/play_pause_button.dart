@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:just_audio/just_audio.dart';
+import 'package:just_audio/just_audio.dart' as ja;
 import '../../constants/colors.dart';
 import '../../services/audio_service.dart';
 import '../../providers/app_provider.dart';
@@ -9,7 +9,7 @@ class PlayPauseButton extends StatelessWidget {
   final AudioPlayerService audioService;
   final VoidCallback onPlay;
   final VoidCallback onPause;
-  final ProcessingState processingState;
+  final ja.ProcessingState processingState;
 
   const PlayPauseButton({
     super.key,
@@ -23,11 +23,11 @@ class PlayPauseButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return Consumer<AppProvider>(
       builder: (context, provider, child) {
-        return StreamBuilder<PlayerState>(
-          stream: audioService.playerStateStream,
-          initialData: audioService.playerState,
+        return StreamBuilder<ja.PlayerState>(
+          stream: audioService.playerStateStream as Stream<ja.PlayerState>?,
+          initialData: audioService.playerState as ja.PlayerState?,
           builder: (context, snapshot) {
-            final playerState = snapshot.data ?? audioService.playerState;
+            final playerState = snapshot.data ?? audioService.playerState as ja.PlayerState;
             final isPlaying = playerState.playing;
 
             // Проверяем готовность активного плейлиста

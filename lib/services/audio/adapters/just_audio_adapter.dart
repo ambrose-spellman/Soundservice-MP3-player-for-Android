@@ -205,7 +205,8 @@ class JustAudioAdapter implements IAudioPlayer {
   dynamic get audioSource => _player.audioSource;
 
   /// Метод setAudioSource для обратной совместимости (deprecated, use setSource)
-  Future<Duration?> setAudioSource(ja.AudioSource source) async {
-    return await _player.setAudioSource(source);
+  @override
+  Future<Duration?> setAudioSource(dynamic source) async {
+    return await _player.setAudioSource(source as ja.AudioSource);
   }
 }

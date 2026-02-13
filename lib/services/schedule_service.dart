@@ -15,7 +15,7 @@ import 'package:path/path.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:ntp/ntp.dart';
 import 'timezone_service.dart';
-import 'package:just_audio/just_audio.dart';
+import 'package:just_audio/just_audio.dart' as ja;
 
 const bool _scheduleServiceLogsEnabled = true;
 
@@ -47,7 +47,7 @@ class ScheduleService extends ChangeNotifier {
   Timer? _playlistCheckTimer; // Таймер проверки плейлистов каждые 3 минуты
   String? _authCode;
   int? _lastSentCurrentSongId;
-  StreamSubscription<PlayerState>? _playerStateSubscription;
+  StreamSubscription<ja.PlayerState>? _playerStateSubscription;
   bool _wasPlaying = false;
 
   // Отправка current_song с ожиданием фактического начала воспроизведения
@@ -1332,7 +1332,7 @@ class ScheduleService extends ChangeNotifier {
 
     // Подписываемся на изменения состояния плеера, чтобы отлавливать паузы/возобновления
     try {
-      _playerStateSubscription = _audioService.playerStateStream.listen((playerState) {
+      _playerStateSubscription = (_audioService.playerStateStream as Stream<ja.PlayerState>).listen((playerState) {
         try {
           final isPlaying = playerState.playing;
 
