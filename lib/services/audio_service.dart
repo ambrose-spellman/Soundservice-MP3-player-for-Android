@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:math';
 import 'dart:io';
 import 'package:just_audio/just_audio.dart' as just_audio;
-import 'package:just_audio/just_audio.dart' show ProcessingState, AudioSource, ProgressiveAudioSource, UriAudioSource;
+import 'package:just_audio/just_audio.dart' show ProcessingState;
 import 'package:flutter/foundation.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import '../models/playlist.dart';
@@ -15,9 +15,10 @@ import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart';
 import 'audio/adapters/i_audio_player.dart';
 import 'audio/adapters/just_audio_adapter.dart';
+import 'audio/adapters/audioplayers_adapter.dart';
 
 class AudioPlayerService {
-  final IAudioPlayer _audioPlayer = JustAudioAdapter();
+  final IAudioPlayer _audioPlayer = AudioPlayersAdapter();
   Playlist? _currentPlaylist;
   List<Playlist> _currentActivePlaylists = []; // Список активных плейлистов
   List<Track> _currentShuffledTracks = [];
@@ -1350,11 +1351,9 @@ class AudioPlayerService {
       // Это критично для корректного переключения после восстановления интернета
       Uri? playingUri;
       try {
-        final source = _audioPlayer.audioSource;
-        if (source is ProgressiveAudioSource) {
-          playingUri = source.uri;
-        } else if (source is UriAudioSource) {
-          playingUri = source.uri;
+        final sourceUri = _audioPlayer.currentSourceUri;
+        if (sourceUri != null) {
+          playingUri = Uri.parse(sourceUri);
         }
       } catch (_) {}
 
@@ -1467,11 +1466,9 @@ class AudioPlayerService {
     Track? currentPlayingTrack;
     Uri? playingUri;
     try {
-      final source = _audioPlayer.audioSource;
-      if (source is ProgressiveAudioSource) {
-        playingUri = source.uri;
-      } else if (source is UriAudioSource) {
-        playingUri = source.uri;
+      final sourceUri = _audioPlayer.currentSourceUri;
+      if (sourceUri != null) {
+        playingUri = Uri.parse(sourceUri);
       }
     } catch (_) {}
 
@@ -2255,9 +2252,7 @@ class AudioPlayerService {
         throw Exception('Audio file does not exist: $audioSource');
       }
 
-      await _audioPlayer.setAudioSource(
-        AudioSource.uri(Uri.parse(audioSource)),
-      );
+      await _audioPlayer.setSource(audioSource);
 
       // ВАЖНО: Восстанавливаем громкость сразу после установки источника
       // чтобы избежать проблем с отсутствием звука
@@ -2829,12 +2824,10 @@ class AudioPlayerService {
         // Пытаемся найти текущий трек по URI
         bool found = false;
         try {
-          final source = _audioPlayer.audioSource;
+          final sourceUri = _audioPlayer.currentSourceUri;
           Uri? playingUri;
-          if (source is ProgressiveAudioSource) {
-            playingUri = source.uri;
-          } else if (source is UriAudioSource) {
-            playingUri = source.uri;
+          if (sourceUri != null) {
+            playingUri = Uri.parse(sourceUri);
           }
 
           if (playingUri != null) {
@@ -3822,9 +3815,7 @@ class AudioPlayerService {
           }
 
           // Устанавливаем источник
-          await _audioPlayer.setAudioSource(
-            AudioSource.uri(Uri.parse(audioSource)),
-          );
+          await _audioPlayer.setSource(audioSource);
 
           debugPrint('[AudioService] Commercial source set successfully');
 
@@ -3995,9 +3986,7 @@ class AudioPlayerService {
           await Future.delayed(const Duration(milliseconds: 10));
 
           // Устанавливаем источник и ждем готовности
-          await _audioPlayer.setAudioSource(
-            AudioSource.uri(Uri.parse(audioSource)),
-          );
+          await _audioPlayer.setSource(audioSource);
           debugPrint('[AudioService] Track source set successfully');
 
           // ВАЖНО: Еще раз сбрасываем флаги после setAudioSource на случай,
@@ -4415,13 +4404,11 @@ class AudioPlayerService {
     try {
       if (_currentShuffledTracks.isEmpty) return;
 
-      // Получаем путь текущего source just_audio (если возможно)
-      final source = _audioPlayer.audioSource;
+      // Получаем путь текущего source (через абстракцию)
+      final sourceUri = _audioPlayer.currentSourceUri;
       Uri? playingUri;
-      if (source is ProgressiveAudioSource) {
-        playingUri = source.uri;
-      } else if (source is UriAudioSource) {
-        playingUri = source.uri;
+      if (sourceUri != null) {
+        playingUri = Uri.parse(sourceUri);
       }
       if (playingUri == null) {
         debugPrint('[AudioService] SYNC: No playing URI available');
@@ -4490,7 +4477,7 @@ class AudioPlayerService {
     }
 
     await _audioPlayer.stop();
-    await _audioPlayer.setAudioSource(AudioSource.uri(Uri.parse(trackPath)));
+    await _audioPlayer.setSource(trackPath);
     await _audioPlayer.setVolume(_normalVolume);
     _currentTrackIndex = index;
 

@@ -83,11 +83,12 @@ class JustAudioAdapter implements IAudioPlayer {
   @override
   Future<void> setSource(String url) async {
     try {
+      _currentSourceUri = url;
       if (url.startsWith('http') || url.startsWith('https')) {
-        // URL источник
+        await _player.setAudioSource(ja.AudioSource.uri(Uri.parse(url)));
+      } else if (url.startsWith('file://')) {
         await _player.setAudioSource(ja.AudioSource.uri(Uri.parse(url)));
       } else {
-        // Локальный файл
         await _player.setAudioSource(ja.AudioSource.file(url));
       }
     } catch (e) {
@@ -203,6 +204,22 @@ class JustAudioAdapter implements IAudioPlayer {
 
   @override
   dynamic get audioSource => _player.audioSource;
+
+  @override
+  String? get currentSourceUri {
+    if (_currentSourceUri != null) return _currentSourceUri;
+    try {
+      final source = _player.audioSource;
+      if (source is ja.ProgressiveAudioSource) {
+        return source.uri.toString();
+      } else if (source is ja.UriAudioSource) {
+        return source.uri.toString();
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  String? _currentSourceUri;
 
   /// Метод setAudioSource для обратной совместимости (deprecated, use setSource)
   @override

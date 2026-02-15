@@ -67,6 +67,9 @@ abstract class IAudioPlayer {
 
   /// Текущий источник аудио (для совместимости с just_audio)
   dynamic get audioSource;
+
+  /// URI текущего воспроизводимого источника (универсальное свойство)
+  String? get currentSourceUri;
 }
 
 /// Состояние аудио плеера

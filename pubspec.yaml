@@ -37,6 +37,7 @@ dependencies:
 
   # Аудио воспроизведение
   just_audio: 0.10.5
+  audioplayers: ^6.1.0
   # Сеть и данные
   dio: 5.9.0
   connectivity_plus: 7.0.0
