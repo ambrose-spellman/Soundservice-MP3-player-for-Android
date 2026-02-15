@@ -1332,7 +1332,7 @@ class ScheduleService extends ChangeNotifier {
 
     // Подписываемся на изменения состояния плеера, чтобы отлавливать паузы/возобновления
     try {
-      _playerStateSubscription = (_audioService.playerStateStream as Stream<ja.PlayerState>).listen((playerState) {
+      _playerStateSubscription = _audioService.playerStateStream.cast<ja.PlayerState>().listen((playerState) {
         try {
           final isPlaying = playerState.playing;
 

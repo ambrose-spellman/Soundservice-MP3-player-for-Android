@@ -3710,7 +3710,8 @@ class AudioPlayerService {
 
   Stream<Duration> get positionStream => _audioPlayer.positionStream;
   Stream<Duration?> get durationStream => _audioPlayer.durationStream;
-  Stream<PlayerState> get playerStateStream => _audioPlayer.stateStream;
+  // Возвращаем raw just_audio PlayerState stream для совместимости с UI
+  Stream<dynamic> get playerStateStream => _audioPlayer.playerStateStream;
 
   // ========== РЕКЛАМА ==========
 

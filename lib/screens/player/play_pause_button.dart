@@ -24,10 +24,10 @@ class PlayPauseButton extends StatelessWidget {
     return Consumer<AppProvider>(
       builder: (context, provider, child) {
         return StreamBuilder<ja.PlayerState>(
-          stream: audioService.playerStateStream as Stream<ja.PlayerState>?,
+          stream: audioService.playerStateStream.cast<ja.PlayerState>(),
           initialData: audioService.playerState as ja.PlayerState?,
           builder: (context, snapshot) {
-            final playerState = snapshot.data ?? audioService.playerState as ja.PlayerState;
+            final playerState = snapshot.data ?? (audioService.playerState as ja.PlayerState);
             final isPlaying = playerState.playing;
 
             // Проверяем готовность активного плейлиста
