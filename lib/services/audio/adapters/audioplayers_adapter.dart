@@ -20,6 +20,9 @@ class AudioPlayersAdapter implements IAudioPlayer {
   double _volume = 1.0;
   String? _currentSourceUri;
 
+  /// Флаг для подавления ложных completion событий при смене source
+  bool _isChangingSource = false;
+
   /// Текущее ja-совместимое состояние (для playerState/playerStateStream)
   ja.ProcessingState _currentProcessingState = ja.ProcessingState.idle;
 
@@ -92,6 +95,12 @@ class AudioPlayersAdapter implements IAudioPlayer {
 
     // Completion stream - трек завершен
     _completeSubscription = _player.onPlayerComplete.listen((_) {
+      // Подавляем ложные completion при смене source (рекламa/переключение трека)
+      if (_isChangingSource) {
+        debugPrint('[AudioPlayersAdapter] Suppressed completion during source change');
+        return;
+      }
+
       _cachedState = PlayerState.completed;
       _isPlaying = false;
       _currentProcessingState = ja.ProcessingState.completed;
@@ -145,6 +154,7 @@ class AudioPlayersAdapter implements IAudioPlayer {
   @override
   Future<void> setSource(String url) async {
     try {
+      _isChangingSource = true; // Подавляем ложные completion
       _currentSourceUri = url;
 
       // Эмулируем loading состояние
@@ -162,13 +172,13 @@ class AudioPlayersAdapter implements IAudioPlayer {
       if (url.startsWith('http') || url.startsWith('https')) {
         await _player.setSource(ap.UrlSource(url));
       } else if (url.startsWith('file://')) {
-        // file:// URI - извлекаем путь
         final filePath = Uri.parse(url).toFilePath();
         await _player.setSource(ap.DeviceFileSource(filePath));
       } else {
-        // Прямой путь к файлу
         await _player.setSource(ap.DeviceFileSource(url));
       }
+
+      _isChangingSource = false; // Source загружен, разрешаем completion
 
       // Эмулируем ready состояние после загрузки
       _currentProcessingState = ja.ProcessingState.ready;
@@ -182,6 +192,7 @@ class AudioPlayersAdapter implements IAudioPlayer {
         );
       }
     } catch (e) {
+      _isChangingSource = false; // Сбрасываем даже при ошибке
       debugPrint('[AudioPlayersAdapter] Error setting source: $e');
       rethrow;
     }

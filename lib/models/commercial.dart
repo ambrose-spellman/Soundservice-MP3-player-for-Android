@@ -65,7 +65,7 @@ class Commercial {
     // Проверка дней недели (если массив пустой - не проигрывать)
     if (days.isEmpty) return false;
 
-    int weekdayApi = time.weekday - 1; // 1->0, 2->1, ..., 7->6
+    int weekdayApi = time.weekday % 7; // Mon=1, ..., Sat=6, Sun=7->0
     if (!days.contains(weekdayApi)) return false;
 
     // Проверка даты
@@ -135,7 +135,7 @@ class Commercial {
       }
 
       // Проверяем день недели
-      int weekdayApi = checkDay.weekday - 1;
+      int weekdayApi = checkDay.weekday % 7; // Mon=1, ..., Sat=6, Sun=7->0
       if (!days.contains(weekdayApi)) {
         continue;
       }

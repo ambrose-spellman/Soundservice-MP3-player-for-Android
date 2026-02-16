@@ -75,8 +75,8 @@ class Playlist {
       return false;
     }
 
-    // Проверка дня недели
-    int weekdayApi = time.weekday - 1; // 1->0, 2->1, ..., 7->6
+    // Проверка дня недели (сервер: Sunday=0, Monday=1, ..., Saturday=6)
+    int weekdayApi = time.weekday % 7; // Mon=1, ..., Sat=6, Sun=7->0
     bool dayMatch = days.contains(weekdayApi);
 
     return dayMatch;
