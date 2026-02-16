@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:math';
 import 'dart:io';
-import 'package:just_audio/just_audio.dart' as just_audio;
 import 'package:just_audio/just_audio.dart' show ProcessingState;
 import 'package:flutter/foundation.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -13,12 +12,10 @@ import 'api_service.dart';
 import '../utils/logging_config.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart';
-import 'audio/adapters/i_audio_player.dart';
-import 'audio/adapters/just_audio_adapter.dart';
-import 'audio/adapters/audioplayers_adapter.dart';
+import 'audio/controllers/crossfade_controller.dart';
 
 class AudioPlayerService {
-  final IAudioPlayer _audioPlayer = AudioPlayersAdapter();
+  final CrossfadeController _audioPlayer = CrossfadeController();
   Playlist? _currentPlaylist;
   List<Playlist> _currentActivePlaylists = []; // Список активных плейлистов
   List<Track> _currentShuffledTracks = [];
@@ -100,6 +97,9 @@ class AudioPlayerService {
   Timer? _fadeInTimer;
   bool _isFadingOut = false;
   bool _isFadingIn = false;
+
+  // Флаг авто-crossfade (предотвращает повторное срабатывание)
+  bool _autoCrossfadeTriggered = false;
   Playlist? _preparedNextPlaylist;
   List<Track>? _preparedShuffledTracks;
   Timer? _preparationTimer;
@@ -840,6 +840,28 @@ class AudioPlayerService {
         debugPrint(
           '[AudioService] POSITION RAW: $positionMs/$durationMs (remaining=${remainingMs}ms, playing=${_audioPlayer.playing})',
         );
+      }
+
+      // ===== АВТО-CROSSFADE: за 4 секунды до конца трека =====
+      // Условие: трек длиннее 8 секунд, плеер играет, нет рекламы/навигации/crossfade
+      if (remainingMs <= 4200 &&
+          remainingMs > 3500 &&
+          durationMs > 8000 &&
+          !_autoCrossfadeTriggered &&
+          !_isPlayingCommercial &&
+          !_isResumingAfterCommercial &&
+          !_isSeeking &&
+          !_isNavigating &&
+          !_isFadingOut &&
+          !_isFadingIn &&
+          !_audioPlayer.isCrossfading &&
+          _audioPlayer.playing &&
+          _currentShuffledTracks.length > 1) {
+        _autoCrossfadeTriggered = true;
+        debugPrint(
+          '[AudioService] ===== AUTO-CROSSFADE TRIGGERED (${remainingMs}ms remaining) =====',
+        );
+        _triggerAutoCrossfade();
       }
 
       const completionWindowMs = 2000;
@@ -1960,6 +1982,115 @@ class AudioPlayerService {
     }
   }
 
+  /// Получить валидный путь к аудиофайлу трека (для crossfade preload).
+  /// Возвращает локальный путь или null если файл недоступен.
+  Future<String?> _resolveTrackAudioSource(Track track) async {
+    // Проверяем черный список
+    if (_blacklistService != null &&
+        _blacklistService!.isTrackBlacklisted(track.id)) {
+      return null;
+    }
+
+    // Проверяем кеш путей
+    final localPath = _getLocalPathForTrack(track);
+    if (localPath != null) {
+      final file = File(localPath);
+      if (await file.exists() && await file.length() >= 10240) {
+        return localPath;
+      }
+    }
+
+    // Проверяем через cacheService
+    if (_cacheService != null) {
+      try {
+        final cachedPath = await _cacheService!.getTrackLocalPath(track.id);
+        if (cachedPath != null) {
+          final file = File(cachedPath);
+          if (await file.exists() && await file.length() >= 10240) {
+            _localPathsCache[track.id] = cachedPath;
+            return cachedPath;
+          }
+        }
+      } catch (_) {}
+    }
+
+    return null;
+  }
+
+  /// Авто-crossfade: подготовить и выполнить crossfade за 4 секунды до конца трека.
+  /// Вызывается из position stream listener когда remaining ≈ 4 секунды.
+  Future<void> _triggerAutoCrossfade() async {
+    if (_currentShuffledTracks.isEmpty || _isNavigating) {
+      _autoCrossfadeTriggered = false;
+      return;
+    }
+
+    // Определяем следующий трек
+    final previousIndex = _currentTrackIndex;
+    final previousTrack = _currentShuffledTracks[previousIndex];
+    final nextIndex = (_currentTrackIndex + 1) % _currentShuffledTracks.length;
+    final nextTrack = _currentShuffledTracks[nextIndex];
+
+    // Получаем путь к аудиофайлу
+    final audioSource = await _resolveTrackAudioSource(nextTrack);
+    if (audioSource == null) {
+      debugPrint(
+        '[AudioService] Auto-crossfade: next track not available, will use normal completion',
+      );
+      _autoCrossfadeTriggered = false;
+      return;
+    }
+
+    _isNavigating = true;
+    try {
+      debugPrint(
+        '[AudioService] ===== AUTO-CROSSFADE: ${previousTrack.title} → ${nextTrack.title} =====',
+      );
+
+      // История (аналогично next())
+      _storeHistorySnapshot(previousTrack);
+      if (!_isHistoryNavigation) {
+        _playedTracksHistory.add(previousTrack.id);
+      }
+      if (_historyPosition != null) {
+        _historyPosition = null;
+      }
+      _isHistoryNavigation = false;
+
+      // Подготавливаем и выполняем crossfade
+      await _audioPlayer.prepareNextTrack(audioSource);
+      await _audioPlayer.executeCrossfade(
+        duration: const Duration(seconds: 4),
+        normalVolume: _normalVolume,
+      );
+
+      // Обновляем индекс и состояние
+      _currentTrackIndex = nextIndex;
+      _tracksPlayedFromCurrentPlaylist++;
+
+      // UI уведомления
+      _shouldNotifyTrackStarted = true;
+      _pendingTrackId = nextTrack.id;
+      onTrackSwitched?.call();
+      onTrackChanged?.call();
+      _updateTrackCoverPath(nextTrack).catchError((_) {});
+      if (_currentPlaylist != null && _currentShuffledTracks.isNotEmpty) {
+        onPlaylistReady?.call();
+      }
+
+      // Уведомляем о завершении предыдущего трека
+      onTrackCompleted?.call();
+
+      debugPrint('[AudioService] ✅ AUTO-CROSSFADE completed successfully');
+    } catch (e) {
+      debugPrint('[AudioService] Auto-crossfade failed: $e');
+      // Fallback: нормальное завершение обработает переключение
+    } finally {
+      _autoCrossfadeTriggered = false;
+      _isNavigating = false;
+    }
+  }
+
   // Установка текущего трека
   Future<void> _setCurrentTrack(
     int index, [
@@ -1974,12 +2105,12 @@ class AudioPlayerService {
       return;
     }
 
-    // ВАЖНО: Сбрасываем флаги seek при установке нового трека
-    // чтобы избежать конфликтов с завершением трека
+    // ВАЖНО: Сбрасываем флаги seek и crossfade при установке нового трека
     _isSeeking = false;
     _lastSeekTime = null;
     _seekCompleteTimer?.cancel();
     _seekCompleteTimer = null;
+    _autoCrossfadeTriggered = false;
 
     final track = _currentShuffledTracks[index];
     debugPrint(
@@ -2958,38 +3089,11 @@ class AudioPlayerService {
         '[AudioService] Moving from track $previousTrackIndex to track $_currentTrackIndex (${_currentTrackIndex + 1}/${_currentShuffledTracks.length})',
       );
 
-      if (!useQuickMode && wasPlaying) {
-        // CROSSFADE ЭФФЕКТ: наложение 5 секунд
-        try {
-          final currentDuration = _audioPlayer.duration ?? Duration.zero;
-          final currentPosition = _audioPlayer.position ?? Duration.zero;
-          final remainingDuration = currentDuration - currentPosition;
-
-          // Определяем время для fade-out (5 секунд, но не больше оставшегося времени)
-          final fadeOutDuration = remainingDuration.inMilliseconds < 2000
-              ? remainingDuration
-              : const Duration(milliseconds: 2000);
-
-          if (fadeOutDuration.inMilliseconds > 0) {
-            debugPrint(
-              '[AudioService] Starting crossfade: fading out last ${fadeOutDuration.inSeconds} seconds before switching',
-            );
-
-            // Начинаем fade-out старого трека
-            // Запускаем в фоне, но даем ему немного времени начаться
-            _fadeOut(fadeOutDuration).catchError((e) {
-              debugPrint('[AudioService] Error during fade-out: $e');
-            });
-
-            // Даем fade-out начаться (небольшая задержка для плавности)
-            await Future.delayed(const Duration(milliseconds: 200));
-          }
-        } catch (e) {
-          debugPrint('[AudioService] Error preparing crossfade: $e');
-        }
-      } else if (useQuickMode) {
-        // Для быстрого режима отменяем любые fade-out
+      if (useQuickMode) {
+        // Для быстрого режима отменяем любые fade
         _cancelFadeOut();
+        _cancelFadeIn();
+        _audioPlayer.cancelCrossfade();
         await _audioPlayer.setVolume(_normalVolume);
       }
 
@@ -2998,18 +3102,15 @@ class AudioPlayerService {
         debugPrint(
           '[AudioService] ERROR: Track index $_currentTrackIndex is out of bounds (max: ${_currentShuffledTracks.length - 1})',
         );
-        // Исправляем индекс
         _currentTrackIndex = 0;
         debugPrint('[AudioService] Reset track index to 0');
       }
 
       // ВАЖНО: Проверяем, что трек есть в кеше перед переключением
-      // В офлайне используем только скачанные треки
       final nextTrack = _currentShuffledTracks[_currentTrackIndex];
       final nextTrackPath = _getLocalPathForTrack(nextTrack);
       bool trackAvailable = false;
 
-      // Проверяем наличие файла трека
       if (nextTrackPath != null) {
         final file = File(nextTrackPath);
         if (await file.exists() && await file.length() > 0) {
@@ -3018,7 +3119,6 @@ class AudioPlayerService {
         }
       }
 
-      // Если трек не найден, проверяем через cacheService
       if (!trackAvailable && _cacheService != null) {
         try {
           final localPath = await _cacheService!.getTrackLocalPath(
@@ -3039,31 +3139,15 @@ class AudioPlayerService {
         }
       }
 
-      // Если трек недоступен, ищем следующий доступный трек
       if (!trackAvailable) {
         debugPrint(
-          '[AudioService] WARNING: Next track ${nextTrack.title} (index $_currentTrackIndex) not available, searching for available track...',
+          '[AudioService] WARNING: Next track ${nextTrack.title} (index $_currentTrackIndex) not available, searching...',
         );
-        debugPrint(
-          '[AudioService] History position: $_historyPosition, history length: ${_playedTracksHistory.length}',
-        );
-        debugPrint(
-          '[AudioService] Current shuffled tracks: ${_currentShuffledTracks.length}',
-        );
-        if (_historyPosition != null) {
-          debugPrint(
-            '[AudioService] In history mode, current history position: $_historyPosition',
-          );
-        }
 
-        // ВАЖНО: Ищем доступный трек, начиная с текущего индекса
         final found = await _findNextAvailableTrack();
         if (!found) {
           debugPrint(
-            '[AudioService] ERROR: No available tracks found in playlist (${_currentShuffledTracks.length} tracks total), stopping playback',
-          );
-          debugPrint(
-            '[AudioService] History position: $_historyPosition, history: $_playedTracksHistory',
+            '[AudioService] ERROR: No available tracks found in playlist',
           );
           await _audioPlayer.stop();
           _wasPlaying = false;
@@ -3076,108 +3160,93 @@ class AudioPlayerService {
         }
       }
 
-      // Устанавливаем новый трек
+      // ===== Устанавливаем новый трек =====
       if (useQuickMode) {
+        // БЫСТРЫЙ РЕЖИМ: обычная установка трека
         await _setCurrentTrackQuick(_currentTrackIndex);
         debugPrint(
           '[AudioService] Quick moved to next track: ${_currentShuffledTracks[_currentTrackIndex].title}',
         );
-      } else {
-        // ВАЖНО: Отменяем все fade-эффекты перед установкой нового трека
-        // чтобы старый трек не продолжал fade после переключения
-        _cancelFadeOut();
-        _cancelFadeIn();
 
-        // Для crossfade устанавливаем новый трек с нулевой громкостью
-        // setAudioSource остановит старый трек, но fade-out уже начался
-        await _audioPlayer.setVolume(0.0);
-
-        await _setCurrentTrack(_currentTrackIndex, 0, false, true, false);
-        debugPrint(
-          '[AudioService] Moved to next track: ${_currentShuffledTracks[_currentTrackIndex].title}',
-        );
-      }
-
-      // Уведомление о готовности плейлиста происходит внутри _setCurrentTrack
-      // поэтому здесь не нужно дублировать вызов
-
-      // ВАЖНО: Автоматически запускаем воспроизведение если плеер был в состоянии воспроизведения
-      // Это критично для автоматического переключения треков при завершении
-      // НО ТОЛЬКО если пользователь не поставил на паузу явно
-      debugPrint(
-        '[AudioService] Next: wasPlaying=$wasPlaying, _wasPlaying=$_wasPlaying, _isPausedByUser=$_isPausedByUser, _historyPosition=$_historyPosition',
-      );
-      if (wasPlaying && !_isPausedByUser) {
-        debugPrint(
-          '[AudioService] Player was playing, auto-starting next track (wasPlaying: $wasPlaying)',
-        );
-        if (!useQuickMode) {
-          // CROSSFADE: fade-in нового трека (1 секунда)
-          debugPrint(
-            '[AudioService] Starting crossfade: fade-in new track (1 second)',
-          );
-          await play();
-          // Начинаем fade-in нового трека (громкость увеличивается с 0 до нормальной за 3 секунды)
-          await _fadeIn(const Duration(milliseconds: 3000));
-          debugPrint('[AudioService] Crossfade completed: new track faded in');
-        } else {
+        if (wasPlaying && !_isPausedByUser) {
           debugPrint('[AudioService] Starting playback in quick mode');
           await play(useQuickMode);
         }
+      } else if (wasPlaying && !_isPausedByUser) {
+        // ИСТИННЫЙ CROSSFADE: два плеера одновременно
+        final crossfadeTrack = _currentShuffledTracks[_currentTrackIndex];
+        final audioSource = await _resolveTrackAudioSource(crossfadeTrack);
 
-        // ВАЖНО: Проверяем, что воспроизведение действительно запустилось
-        // НО ТОЛЬКО если пользователь не поставил на паузу
-        await Future.delayed(const Duration(milliseconds: 300));
+        if (audioSource != null) {
+          try {
+            debugPrint(
+              '[AudioService] ===== TRUE CROSSFADE: ${crossfadeTrack.title} =====',
+            );
 
-        // ВАЖНО: Проверяем паузу перед повторной попыткой запуска
-        if (_isPausedByUser) {
+            // Подготавливаем следующий трек на standby плеере
+            await _audioPlayer.prepareNextTrack(audioSource);
+
+            // Выполняем crossfade (параллельный fade-out/fade-in, 4 секунды)
+            await _audioPlayer.executeCrossfade(
+              duration: const Duration(seconds: 4),
+              normalVolume: _normalVolume,
+            );
+
+            // UI уведомления (аналог _setCurrentTrack)
+            _currentTrackIndex = _currentTrackIndex; // Уже установлен
+            _shouldNotifyTrackStarted = true;
+            _pendingTrackId = crossfadeTrack.id;
+            onTrackSwitched?.call();
+            onTrackChanged?.call();
+            _updateTrackCoverPath(crossfadeTrack).catchError((_) {});
+            if (_currentPlaylist != null && _currentShuffledTracks.isNotEmpty) {
+              onPlaylistReady?.call();
+            }
+
+            debugPrint('[AudioService] ✅ TRUE CROSSFADE completed');
+          } catch (e) {
+            debugPrint(
+              '[AudioService] Crossfade failed: $e, falling back to regular switch',
+            );
+            // Fallback: обычная установка трека
+            _cancelFadeOut();
+            _cancelFadeIn();
+            await _audioPlayer.setVolume(_normalVolume);
+            await _setCurrentTrack(_currentTrackIndex, 0, false, true, false);
+            await play();
+          }
+        } else {
+          // Файл трека не найден — обычная установка (с возможным скачиванием)
           debugPrint(
-            '[AudioService] Skipping playback retry - user has paused playback',
+            '[AudioService] Track file not resolved for crossfade, using regular switch',
           );
-        } else if (!_audioPlayer.playing) {
+          await _setCurrentTrack(_currentTrackIndex, 0, false, true, false);
+          await play();
+          await _fadeIn(const Duration(milliseconds: 1000));
+        }
+      } else {
+        // Плеер не играл — просто устанавливаем трек без воспроизведения
+        debugPrint(
+          '[AudioService] Player was not playing, setting track without playback',
+        );
+        await _setCurrentTrack(_currentTrackIndex, 0, false, true, false);
+      }
+
+      // Проверяем, что воспроизведение запустилось (для всех режимов)
+      if (wasPlaying && !_isPausedByUser) {
+        await Future.delayed(const Duration(milliseconds: 300));
+        if (!_isPausedByUser && !_audioPlayer.playing) {
           debugPrint(
-            '[AudioService] WARNING: Playback did not start automatically, retrying...',
+            '[AudioService] WARNING: Playback did not start, retrying...',
           );
           try {
             await _audioPlayer.play();
-            debugPrint('[AudioService] Playback started after retry');
           } catch (e) {
-            debugPrint(
-              '[AudioService] ERROR: Failed to start playback after retry: $e',
-            );
-            // ВАЖНО: Если не удалось запустить, пробуем еще раз через небольшую задержку
-            // НО ТОЛЬКО если пользователь не поставил на паузу
-            Future.delayed(const Duration(milliseconds: 500), () async {
-              if (!_isPausedByUser && !_audioPlayer.playing) {
-                try {
-                  debugPrint('[AudioService] Second retry attempt...');
-                  await _audioPlayer.play();
-                  debugPrint(
-                    '[AudioService] Playback started after second retry',
-                  );
-                } catch (e2) {
-                  debugPrint(
-                    '[AudioService] ERROR: Second retry also failed: $e2',
-                  );
-                }
-              }
-            });
+            debugPrint('[AudioService] Playback retry failed: $e');
           }
         } else {
-          debugPrint('[AudioService] ✅ Playback started successfully');
+          debugPrint('[AudioService] ✅ Playback running successfully');
         }
-      } else {
-        debugPrint(
-          '[AudioService] Player was not playing (wasPlaying: $wasPlaying), not auto-starting',
-        );
-      }
-
-      if (useQuickMode) {
-        debugPrint('[AudioService] Auto-started playing next track quickly');
-      } else {
-        debugPrint(
-          '[AudioService] Auto-started playing next track with crossfade',
-        );
       }
     } finally {
       debugPrint(
