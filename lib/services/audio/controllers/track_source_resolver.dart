@@ -1,0 +1,338 @@
+import 'dart:io';
+import 'package:flutter/foundation.dart';
+import '../../../models/playlist.dart';
+import '../audio_service_state.dart';
+
+/// Resolves audio sources for tracks — finds local files,
+/// validates cached audio, and provides URL fallbacks.
+///
+/// Extracted from AudioPlayerService to isolate track resolution logic.
+class TrackSourceResolver {
+  final AudioServiceState _state;
+
+  TrackSourceResolver(this._state);
+
+  /// Получение локального пути для трека
+  String? getLocalPathForTrack(Track track) {
+    if (_state.localPathsCache.containsKey(track.id)) {
+      return _state.localPathsCache[track.id];
+    }
+    if (track.localPath != null && track.localPath!.isNotEmpty) {
+      return track.localPath;
+    }
+    return null;
+  }
+
+  /// Проверяет и обеспечивает наличие локального файла трека
+  Future<String?> ensureTrackLocalFile(Track track) async {
+    String? localPath = getLocalPathForTrack(track) ?? track.localPath;
+
+    if (localPath != null) {
+      final file = File(localPath);
+      if (await file.exists()) {
+        final fileSize = await file.length();
+        if (fileSize >= 10240) {
+          final cachedTrack = await _state.cacheService?.loadCachedTrack(track.id);
+          if (cachedTrack != null) {
+            final isValid = await cachedTrack.isAudioValid();
+            if (isValid) {
+              _state.localPathsCache[track.id] = localPath;
+              debugPrint(
+                '[AudioService] Track file validated: ${track.id} (${cachedTrack.expectedAudioSize ?? fileSize} bytes)',
+              );
+              return localPath;
+            } else {
+              debugPrint(
+                '[AudioService] Track file invalid (will be re-downloaded): ${track.id}',
+              );
+              try {
+                await file.delete();
+                _state.localPathsCache.remove(track.id);
+                _state.historyTrackSnapshots.remove(track.id);
+              } catch (e) {
+                debugPrint('[AudioService] Error deleting invalid file: $e');
+              }
+            }
+          } else {
+            _state.localPathsCache[track.id] = localPath;
+            debugPrint(
+              '[AudioService] Track file found (no metadata): ${track.id} ($fileSize bytes)',
+            );
+            return localPath;
+          }
+        } else {
+          debugPrint(
+            '[AudioService] Track file too small (incomplete): ${track.id} ($fileSize bytes, minimum: 10240 bytes)',
+          );
+          try {
+            await file.delete();
+            _state.localPathsCache.remove(track.id);
+            _state.historyTrackSnapshots.remove(track.id);
+          } catch (e) {
+            debugPrint('[AudioService] Error deleting incomplete file: $e');
+          }
+        }
+      } else {
+        _state.localPathsCache.remove(track.id);
+      }
+    }
+
+    if (_state.cacheService != null) {
+      try {
+        final cachedPath = await _state.cacheService!.getTrackLocalPath(track.id);
+        if (cachedPath != null) {
+          final file = File(cachedPath);
+          if (await file.exists()) {
+            final fileSize = await file.length();
+            if (fileSize >= 10240) {
+              final cachedTrack = await _state.cacheService!.loadCachedTrack(track.id);
+              bool isValid = true;
+              if (cachedTrack != null) {
+                isValid = await cachedTrack.isAudioValid();
+                if (!isValid) {
+                  debugPrint(
+                    '[AudioService] Track file from cache is invalid: ${track.id}',
+                  );
+                  try {
+                    await file.delete();
+                    _state.localPathsCache.remove(track.id);
+                    _state.historyTrackSnapshots.remove(track.id);
+                  } catch (e) {
+                    debugPrint('[AudioService] Error deleting invalid file: $e');
+                  }
+                  return null;
+                }
+              }
+              if (isValid) {
+                _state.localPathsCache[track.id] = cachedPath;
+                debugPrint(
+                  '[AudioService] Track file from cache validated: ${track.id} (${cachedTrack?.expectedAudioSize ?? fileSize} bytes)',
+                );
+                return cachedPath;
+              }
+            } else {
+              debugPrint(
+                '[AudioService] Track file from cache too small (incomplete): ${track.id} ($fileSize bytes)',
+              );
+            }
+          }
+        }
+      } catch (e) {
+        debugPrint(
+          '[AudioService] Error ensuring local file for track ${track.id}: $e',
+        );
+      }
+    }
+
+    return null;
+  }
+
+  /// Разрешает аудио-источник для трека (локальный файл или URL)
+  Future<String?> resolveTrackAudioSource(Track track) async {
+    if (_state.blacklistService != null &&
+        _state.blacklistService!.isTrackBlacklisted(track.id)) {
+      return null;
+    }
+
+    final localPath = getLocalPathForTrack(track);
+    if (localPath != null) {
+      final file = File(localPath);
+      if (await file.exists() && await file.length() >= 10240) {
+        return localPath;
+      }
+    }
+
+    if (_state.cacheService != null) {
+      try {
+        final cachedPath = await _state.cacheService!.getTrackLocalPath(track.id);
+        if (cachedPath != null) {
+          final file = File(cachedPath);
+          if (await file.exists() && await file.length() >= 10240) {
+            _state.localPathsCache[track.id] = cachedPath;
+            return cachedPath;
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (track.url.isNotEmpty) {
+      debugPrint(
+        '[AudioService] _resolveTrackAudioSource: using URL fallback for track ${track.id}',
+      );
+      return track.url;
+    }
+
+    return null;
+  }
+
+  /// Обновляет кеш локальных путей для всех треков плейлиста
+  Future<void> updateLocalPaths() async {
+    if (_state.currentPlaylist == null || _state.cacheService == null) return;
+
+    debugPrint(
+      '[AudioService] Updating local paths for playlist: ${_state.currentPlaylist!.name}',
+    );
+
+    await _state.cacheService!.getAllLocalFiles();
+
+    int foundFiles = 0;
+    for (final track in _state.currentPlaylist!.tracks) {
+      if (_state.localPathsCache.containsKey(track.id)) {
+        final cachedPath = _state.localPathsCache[track.id]!;
+        final file = File(cachedPath);
+        if (await file.exists()) {
+          foundFiles++;
+          debugPrint('[AudioService] Using cached local path: $cachedPath');
+          continue;
+        } else {
+          _state.localPathsCache.remove(track.id);
+        }
+      }
+
+      if (track.localPath != null && track.localPath!.isNotEmpty) {
+        final file = File(track.localPath!);
+        if (await file.exists()) {
+          _state.localPathsCache[track.id] = track.localPath!;
+          foundFiles++;
+          debugPrint(
+            '[AudioService] Using existing local path: ${track.localPath}',
+          );
+          continue;
+        }
+      }
+
+      final localPath = await _state.cacheService!.getTrackLocalPath(track.id);
+      if (localPath != null) {
+        final file = File(localPath);
+        if (await file.exists()) {
+          _state.localPathsCache[track.id] = localPath;
+          foundFiles++;
+          debugPrint(
+            '[AudioService] Found local path via CacheService: $localPath',
+          );
+        }
+      }
+    }
+
+    debugPrint(
+      '[AudioService] Found $foundFiles local files out of ${_state.currentPlaylist!.tracks.length} tracks',
+    );
+  }
+
+  /// Фильтрация плейлиста, оставляя только скачанные треки
+  Future<void> filterDownloadedTracks() async {
+    if (_state.currentPlaylist == null || _state.cacheService == null) return;
+
+    debugPrint('[AudioService] Фильтруем скачанные треки...');
+
+    final originalTracks = _state.currentPlaylist!.tracks;
+    final downloadedTracks = <Track>[];
+    final missingTracks = <Track>[];
+
+    for (final track in originalTracks) {
+      final isCached = await _state.cacheService!.isTrackCached(track.id);
+      if (isCached) {
+        downloadedTracks.add(track);
+        debugPrint('[AudioService] Трек "${track.title}" скачан');
+      } else {
+        missingTracks.add(track);
+        debugPrint(
+          '[AudioService] Трек "${track.title}" недоскачен, добавляем в фоновую докачку',
+        );
+      }
+    }
+
+    debugPrint(
+      '[AudioService] Скачано: ${downloadedTracks.length}/${originalTracks.length} треков',
+    );
+
+    if (downloadedTracks.isNotEmpty) {
+      final filteredPlaylist = Playlist(
+        id: _state.currentPlaylist!.id,
+        name: _state.currentPlaylist!.name,
+        startTime: _state.currentPlaylist!.startTime,
+        endTime: _state.currentPlaylist!.endTime,
+        days: _state.currentPlaylist!.days,
+        startDate: _state.currentPlaylist!.startDate,
+        endDate: _state.currentPlaylist!.endDate,
+        tracks: downloadedTracks,
+      );
+      _state.currentPlaylist = filteredPlaylist;
+    }
+
+    if (missingTracks.isNotEmpty) {
+      debugPrint(
+        '[AudioService] Найдено ${missingTracks.length} недоскаченных треков, но фоновая загрузка отключена',
+      );
+    }
+  }
+
+  /// Обновление плейлиста с новыми скачанными треками
+  Future<void> refreshDownloadedTracks({
+    required Future<void> Function() syncWithPlayer,
+  }) async {
+    if (_state.currentPlaylist == null || _state.cacheService == null) return;
+
+    debugPrint('[AudioService] Обновляем список скачанных треков...');
+
+    if (_state.audioPlayer.playing || _state.wasPlaying) {
+      debugPrint(
+        '[AudioService] Skipping playlist refresh during playback to avoid track switching',
+      );
+      return;
+    }
+
+    List<Track> originalTracks;
+    if (_state.onGetOriginalPlaylist != null) {
+      final originalPlaylist = _state.onGetOriginalPlaylist!(_state.currentPlaylist!.id);
+      originalTracks = originalPlaylist?.tracks ?? _state.currentPlaylist!.tracks;
+    } else {
+      originalTracks = _state.currentPlaylist!.tracks;
+    }
+
+    final newDownloadedTracks = <Track>[];
+
+    for (final track in originalTracks) {
+      final isCached = await _state.cacheService!.isTrackCached(track.id);
+      if (isCached) {
+        newDownloadedTracks.add(track);
+      }
+    }
+
+    if (newDownloadedTracks.length > _state.currentPlaylist!.tracks.length) {
+      debugPrint(
+        '[AudioService] Найдены новые скачанные треки: ${newDownloadedTracks.length} vs ${_state.currentPlaylist!.tracks.length}',
+      );
+
+      final updatedPlaylist = Playlist(
+        id: _state.currentPlaylist!.id,
+        name: _state.currentPlaylist!.name,
+        startTime: _state.currentPlaylist!.startTime,
+        endTime: _state.currentPlaylist!.endTime,
+        days: _state.currentPlaylist!.days,
+        startDate: _state.currentPlaylist!.startDate,
+        endDate: _state.currentPlaylist!.endDate,
+        tracks: newDownloadedTracks,
+      );
+
+      _state.currentPlaylist = updatedPlaylist;
+
+      final existingTrackIds = _state.currentShuffledTracks.map((t) => t.id).toSet();
+      final newTracks = newDownloadedTracks
+          .where((track) => !existingTrackIds.contains(track.id))
+          .toList();
+
+      if (newTracks.isNotEmpty) {
+        _state.currentShuffledTracks.addAll(newTracks);
+        debugPrint(
+          '[AudioService] Добавлено ${newTracks.length} новых треков в существующий порядок',
+        );
+      }
+
+      debugPrint(
+        '[AudioService] Плейлист обновлен с ${newDownloadedTracks.length} скачанными треками (порядок сохранен)',
+      );
+    }
+    await syncWithPlayer();
+  }
+}

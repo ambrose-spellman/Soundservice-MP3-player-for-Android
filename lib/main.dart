@@ -1,14 +1,24 @@
-﻿import 'package:flutter/material.dart';
+﻿import 'dart:io';
+import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'providers/app_provider.dart';
 import 'constants/colors.dart';
 import 'screens/auth_screen.dart';
 import 'screens/navigation_panel.dart';
 import 'widgets/splash_screen.dart';
+import 'widgets/onboarding_loading_screen.dart';
 import 'widgets/loading_skeleton.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Инициализация sqflite для десктопных платформ (Windows, Linux, macOS)
+  if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+  }
+
   print('🚀 MAIN FUNCTION CALLED - APP STARTING');
   runApp(const MusicPlayerApp());
 }
@@ -41,27 +51,25 @@ class AppRouter extends StatelessWidget {
   Widget build(BuildContext context) {
     return Consumer<AppProvider>(
       builder: (context, provider, child) {
-        // Ожидание ответа от сервера - показываем splash screen (ВЫСШИЙ ПРИОРИТЕТ)
-        // НО если уже началось скачивание первых треков, показываем экран с прогресс-баром
-        if (provider.isWaitingForServerResponse &&
-            !(provider.currentLoadingStage == LoadingStage.downloadingTracks &&
-                provider.isLoadingFirstTracks)) {
-          return const SplashScreen();
-        }
-
-        // Переключение плейлистов - показываем скелетон плеера
-        if (provider.isPlaylistSwitching) {
+        // Переключение плейлистов поверх плеера — показываем скелетон
+        if (provider.currentScreen == AppScreen.player &&
+            provider.isPlaylistSwitching) {
           return const LoadingSkeleton(
             isLoading: true,
             child: NavigationPanel(),
           );
         }
 
-        if (provider.isAuthorized) {
-          return const NavigationPanel();
+        switch (provider.currentScreen) {
+          case AppScreen.splash:
+            return const SplashScreen();
+          case AppScreen.auth:
+            return const AuthScreen();
+          case AppScreen.loading:
+            return const OnboardingLoadingScreen();
+          case AppScreen.player:
+            return const NavigationPanel();
         }
-
-        return const AuthScreen();
       },
     );
   }

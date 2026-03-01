@@ -82,90 +82,6 @@ class PlayerScreen extends StatelessWidget {
           );
         }
 
-        // Показываем экраны онбординга в зависимости от этапа
-        if (provider.isInitialLoading == LoadingStage.checkingPlaylists) {
-          return Scaffold(
-            backgroundColor: AppColors.primaryBackground,
-            body: Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const CircularProgressIndicator(),
-                  const SizedBox(height: 32),
-                  const Text(
-                    'Смотрим какие плейлисты активны',
-                    style: TextStyle(
-                    color: AppColors.textPrimary,
-                      fontSize: 18,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                ],
-              ),
-            ),
-          );
-        }
-
-        // Показываем прогресс загрузки первых треков
-        if (provider.isInitialLoading &&
-            (provider.currentLoadingStage == LoadingStage.downloadingTracks ||
-                provider.isLoadingFirstTracks)) {
-          return Scaffold(
-            backgroundColor: AppColors.primaryBackground,
-            appBar: AppBar(
-              backgroundColor: AppColors.primaryBackground,
-              elevation: 0,
-              leading: Padding(
-                padding: const EdgeInsets.all(8.0),
-                child: Image.asset(
-                  'assets/icon/app_icon.png',
-                  width: 32,
-                  height: 32,
-                ),
-              ),
-              title: const Text(
-                'Sound Service',
-                style: TextStyle(
-                  color: AppColors.textPrimary,
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              centerTitle: true,
-            ),
-            body: Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24.0),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    const CircularProgressIndicator(),
-                    const SizedBox(height: 24),
-                    LinearProgressIndicator(
-                      value: provider.firstTracksTotal > 0
-                          ? provider.firstTracksDownloaded /
-                                provider.firstTracksTotal
-                          : 0,
-                      backgroundColor: AppColors.divider,
-                      color: AppColors.accent,
-                      minHeight: 8,
-                    ),
-                    const SizedBox(height: 16),
-                    Text(
-                      'Загрузка первых треков: ${provider.firstTracksDownloaded} из ${provider.firstTracksTotal}',
-                      style: const TextStyle(
-                        color: AppColors.textPrimary,
-                        fontSize: 16,
-                      ),
-                      textAlign: TextAlign.center,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-        }
-
         // Показываем лоадер только при переключении плейлистов
         if (provider.isPlaylistSwitching) {
           return Scaffold(
@@ -246,183 +162,190 @@ class PlayerScreen extends StatelessWidget {
             ),
             actions: _buildAppBarActions(context, provider),
           ),
-          body: Column(
-            children: [
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(
-                    children: [
-                      // Информация о текущем треке
-                      const CurrentTrackInfo(),
-                      const SizedBox(height: 32),
+          body: LayoutBuilder(
+            builder: (context, constraints) {
+              return SingleChildScrollView(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    minHeight: constraints.maxHeight,
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        // Информация о текущем треке
+                        const CurrentTrackInfo(),
+                        const SizedBox(height: 24),
 
-                      // Прогресс бар - показываем только если не переключаемся
-                      if (!isPlaylistSwitching) ...[
-                        StreamingPlayerProgressBar(
-                          positionStream: audioService.positionStream,
-                          durationStream: audioService.durationStream,
-                          onSeek: (position) => audioService.seek(position),
-                          onSeekStart: () => audioService.startSeeking(),
-                          onSeekEnd: () => audioService.endSeeking(),
-                        ),
-                        const SizedBox(height: 32),
-                      ],
-
-                      // Кнопки управления - показываем только если не переключаемся
-                      if (!isPlaylistSwitching) ...[
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                        // Прогресс бар и кнопки управления внизу
+                        Column(
+                          mainAxisSize: MainAxisSize.min,
                           children: [
-                            // Кнопка предыдущий трек
-                            SizedBox(
-                              width: 48,
-                              height: 48,
-                              child: Stack(
-                                alignment: Alignment.center,
+                            // Прогресс бар - показываем только если не переключаемся
+                            if (!isPlaylistSwitching) ...[
+                              StreamingPlayerProgressBar(
+                                positionStream: audioService.positionStream,
+                                durationStream: audioService.durationStream,
+                                onSeek: (position) => audioService.seek(position),
+                                onSeekStart: () => audioService.startSeeking(),
+                                onSeekEnd: () => audioService.endSeeking(),
+                              ),
+                              const SizedBox(height: 24),
+                            ],
+
+                            // Кнопки управления - показываем только если не переключаемся
+                            if (!isPlaylistSwitching) ...[
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                                 children: [
-                            IconButton(
-                                    onPressed: isPreviousLoading
-                                        ? null
-                                        : () {
-                                            debugPrint(
-                                              '[PlayerScreen] Previous button pressed - starting 5 second delay',
-                                            );
-                                            // Запускаем лоадер с задержкой в 5 секунд перед вызовом previous()
-                                            provider.triggerPreviousButtonLoader(
-                                              () {
-                                                debugPrint(
-                                                  '[PlayerScreen] 5 second delay completed - calling previous()',
-                                                );
-                                                audioService.previous();
-                                              },
-                                            );
-                                          },
-                              icon: const Icon(Icons.skip_previous),
-                              iconSize: 32,
-                                    color: isPreviousLoading
-                                        ? AppColors.textSecondary
-                                        : AppColors.textPrimary,
-                                    tooltip: isPreviousLoading
-                                        ? 'Ожидание переключения...'
-                                        : 'Предыдущий трек',
-                                  ),
-                                  if (isPreviousLoading)
-                                    Positioned.fill(
-                                      child: Center(
-                                        child: SizedBox(
-                                          width: 20,
-                                          height: 20,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                            valueColor:
-                                                AlwaysStoppedAnimation<Color>(
-                                                  AppColors.accent,
-                                                ),
-                                          ),
+                                  // Кнопка предыдущий трек
+                                  SizedBox(
+                                    width: 48,
+                                    height: 48,
+                                    child: Stack(
+                                      alignment: Alignment.center,
+                                      children: [
+                                        IconButton(
+                                          onPressed: isPreviousLoading
+                                              ? null
+                                              : () {
+                                                  debugPrint(
+                                                    '[PlayerScreen] Previous button pressed - starting 5 second delay',
+                                                  );
+                                                  provider.triggerPreviousButtonLoader(
+                                                    () {
+                                                      debugPrint(
+                                                        '[PlayerScreen] 5 second delay completed - calling previous()',
+                                                      );
+                                                      audioService.previous();
+                                                    },
+                                                  );
+                                                },
+                                          icon: const Icon(Icons.skip_previous),
+                                          iconSize: 32,
+                                          color: isPreviousLoading
+                                              ? AppColors.textSecondary
+                                              : AppColors.textPrimary,
+                                          tooltip: isPreviousLoading
+                                              ? 'Ожидание переключения...'
+                                              : 'Предыдущий трек',
                                         ),
-                                      ),
+                                        if (isPreviousLoading)
+                                          Positioned.fill(
+                                            child: Center(
+                                              child: SizedBox(
+                                                width: 20,
+                                                height: 20,
+                                                child: CircularProgressIndicator(
+                                                  strokeWidth: 2,
+                                                  valueColor:
+                                                      AlwaysStoppedAnimation<Color>(
+                                                        AppColors.accent,
+                                                      ),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                      ],
                                     ),
+                                  ),
+
+                                  // Кнопка плей/пауза
+                                  PlayPauseButton(
+                                    audioService: audioService,
+                                    onPlay: () => audioService.play(),
+                                    onPause: () => audioService.pause(),
+                                    processingState:
+                                        audioService.playerState.processingState,
+                                  ),
+
+                                  // Кнопка добавления в черный список
+                                  Consumer<AppProvider>(
+                                    builder: (context, provider, child) {
+                                      final canAdd =
+                                          provider.canAddToBlacklist &&
+                                          !provider.isAddingToBlacklist;
+                                      return IconButton(
+                                        onPressed: () {
+                                          if (canAdd) {
+                                            _addToBlacklist(context);
+                                          } else {
+                                            final tracksCount =
+                                                provider.megaPlaylistTracksCount;
+                                            final limitMessage =
+                                                provider.blacklistLimitMessage;
+
+                                            String message;
+                                            if (limitMessage != null) {
+                                              message = limitMessage;
+                                            } else if (tracksCount <= 15) {
+                                              message =
+                                                  'Недостаточно треков: для добавления в черный список необходимо больше 15 скачанных треков. Сейчас доступно $tracksCount.';
+                                            } else {
+                                              message = 'Кнопка недоступна';
+                                            }
+
+                                            ScaffoldMessenger.of(
+                                              context,
+                                            ).showSnackBar(
+                                              SnackBar(
+                                                content: Text(message),
+                                                backgroundColor: Colors.orange,
+                                                duration: const Duration(seconds: 4),
+                                              ),
+                                            );
+                                          }
+                                        },
+                                        icon: provider.isAddingToBlacklist
+                                            ? const SizedBox(
+                                                width: 20,
+                                                height: 20,
+                                                child: CircularProgressIndicator(
+                                                  strokeWidth: 2,
+                                                  valueColor:
+                                                      AlwaysStoppedAnimation<Color>(
+                                                        AppColors.accent,
+                                                      ),
+                                                ),
+                                              )
+                                            : const Icon(Icons.block),
+                                        iconSize: 32,
+                                        color: provider.isAddingToBlacklist
+                                            ? AppColors.accent
+                                            : canAdd
+                                            ? AppColors.textPrimary
+                                            : AppColors.textSecondary.withValues(
+                                                alpha: 0.5,
+                                              ),
+                                        tooltip: provider.isAddingToBlacklist
+                                            ? 'Добавление в черный список...'
+                                            : provider.blacklistLimitMessage != null
+                                            ? provider.blacklistLimitMessage!
+                                            : !provider.canAddToBlacklist
+                                            ? 'Недостаточно треков (минимум 16 для добавления в черный список)'
+                                            : 'Добавить в черный список',
+                                      );
+                                    },
+                                  ),
                                 ],
                               ),
-                            ),
-
-                            // Кнопка плей/пауза
-                            PlayPauseButton(
-                              audioService: audioService,
-                              onPlay: () => audioService.play(),
-                              onPause: () => audioService.pause(),
-                              processingState:
-                                  audioService.playerState.processingState,
-                            ),
-
-                            // Кнопка добавления в черный список
-                            Consumer<AppProvider>(
-                              builder: (context, provider, child) {
-                                final canAdd =
-                                    provider.canAddToBlacklist &&
-                                    !provider.isAddingToBlacklist;
-                                return IconButton(
-                                  onPressed: () {
-                                    if (canAdd) {
-                                      _addToBlacklist(context);
-                                    } else {
-                                      // Показываем сообщение, почему кнопка недоступна
-                                      final tracksCount =
-                                          provider.megaPlaylistTracksCount;
-                                      final limitMessage =
-                                          provider.blacklistLimitMessage;
-
-                                      String message;
-                                      if (limitMessage != null) {
-                                        // Лимит превышен
-                                        message = limitMessage;
-                                      } else if (tracksCount <= 15) {
-                                        // Недостаточно треков
-                                        message =
-                                            'Недостаточно треков: для добавления в черный список необходимо больше 15 скачанных треков. Сейчас доступно $tracksCount.';
-                                      } else {
-                                        message = 'Кнопка недоступна';
-                                      }
-
-                                      ScaffoldMessenger.of(
-                                        context,
-                                      ).showSnackBar(
-                                        SnackBar(
-                                          content: Text(message),
-                                          backgroundColor: Colors.orange,
-                                          duration: const Duration(seconds: 4),
-                                        ),
-                                      );
-                                    }
-                                  },
-                                  icon: provider.isAddingToBlacklist
-                                      ? const SizedBox(
-                                          width: 20,
-                                          height: 20,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                            valueColor:
-                                                AlwaysStoppedAnimation<Color>(
-                                                  AppColors.accent,
-                                                ),
-                                          ),
-                                        )
-                                      : const Icon(Icons.block),
-                                  iconSize: 32,
-                                  color: provider.isAddingToBlacklist
-                                      ? AppColors.accent
-                                      : canAdd
-                                      ? AppColors.textPrimary
-                                      : AppColors.textSecondary.withValues(
-                                          alpha: 0.5,
-                                        ),
-                                  tooltip: provider.isAddingToBlacklist
-                                      ? 'Добавление в черный список...'
-                                      : provider.blacklistLimitMessage != null
-                                      ? provider.blacklistLimitMessage!
-                                      : !provider.canAddToBlacklist
-                                      ? 'Недостаточно треков (минимум 16 для добавления в черный список)'
-                                      : 'Добавить в черный список',
-                                );
-                              },
-                            ),
+                            ] else ...[
+                              const SizedBox(height: 32),
+                              const CircularProgressIndicator(
+                                valueColor: AlwaysStoppedAnimation<Color>(
+                                  AppColors.accent,
+                                ),
+                              ),
+                            ],
                           ],
                         ),
-                      ] else ...[
-                        // Показываем индикатор загрузки при переключении
-                        const SizedBox(height: 32),
-                        const CircularProgressIndicator(
-                          valueColor: AlwaysStoppedAnimation<Color>(
-                            AppColors.accent,
-                          ),
-                        ),
                       ],
-                    ],
+                    ),
                   ),
                 ),
-              ),
-            ],
+              );
+            },
           ),
         );
       },
@@ -688,12 +611,11 @@ class PlayerScreen extends StatelessWidget {
 
   List<Widget> _buildAppBarActions(BuildContext context, AppProvider provider) {
     return [
-      // Кнопка "История" - скрыта
-      // IconButton(
-      //   icon: const Icon(Icons.history, color: AppColors.textPrimary),
-      //   onPressed: () => _showHistorySheet(context, provider),
-      //   tooltip: 'История',
-      // ),
+      IconButton(
+        icon: const Icon(Icons.history, color: AppColors.textPrimary),
+        onPressed: () => _showHistorySheet(context, provider),
+        tooltip: 'История',
+      ),
       // Кнопка "Мега-плейлист" - скрыта
       // IconButton(
       //   icon: const Icon(Icons.queue_music, color: AppColors.textPrimary),

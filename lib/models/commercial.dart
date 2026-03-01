@@ -65,12 +65,14 @@ class Commercial {
     // Проверка дней недели (если массив пустой - не проигрывать)
     if (days.isEmpty) return false;
 
-    int weekdayApi = time.weekday % 7; // Mon=1, ..., Sat=6, Sun=7->0
+    int weekdayApi = time.weekday - 1; // Mon=0, Tue=1, ..., Sun=6
     if (!days.contains(weekdayApi)) return false;
 
     // Проверка даты
     DateTime start = _parseDate(startDate);
     DateTime end = _parseDate(endDate);
+    // ВАЖНО: end date включает ВЕСЬ день
+    end = DateTime(end.year, end.month, end.day, 23, 59, 59);
 
     if (time.isBefore(start) || time.isAfter(end)) {
       return false;
@@ -130,12 +132,13 @@ class Commercial {
       // Проверяем, входит ли день в диапазон дат
       DateTime start = _parseDate(startDate);
       DateTime end = _parseDate(endDate);
+      end = DateTime(end.year, end.month, end.day, 23, 59, 59);
       if (checkDay.isBefore(start) || checkDay.isAfter(end)) {
         continue;
       }
 
       // Проверяем день недели
-      int weekdayApi = checkDay.weekday % 7; // Mon=1, ..., Sat=6, Sun=7->0
+      int weekdayApi = checkDay.weekday - 1; // Mon=0, Tue=1, ..., Sun=6
       if (!days.contains(weekdayApi)) {
         continue;
       }

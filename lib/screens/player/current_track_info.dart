@@ -40,69 +40,55 @@ class _CurrentTrackInfoState extends State<CurrentTrackInfo> {
                 playerState.processingState == ProcessingState.completed ||
                 playerState.processingState == ProcessingState.buffering);
 
-        return Flexible(
-          child: SingleChildScrollView(
-            child: Column(
-              children: [
-                // Обложка и информация о треке (объединены в TrackInfo)
-                TrackInfo(
-                  track: currentTrack,
-                  coverSize: 200,
-                  isPlayingCommercial: isPlayingCommercial,
-                  playlistName: provider.scheduleService
-                      .getPlaylistNameForTrack(currentTrack.id),
-                  processingState: playerState.processingState,
-                  isTrackReady: isTrackReady,
-                ),
-              ],
-            ),
-          ),
+        return TrackInfo(
+          track: currentTrack,
+          coverSize: 200,
+          isPlayingCommercial: isPlayingCommercial,
+          playlistName: provider.scheduleService
+              .getPlaylistNameForTrack(currentTrack.id),
+          processingState: playerState.processingState,
+          isTrackReady: isTrackReady,
         );
       },
     );
   }
 
   Widget _buildSwitchingState(Playlist? currentPlaylist) {
-    return Flexible(
-      child: SingleChildScrollView(
-        child: Column(
-          children: [
-            // Fallback обложка
-            _buildFallbackCover(),
-            const SizedBox(height: 24),
+    return Column(
+      children: [
+        // Fallback обложка
+        _buildFallbackCover(),
+        const SizedBox(height: 24),
 
-            // Fallback информация о треке
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Column(
-                children: [
-                  Text(
-                    'Загрузка плейлиста...',
-                    style: const TextStyle(
-                      color: AppColors.textPrimary,
-                      fontSize: 20,
-                      fontWeight: FontWeight.bold,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 16),
-                  // Показываем только индикатор загрузки
-                  const SizedBox(
-                    width: 24,
-                    height: 24,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      valueColor: AlwaysStoppedAnimation<Color>(
-                        AppColors.accent,
-                      ),
-                    ),
-                  ),
-                ],
+        // Fallback информация о треке
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Column(
+            children: [
+              Text(
+                'Загрузка плейлиста...',
+                style: const TextStyle(
+                  color: AppColors.textPrimary,
+                  fontSize: 20,
+                  fontWeight: FontWeight.bold,
+                ),
+                textAlign: TextAlign.center,
               ),
-            ),
-          ],
+              const SizedBox(height: 16),
+              const SizedBox(
+                width: 24,
+                height: 24,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  valueColor: AlwaysStoppedAnimation<Color>(
+                    AppColors.accent,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
-      ),
+      ],
     );
   }
 

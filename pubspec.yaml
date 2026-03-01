@@ -37,7 +37,7 @@ dependencies:
 
   # Аудио воспроизведение
   just_audio: 0.10.5
-  audioplayers: ^6.1.0
+  flutter_soloud: ^3.4.10
   # Сеть и данные
   dio: 5.9.0
   connectivity_plus: 7.0.0
@@ -47,6 +47,7 @@ dependencies:
   
   # Хранение данных
   sqflite: ^2.3.0
+  sqflite_common_ffi: ^2.3.4+4
   shared_preferences: ^2.2.2
   path_provider: ^2.1.1
   path: ^1.8.3

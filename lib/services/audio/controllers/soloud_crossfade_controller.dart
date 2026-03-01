@@ -1,0 +1,764 @@
+import 'dart:async';
+import 'package:audio_session/audio_session.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_soloud/flutter_soloud.dart';
+import 'package:just_audio/just_audio.dart' as ja;
+import '../adapters/i_audio_player.dart';
+
+/// Контроллер воспроизведения на базе SoLoud с поддержкой истинного crossfade.
+///
+/// SoLoud — C++ аудио движок, который микширует все звуки в одном аудиопотоке.
+/// Это гарантирует одновременное воспроизведение двух треков при crossfade,
+/// в отличие от двух отдельных MediaPlayer (audioplayers), где Android
+/// не может выводить звук от обоих одновременно.
+///
+/// Реализует IAudioPlayer для прозрачной замены в AudioPlayerService.
+class SoLoudCrossfadeController implements IAudioPlayer {
+  SoLoud get _soloud => SoLoud.instance;
+
+  // Текущий трек
+  AudioSource? _currentSource;
+  SoundHandle? _currentHandle;
+  String? _currentSourceUri;
+
+  // Следующий трек (для crossfade)
+  AudioSource? _nextSource;
+  SoundHandle? _nextHandle;
+  String? _nextSourceUri;
+
+  // Состояние
+  bool _isInitialized = false;
+  bool _isCrossfading = false;
+  bool _isPlaying = false;
+  bool _isPaused = false;
+  double _normalVolume = 1.0;
+  double _volume = 1.0;
+  Duration _cachedPosition = Duration.zero;
+  Duration? _cachedDuration;
+  PlayerState _cachedState = PlayerState.idle;
+  ja.ProcessingState _currentProcessingState = ja.ProcessingState.idle;
+
+  // Флаг для подавления ложных completion при смене source
+  bool _isChangingSource = false;
+
+  // Polling timer для позиции
+  Timer? _positionTimer;
+
+  // Stream controllers
+  final StreamController<Duration> _positionController =
+      StreamController<Duration>.broadcast();
+  final StreamController<Duration?> _durationController =
+      StreamController<Duration?>.broadcast();
+  final StreamController<PlayerState> _stateController =
+      StreamController<PlayerState>.broadcast();
+  final StreamController<ja.PlayerState> _playerStateController =
+      StreamController<ja.PlayerState>.broadcast();
+  final StreamController<bool> _playingController =
+      StreamController<bool>.broadcast();
+
+  SoLoudCrossfadeController();
+
+  /// Инициализировать SoLoud движок.
+  /// Вызывается автоматически при первом использовании.
+  Future<void> _ensureInitialized() async {
+    if (_isInitialized) return;
+    try {
+      if (!_soloud.isInitialized) {
+        await _soloud.init();
+      }
+      _isInitialized = true;
+      debugPrint('[SoLoud] Engine initialized');
+
+      // Настраиваем audio session для получения audio focus
+      // (останавливает другие плееры при воспроизведении)
+      try {
+        final session = await AudioSession.instance;
+        await session.configure(const AudioSessionConfiguration(
+          avAudioSessionCategory: AVAudioSessionCategory.playback,
+          avAudioSessionMode: AVAudioSessionMode.defaultMode,
+          androidAudioAttributes: AndroidAudioAttributes(
+            contentType: AndroidAudioContentType.music,
+            usage: AndroidAudioUsage.media,
+          ),
+          androidAudioFocusGainType: AndroidAudioFocusGainType.gain,
+        ));
+        debugPrint('[SoLoud] Audio session configured');
+      } catch (e) {
+        debugPrint('[SoLoud] Error configuring audio session: $e');
+      }
+    } catch (e) {
+      debugPrint('[SoLoud] Error initializing engine: $e');
+      rethrow;
+    }
+  }
+
+  /// Запустить опрос позиции (каждые 200мс).
+  void _startPositionPolling() {
+    _positionTimer?.cancel();
+    _positionTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
+      if (_currentHandle == null) return;
+
+      try {
+        // Проверяем валидность handle (трек ещё играет?)
+        final isValid = _soloud.getIsValidVoiceHandle(_currentHandle!);
+        if (!isValid) {
+          // Трек завершился
+          if (!_isChangingSource && !_isCrossfading) {
+            _handleTrackCompletion();
+          }
+          return;
+        }
+
+        final pos = _soloud.getPosition(_currentHandle!);
+        _cachedPosition = pos;
+        if (!_positionController.isClosed) {
+          _positionController.add(pos);
+        }
+
+        // Перепроверяем duration если ещё не получена
+        // (SoLoud может не знать длительность сразу при загрузке по сети)
+        if ((_cachedDuration == null || _cachedDuration == Duration.zero) &&
+            _currentSource != null) {
+          final dur = _soloud.getLength(_currentSource!);
+          if (dur > Duration.zero) {
+            _cachedDuration = dur;
+            debugPrint('[SoLoud] Duration resolved during polling: $_cachedDuration');
+          } else if (_fallbackDuration != null && _fallbackDuration! > Duration.zero) {
+            // Если SoLoud всё ещё не знает — используем fallback
+            _cachedDuration = _fallbackDuration;
+            debugPrint('[SoLoud] Using fallback duration during polling: $_cachedDuration');
+          }
+        }
+
+        // ВАЖНО: Всегда переотправляем duration в stream,
+        // чтобы поздние подписчики (StreamBuilder после смены экрана) получили значение
+        if (_cachedDuration != null && _cachedDuration! > Duration.zero) {
+          if (!_durationController.isClosed) {
+            _durationController.add(_cachedDuration);
+          }
+        }
+      } catch (e) {
+        // Handle может стать невалидным между проверками
+      }
+    });
+  }
+
+  /// Остановить опрос позиции.
+  void _stopPositionPolling() {
+    _positionTimer?.cancel();
+    _positionTimer = null;
+  }
+
+  /// Обработка завершения трека.
+  void _handleTrackCompletion() {
+    debugPrint('[SoLoud] Track completed');
+    _isPlaying = false;
+    _isPaused = false;
+    _cachedState = PlayerState.completed;
+    _currentProcessingState = ja.ProcessingState.completed;
+    _stopPositionPolling();
+
+    if (!_stateController.isClosed) {
+      _stateController.add(PlayerState.completed);
+    }
+    if (!_playerStateController.isClosed) {
+      _playerStateController.add(
+        ja.PlayerState(false, ja.ProcessingState.completed),
+      );
+    }
+    if (!_playingController.isClosed) {
+      _playingController.add(false);
+    }
+  }
+
+  /// Обновить состояние и уведомить слушателей.
+  void _updateState(PlayerState state, bool playing) {
+    _cachedState = state;
+    _isPlaying = playing;
+    _currentProcessingState = _mapToProcessingState(state);
+
+    if (!_stateController.isClosed) {
+      _stateController.add(state);
+    }
+    if (!_playerStateController.isClosed) {
+      _playerStateController.add(
+        ja.PlayerState(playing, _currentProcessingState),
+      );
+    }
+    if (!_playingController.isClosed) {
+      _playingController.add(playing);
+    }
+  }
+
+  ja.ProcessingState _mapToProcessingState(PlayerState state) {
+    switch (state) {
+      case PlayerState.idle:
+      case PlayerState.stopped:
+        return ja.ProcessingState.idle;
+      case PlayerState.loading:
+      case PlayerState.buffering:
+        return ja.ProcessingState.loading;
+      case PlayerState.ready:
+      case PlayerState.playing:
+      case PlayerState.paused:
+        return ja.ProcessingState.ready;
+      case PlayerState.completed:
+        return ja.ProcessingState.completed;
+      case PlayerState.error:
+        return ja.ProcessingState.idle;
+    }
+  }
+
+  // ===== IAudioPlayer implementation =====
+
+  /// Fallback duration из метаданных трека (используется если SoLoud не может определить длительность)
+  Duration? _fallbackDuration;
+
+  /// Установить fallback duration из метаданных трека
+  void setFallbackDuration(Duration? duration) {
+    _fallbackDuration = duration;
+  }
+
+  @override
+  Future<void> setSource(String url) async {
+    try {
+      await _ensureInitialized();
+      _isChangingSource = true;
+      _currentSourceUri = url;
+
+      // Сбрасываем кеш
+      _cachedPosition = Duration.zero;
+      _cachedDuration = null;
+      if (!_positionController.isClosed) {
+        _positionController.add(Duration.zero);
+      }
+      if (!_durationController.isClosed) {
+        _durationController.add(null);
+      }
+
+      // Останавливаем текущий handle
+      if (_currentHandle != null) {
+        try {
+          await _soloud.stop(_currentHandle!);
+        } catch (_) {}
+        _currentHandle = null;
+      }
+
+      // Освобождаем старый source
+      if (_currentSource != null) {
+        try {
+          await _soloud.disposeSource(_currentSource!);
+        } catch (_) {}
+        _currentSource = null;
+      }
+
+      _updateState(PlayerState.loading, false);
+
+      // Загружаем новый source
+      if (url.startsWith('http') || url.startsWith('https')) {
+        _currentSource = await _soloud.loadUrl(url);
+      } else if (url.startsWith('file://')) {
+        final filePath = Uri.parse(url).toFilePath();
+        _currentSource = await _soloud.loadFile(filePath);
+      } else {
+        _currentSource = await _soloud.loadFile(url);
+      }
+
+      // Получаем длительность
+      _cachedDuration = _soloud.getLength(_currentSource!);
+      // Если SoLoud не смог определить длительность — используем fallback из метаданных трека
+      if ((_cachedDuration == null || _cachedDuration == Duration.zero) &&
+          _fallbackDuration != null &&
+          _fallbackDuration! > Duration.zero) {
+        _cachedDuration = _fallbackDuration;
+        debugPrint('[SoLoud] Using fallback duration: $_cachedDuration');
+      }
+      if (!_durationController.isClosed) {
+        _durationController.add(_cachedDuration);
+      }
+
+      _isChangingSource = false;
+      _updateState(PlayerState.ready, false);
+
+      debugPrint(
+        '[SoLoud] Source set: $url (duration: $_cachedDuration)',
+      );
+    } catch (e) {
+      _isChangingSource = false;
+      debugPrint('[SoLoud] Error setting source: $e');
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> play() async {
+    if (_currentSource == null && _currentSourceUri == null) return;
+    await _ensureInitialized();
+
+    try {
+      await _playInternal();
+    } on SoLoudSoundHashNotFoundCppException {
+      // Source стал невалидным в C++ движке — перезагружаем
+      debugPrint('[SoLoud] Source hash invalid, reloading: $_currentSourceUri');
+      if (_currentSourceUri != null) {
+        await setSource(_currentSourceUri!);
+        await _playInternal();
+      } else {
+        debugPrint('[SoLoud] Cannot reload — no source URI saved');
+      }
+    } catch (e) {
+      debugPrint('[SoLoud] Error playing: $e');
+      rethrow;
+    }
+  }
+
+  /// Внутренняя логика воспроизведения (без retry).
+  Future<void> _playInternal() async {
+    if (_currentSource == null) return;
+
+    // Запрашиваем audio focus (останавливает другие плееры)
+    try {
+      final session = await AudioSession.instance;
+      await session.setActive(true);
+    } catch (e) {
+      debugPrint('[SoLoud] Error setting audio session active: $e');
+    }
+
+    if (_isPaused && _currentHandle != null) {
+      // Снимаем с паузы
+      _soloud.setPause(_currentHandle!, false);
+    } else if (_currentHandle != null &&
+        _soloud.getIsValidVoiceHandle(_currentHandle!)) {
+      // Handle уже существует и валиден — просто снимаем паузу
+      _soloud.setPause(_currentHandle!, false);
+      debugPrint('[SoLoud] Resumed existing handle');
+    } else {
+      // Останавливаем старый handle если существует (защита от утечек)
+      if (_currentHandle != null) {
+        try {
+          await _soloud.stop(_currentHandle!);
+        } catch (_) {}
+      }
+      // Запускаем новое воспроизведение
+      _currentHandle = await _soloud.play(
+        _currentSource!,
+        volume: _volume,
+      );
+    }
+
+    _isPlaying = true;
+    _isPaused = false;
+    _startPositionPolling();
+    _updateState(PlayerState.playing, true);
+
+    // Перепроверяем duration при старте воспроизведения
+    if ((_cachedDuration == null || _cachedDuration == Duration.zero) &&
+        _currentSource != null) {
+      final dur = _soloud.getLength(_currentSource!);
+      if (dur > Duration.zero) {
+        _cachedDuration = dur;
+        debugPrint('[SoLoud] Duration resolved at play(): $_cachedDuration');
+      } else if (_fallbackDuration != null && _fallbackDuration! > Duration.zero) {
+        _cachedDuration = _fallbackDuration;
+        debugPrint('[SoLoud] Using fallback duration at play(): $_cachedDuration');
+      }
+    }
+    // Всегда отправляем текущую duration в stream при play()
+    if (!_durationController.isClosed) {
+      _durationController.add(_cachedDuration);
+    }
+
+    debugPrint(
+        '[SoLoud] Playing at volume $_volume, duration: $_cachedDuration');
+  }
+
+  @override
+  Future<void> pause() async {
+    if (_currentHandle == null) return;
+    try {
+      _soloud.setPause(_currentHandle!, true);
+      _isPlaying = false;
+      _isPaused = true;
+      _updateState(PlayerState.paused, false);
+
+      // Освобождаем audio focus (позволяет другим приложениям воспроизводить звук)
+      try {
+        final session = await AudioSession.instance;
+        await session.setActive(false);
+      } catch (e) {
+        debugPrint('[SoLoud] Error deactivating audio session: $e');
+      }
+
+      debugPrint('[SoLoud] Paused');
+    } catch (e) {
+      debugPrint('[SoLoud] Error pausing: $e');
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> stop() async {
+    _stopPositionPolling();
+    if (_currentHandle != null) {
+      try {
+        await _soloud.stop(_currentHandle!);
+      } catch (_) {}
+      _currentHandle = null;
+    }
+    _isPlaying = false;
+    _isPaused = false;
+    _updateState(PlayerState.stopped, false);
+
+    // Также останавливаем crossfade если идёт
+    if (_isCrossfading) {
+      cancelCrossfade();
+      if (_nextHandle != null) {
+        try {
+          await _soloud.stop(_nextHandle!);
+        } catch (_) {}
+        _nextHandle = null;
+      }
+    }
+
+    // Освобождаем audio focus
+    try {
+      final session = await AudioSession.instance;
+      await session.setActive(false);
+    } catch (e) {
+      debugPrint('[SoLoud] Error deactivating audio session: $e');
+    }
+  }
+
+  @override
+  Future<void> seek(Duration position) async {
+    if (_currentHandle == null) return;
+    try {
+      _soloud.seek(_currentHandle!, position);
+      _cachedPosition = position;
+      if (!_positionController.isClosed) {
+        _positionController.add(position);
+      }
+    } catch (e) {
+      debugPrint('[SoLoud] Error seeking: $e');
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> setVolume(double volume) async {
+    _volume = volume;
+    if (!_isCrossfading) {
+      _normalVolume = volume;
+    }
+    if (_currentHandle != null) {
+      try {
+        _soloud.setVolume(_currentHandle!, volume);
+      } catch (_) {}
+    }
+  }
+
+  @override
+  double get volume => _volume;
+
+  @override
+  Future<void> dispose() async {
+    cancelCrossfade();
+    _stopPositionPolling();
+
+    if (_currentHandle != null) {
+      try {
+        await _soloud.stop(_currentHandle!);
+      } catch (_) {}
+    }
+    if (_nextHandle != null) {
+      try {
+        await _soloud.stop(_nextHandle!);
+      } catch (_) {}
+    }
+    if (_currentSource != null) {
+      try {
+        await _soloud.disposeSource(_currentSource!);
+      } catch (_) {}
+    }
+    if (_nextSource != null) {
+      try {
+        await _soloud.disposeSource(_nextSource!);
+      } catch (_) {}
+    }
+
+    await _positionController.close();
+    await _durationController.close();
+    await _stateController.close();
+    await _playerStateController.close();
+    await _playingController.close();
+
+    // Не вызываем soloud.deinit() — движок глобальный, может быть нужен
+  }
+
+  // ===== Stream Properties =====
+
+  @override
+  Stream<Duration> get positionStream => _positionController.stream;
+
+  @override
+  Stream<Duration?> get durationStream => _durationController.stream;
+
+  @override
+  Stream<PlayerState> get stateStream => _stateController.stream;
+
+  // ===== Sync Properties =====
+
+  @override
+  bool get isPlaying => _isPlaying;
+
+  @override
+  Duration? get position => _cachedPosition;
+
+  @override
+  Duration? get duration => _cachedDuration;
+
+  @override
+  bool get playing => _isPlaying;
+
+  @override
+  dynamic get playerState =>
+      ja.PlayerState(_isPlaying, _currentProcessingState);
+
+  @override
+  Stream<bool> get playingStream => _playingController.stream;
+
+  @override
+  Stream<dynamic> get playerStateStream => _playerStateController.stream;
+
+  @override
+  Stream<dynamic> get playbackEventStream => _playerStateController.stream;
+
+  @override
+  dynamic get audioSource => null;
+
+  @override
+  String? get currentSourceUri => _currentSourceUri;
+
+  @override
+  Future<Duration?> setAudioSource(dynamic source) async {
+    if (source is ja.UriAudioSource) {
+      final uri = source.uri.toString();
+      await setSource(uri);
+      return _cachedDuration;
+    } else if (source is ja.ProgressiveAudioSource) {
+      final uri = source.uri.toString();
+      await setSource(uri);
+      return _cachedDuration;
+    }
+    debugPrint('[SoLoud] Unknown audio source type: ${source.runtimeType}');
+    return null;
+  }
+
+  // ===== CROSSFADE =====
+
+  /// Идет ли сейчас crossfade
+  bool get isCrossfading => _isCrossfading;
+
+  /// Нормальная громкость (для расчетов fade)
+  double get normalVolume => _normalVolume;
+  set normalVolume(double value) => _normalVolume = value;
+
+  /// Подготовить следующий трек (загрузить без воспроизведения).
+  Future<void> prepareNextTrack(String url) async {
+    await _ensureInitialized();
+    debugPrint('[SoLoud] Preparing next track: $url');
+
+    // Освобождаем предыдущий подготовленный source
+    if (_nextSource != null) {
+      try {
+        await _soloud.disposeSource(_nextSource!);
+      } catch (_) {}
+      _nextSource = null;
+    }
+    _nextSourceUri = url;
+
+    try {
+      if (url.startsWith('http') || url.startsWith('https')) {
+        _nextSource = await _soloud.loadUrl(url);
+      } else if (url.startsWith('file://')) {
+        _nextSource = await _soloud.loadFile(Uri.parse(url).toFilePath());
+      } else {
+        _nextSource = await _soloud.loadFile(url);
+      }
+
+      final nextDuration = _soloud.getLength(_nextSource!);
+      debugPrint(
+        '[SoLoud] Next track prepared (duration: $nextDuration)',
+      );
+    } catch (e) {
+      debugPrint('[SoLoud] Error preparing next track: $e');
+      _nextSource = null;
+      rethrow;
+    }
+  }
+
+  /// Выполнить истинный crossfade с нативным микшированием.
+  ///
+  /// SoLoud микширует оба трека в одном C++ аудиопотоке.
+  /// fadeVolume выполняется нативно — точно и плавно.
+  Future<void> executeCrossfade({
+    Duration duration = const Duration(seconds: 6),
+    double? normalVolume,
+    Duration? startPosition,
+  }) async {
+    if (_isCrossfading) {
+      debugPrint('[SoLoud] Already crossfading, ignoring');
+      return;
+    }
+    if (_nextSource == null) {
+      debugPrint('[SoLoud] No next source prepared, cannot crossfade');
+      return;
+    }
+    if (_currentHandle == null) {
+      debugPrint('[SoLoud] No current handle, cannot crossfade');
+      return;
+    }
+
+    final targetVolume = normalVolume ?? _normalVolume;
+    _isCrossfading = true;
+
+    debugPrint(
+      '[SoLoud] ===== STARTING ${duration.inSeconds}s CROSSFADE =====',
+    );
+    debugPrint(
+      '[SoLoud] Current: playing=$_isPlaying, vol=$_volume, pos=$_cachedPosition',
+    );
+    debugPrint('[SoLoud] Target volume: $targetVolume');
+
+    try {
+      // Запускаем следующий трек на volume=0
+      _nextHandle = await _soloud.play(_nextSource!, volume: 0.0);
+
+      // Если указана стартовая позиция (например, для возврата из рекламы)
+      if (startPosition != null) {
+        // Клампим позицию к длительности трека (минус 1 сек запаса)
+        final nextDuration = _soloud.getLength(_nextSource!);
+        final maxPosition = nextDuration - const Duration(seconds: 1);
+        final clampedPosition = startPosition > maxPosition && maxPosition > Duration.zero
+            ? maxPosition
+            : startPosition;
+
+        if (clampedPosition != startPosition) {
+          debugPrint(
+            '[SoLoud] startPosition $startPosition exceeds track duration $nextDuration, clamped to $clampedPosition',
+          );
+        }
+
+        _soloud.seek(_nextHandle!, clampedPosition);
+        debugPrint(
+          '[SoLoud] Next track seeked to $clampedPosition',
+        );
+      }
+
+      debugPrint(
+        '[SoLoud] Next track started at volume 0.0, handle=$_nextHandle',
+      );
+
+      // НАТИВНЫЙ CROSSFADE: SoLoud делает fade в C++ движке
+      // Оба трека микшируются в одном аудиопотоке — гарантированное наложение
+      _soloud.fadeVolume(_currentHandle!, 0.0, duration);
+      _soloud.fadeVolume(_nextHandle!, targetVolume, duration);
+
+      // Планируем остановку старого трека после fade
+      _soloud.scheduleStop(_currentHandle!, duration);
+
+      debugPrint('[SoLoud] Native crossfade started (both tracks mixing)');
+
+      // Ждём завершения crossfade
+      await Future.delayed(duration + const Duration(milliseconds: 200));
+
+      // Освобождаем старый source
+      final oldSource = _currentSource;
+      final oldHandle = _currentHandle;
+
+      // Swap: следующий становится текущим
+      _currentSource = _nextSource;
+      _currentHandle = _nextHandle;
+      _currentSourceUri = _nextSourceUri;
+      _nextSource = null;
+      _nextHandle = null;
+      _nextSourceUri = null;
+      _volume = targetVolume;
+
+      // Останавливаем и освобождаем старое
+      if (oldHandle != null) {
+        try {
+          if (_soloud.getIsValidVoiceHandle(oldHandle)) {
+            await _soloud.stop(oldHandle);
+          }
+        } catch (_) {}
+      }
+      if (oldSource != null) {
+        try {
+          await _soloud.disposeSource(oldSource);
+        } catch (_) {}
+      }
+
+      // Обновляем длительность для нового трека
+      if (_currentSource != null) {
+        _cachedDuration = _soloud.getLength(_currentSource!);
+        if (!_durationController.isClosed) {
+          _durationController.add(_cachedDuration);
+        }
+      }
+
+      // ВАЖНО: Обновляем состояние после swap
+      _isPlaying = true;
+      _isPaused = false;
+      _updateState(PlayerState.playing, true);
+      _startPositionPolling();
+
+      debugPrint('[SoLoud] ===== CROSSFADE COMPLETED =====');
+      debugPrint(
+        '[SoLoud] New active: playing=${_soloud.getIsValidVoiceHandle(_currentHandle!)}, '
+        'vol=${_soloud.getVolume(_currentHandle!)}, '
+        'pos=${_soloud.getPosition(_currentHandle!)}',
+      );
+    } catch (e) {
+      debugPrint('[SoLoud] Error during crossfade: $e');
+      // Восстанавливаем громкость текущего
+      if (_currentHandle != null) {
+        try {
+          _soloud.setVolume(_currentHandle!, targetVolume);
+        } catch (_) {}
+      }
+      // Останавливаем следующий
+      if (_nextHandle != null) {
+        try {
+          await _soloud.stop(_nextHandle!);
+        } catch (_) {}
+        _nextHandle = null;
+      }
+    } finally {
+      _isCrossfading = false;
+    }
+  }
+
+  /// Отменить активный crossfade.
+  void cancelCrossfade() {
+    if (_isCrossfading) {
+      debugPrint('[SoLoud] Cancelling crossfade');
+      _isCrossfading = false;
+
+      // Восстанавливаем громкость текущего трека
+      if (_currentHandle != null) {
+        try {
+          _soloud.setVolume(_currentHandle!, _normalVolume);
+        } catch (_) {}
+      }
+      // Останавливаем следующий трек
+      if (_nextHandle != null) {
+        try {
+          _soloud.stop(_nextHandle!);
+        } catch (_) {}
+        _nextHandle = null;
+      }
+      _nextSourceUri = null;
+    }
+  }
+}

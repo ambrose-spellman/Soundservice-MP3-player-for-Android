@@ -3982,29 +3982,31 @@ class ScheduleService extends ChangeNotifier {
         try {
           startDate = _parseDateForCheck(playlist.startDate);
           endDate = _parseDateForCheck(playlist.endDate);
+          // ВАЖНО: end date включает ВЕСЬ день
+          endDate = DateTime(endDate.year, endDate.month, endDate.day, 23, 59, 59);
           if (endDate.isBefore(startDate)) {
             final temp = startDate;
             startDate = endDate;
-            endDate = DateTime(temp.year, temp.month, temp.day, 23, 59, 59);
+            endDate = temp;
           }
           dateMatch = !now.isBefore(startDate) && !now.isAfter(endDate);
         } catch (e) {
           debugPrint('[ScheduleService] Error parsing dates: $e');
         }
 
-        int weekdayApi = now.weekday % 7; // Mon=1, ..., Sat=6, Sun=7->0
+        int weekdayApi = now.weekday - 1; // Mon=0, Tue=1, ..., Sun=6
         bool dayMatch = playlist.days.contains(weekdayApi);
 
-        // debugPrint('[ScheduleService] ✗ ${playlist.name} is NOT ACTIVE:');
-        // debugPrint(
-        //   '[ScheduleService]   - Time match: $timeMatch (current: $currentMinutes, start: $startMinutes, end: $endMinutes)',
-        // );
-        // debugPrint(
-        //   '[ScheduleService]   - Date match: $dateMatch (start: ${startDate?.toString() ?? "N/A"}, end: ${endDate?.toString() ?? "N/A"})',
-        // );
-        // debugPrint(
-        //   '[ScheduleService]   - Day match: $dayMatch (weekday: $weekdayApi, playlist days: ${playlist.days})',
-        // );
+        debugPrint('[ScheduleService] ✗ ${playlist.name} is NOT ACTIVE:');
+        debugPrint(
+          '[ScheduleService]   - Time match: $timeMatch (current: $currentMinutes, start: $startMinutes, end: $endMinutes)',
+        );
+        debugPrint(
+          '[ScheduleService]   - Date match: $dateMatch (start: ${startDate?.toString() ?? "N/A"}, end: ${endDate?.toString() ?? "N/A"})',
+        );
+        debugPrint(
+          '[ScheduleService]   - Day match: $dayMatch (weekday: $weekdayApi, playlist days: ${playlist.days})',
+        );
       }
     }
 

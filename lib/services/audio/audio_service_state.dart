@@ -1,0 +1,114 @@
+import 'dart:async';
+import 'package:just_audio/just_audio.dart' show ProcessingState;
+import '../../models/playlist.dart';
+import '../blacklist_service.dart';
+import '../cache_service.dart' hide debugPrint;
+import '../api_service.dart';
+import 'controllers/soloud_crossfade_controller.dart';
+
+/// Shared mutable state for AudioPlayerService and its controllers.
+///
+/// All controllers receive a reference to this object and read/write
+/// shared state through it, avoiding circular dependencies.
+class AudioServiceState {
+  final SoLoudCrossfadeController audioPlayer;
+
+  // ── Playlist & Track ──
+  Playlist? currentPlaylist;
+  List<Playlist> currentActivePlaylists = [];
+  List<Track> currentShuffledTracks = [];
+  int currentTrackIndex = 0;
+  final Map<int, String> localPathsCache = {};
+  final Map<int, Track> historyTrackSnapshots = {};
+
+  // ── History ──
+  final List<int> playedTracksHistory = [];
+  static const int historySnapshotLimit = 300;
+  int? historyPosition;
+
+  // ── Playback ──
+  bool wasPlaying = false;
+  bool isPausedByUser = false;
+  bool isSettingPlaylist = false;
+
+  // ── Navigation guards ──
+  bool isNavigating = false;
+  bool isRefiltering = false;
+  bool isAddingToBlacklist = false;
+
+  // ── Volume ──
+  double normalVolume = 1.0;
+  double? savedMusicVolume;
+
+  // ── Fade flags (written by VolumeFadeController, read by others) ──
+  bool isFadingOut = false;
+  bool isFadingIn = false;
+
+  // ── Commercial ──
+  bool isPlayingCommercial = false;
+  bool isResumingAfterCommercial = false;
+  DateTime? resumeStartTime;
+
+  // ── Track completion detection ──
+  bool isCheckingCompletion = false;
+  Duration? lastPositionSnapshot;
+  DateTime? lastPositionSnapshotTime;
+  Timer? completionGuardTimer;
+
+  // ── Seeking ──
+  bool isSeeking = false;
+  DateTime? lastSeekTime;
+  Timer? seekCompleteTimer;
+
+  // ── Processing state tracking ──
+  ProcessingState? lastProcessingState;
+  DateTime? lastLoadingTransitionTime;
+  ProcessingState? lastLoggedProcessingState;
+  bool? lastLoggedPlayingState;
+  StreamSubscription<bool>? playingStateSubscription;
+  String? lastSentChannelStatus;
+
+  // ── Track start notification ──
+  bool shouldNotifyTrackStarted = false;
+  int? pendingTrackId;
+  bool isHistoryNavigation = false;
+
+  // ── Playlist switching ──
+  int tracksPlayedFromCurrentPlaylist = 0;
+  int maxTracksPerPlaylist = 0;
+
+  // ── Crossfade ──
+  bool autoCrossfadeTriggered = false;
+  bool crossfadeJustCompleted = false;
+  Timer? crossfadeGraceTimer;
+
+  // ── Playlist preparation ──
+  bool isPreparingNextPlaylist = false;
+  Playlist? preparedNextPlaylist;
+  List<Track>? preparedShuffledTracks;
+  Timer? preparationTimer;
+
+  // ── Refresh timer ──
+  Timer? refreshTracksTimer;
+
+  // ── Services ──
+  BlacklistService? blacklistService;
+  CacheService? cacheService;
+  ApiService? apiService;
+  String? authCode;
+
+  // ── Callbacks ──
+  Function(int)? onTrackStarted;
+  Function()? onTrackCompleted;
+  Function(Playlist?)? onAllTracksBlacklisted;
+  Function()? onTrackChanged;
+  Function()? onTrackSwitched;
+  Function()? onPlaylistChanged;
+  Function()? onPlaylistReady;
+  Function()? onCheckActivePlaylists;
+  Function()? onSwitchToNextPlaylist;
+  Function(int playlistId)? onGetOriginalPlaylist;
+  Function(int trackId)? onRemoveTrackFromMegaPlaylist;
+
+  AudioServiceState(this.audioPlayer);
+}

@@ -3,7 +3,6 @@ import 'package:provider/provider.dart';
 import '../providers/app_provider.dart';
 import '../constants/colors.dart';
 import '../widgets/loading_skeleton.dart';
-import '../services/api_service.dart';
 
 class AuthScreen extends StatefulWidget {
   const AuthScreen({super.key});
@@ -291,58 +290,7 @@ class _AuthScreenState extends State<AuthScreen> {
   void _authenticate(String code) async {
     if (code.length == 6) {
       final provider = Provider.of<AppProvider>(context, listen: false);
-
-      // ВАЖНО: Устанавливаем loading сразу при нажатии, чтобы показать лоадер
-      provider.setLoading(true);
-
-      // Очищаем предыдущие ошибки перед началом нового запроса
-      provider.clearError();
-
-      try {
-        // Вызываем getPlaylists напрямую через ApiService
-        final apiService = ApiService();
-        final playlists = await apiService.getPlaylists(code);
-
-        debugPrint(
-          '[AuthScreen] Playlists loaded successfully: ${playlists.length} playlists',
-        );
-
-        // Если плейлисты загружены успешно, инициализируем приложение
-        await provider.initializeWithCode(code, showErrors: true);
-      } catch (e) {
-        debugPrint('[AuthScreen] Error loading playlists: $e');
-
-        // Обрабатываем ошибки и устанавливаем сообщения
-        String errorMessage;
-
-        if (e.toString().contains('Неверный код') ||
-            e.toString().contains('404') ||
-            e.toString().contains('401') ||
-            e.toString().contains('код доступа') ||
-            e.toString().contains('Unauthorized')) {
-          errorMessage = 'Неверный код доступа';
-        } else if (e.toString().contains('timeout') ||
-            e.toString().contains('TimeoutException') ||
-            e.toString().contains('connection timeout')) {
-          errorMessage =
-              'Превышено время ожидания. Проверьте интернет соединение';
-        } else if (e.toString().contains('SocketException') ||
-            e.toString().contains('connection') ||
-            e.toString().contains('network')) {
-          errorMessage = 'Нет подключения к интернету. Проверьте соединение';
-        } else if (e.toString().contains('500') ||
-            e.toString().contains('Internal Server Error')) {
-          errorMessage = 'Ошибка сервера. Попробуйте позже';
-        } else {
-          errorMessage = 'Ошибка авторизации. Проверьте код и соединение';
-        }
-
-        // Устанавливаем ошибку в провайдере только если она действительно произошла
-        provider.setError(errorMessage);
-      } finally {
-        // ВАЖНО: Сбрасываем loading в любом случае (успех или ошибка)
-        provider.setLoading(false);
-      }
+      await provider.authenticateAndInitialize(code);
     }
   }
 }

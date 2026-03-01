@@ -63,12 +63,15 @@ class Playlist {
     DateTime start = _parseDate(startDate);
     DateTime end = _parseDate(endDate);
 
+    // ВАЖНО: end date должна включать ВЕСЬ день (до 23:59:59)
+    // Иначе последний день расписания исключается (полночь < любое время дня)
+    end = DateTime(end.year, end.month, end.day, 23, 59, 59);
+
     // Проверяем корректность дат
     if (end.isBefore(start)) {
-      // Если даты перевернуты, меняем их местами
       final temp = start;
       start = end;
-      end = DateTime(temp.year, temp.month, temp.day, 23, 59, 59);
+      end = temp;
     }
 
     if (time.isBefore(start) || time.isAfter(end)) {
@@ -76,7 +79,7 @@ class Playlist {
     }
 
     // Проверка дня недели (сервер: Sunday=0, Monday=1, ..., Saturday=6)
-    int weekdayApi = time.weekday % 7; // Mon=1, ..., Sat=6, Sun=7->0
+    int weekdayApi = time.weekday - 1; // Mon=0, Tue=1, ..., Sun=6
     bool dayMatch = days.contains(weekdayApi);
 
     return dayMatch;

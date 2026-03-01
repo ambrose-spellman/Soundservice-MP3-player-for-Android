@@ -1,0 +1,143 @@
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../../services/schedule_service.dart' hide debugPrint;
+import '../../services/api_service.dart';
+import '../../services/commercial_service.dart';
+import '../../services/blacklist_service.dart';
+import '../../models/playlist.dart';
+import 'loading_state_manager.dart';
+
+/// Manages authentication state and authorization flow.
+///
+/// Extracted from AppProvider to isolate auth-specific logic.
+/// Handles unauthorized responses, automatic logout, and code validation.
+class AuthManager {
+  final ScheduleService _scheduleService;
+  final CommercialService _commercialService;
+  final LoadingStateManager _loadingState;
+  final VoidCallback _notifyListeners;
+
+  // ── Auth state (owned by AuthManager) ──
+  bool isAuthorized = false;
+  String? authCode;
+
+  AuthManager({
+    required ScheduleService scheduleService,
+    required CommercialService commercialService,
+    required LoadingStateManager loadingState,
+    required VoidCallback notifyListeners,
+  })  : _scheduleService = scheduleService,
+        _commercialService = commercialService,
+        _loadingState = loadingState,
+        _notifyListeners = notifyListeners;
+
+  /// Настройка централизованной обработки UnauthorizedException
+  void setupUnauthorizedHandler({
+    required Future<void> Function() performLogout,
+  }) {
+    final apiService = _scheduleService.apiService;
+    apiService.onUnauthorized = () {
+      debugPrint(
+        '[AppProvider] Unauthorized access detected - performing automatic logout',
+      );
+      performLogout();
+    };
+    debugPrint('[AppProvider] Unauthorized handler configured');
+  }
+
+  /// Автоматический logout при получении 401/403/404
+  Future<void> performAutomaticLogout({
+    required List<Function()> cancelTimers,
+    required void Function(List<Playlist>) setPlaylists,
+    required void Function(Playlist?) setCurrentPlaylist,
+  }) async {
+    debugPrint(
+      '[AppProvider] Performing automatic logout due to unauthorized access',
+    );
+
+    try {
+      await _scheduleService.logout();
+      _scheduleService.cacheService.stopBackgroundDownload();
+      await _commercialService.clearCache();
+
+      isAuthorized = false;
+      authCode = null;
+      setPlaylists([]);
+      setCurrentPlaylist(null);
+
+      for (final cancel in cancelTimers) {
+        cancel();
+      }
+
+      _loadingState.clearError();
+
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('auth_code');
+
+      _loadingState.setError(
+        'Код доступа был сброшен на сервере. Пожалуйста, авторизуйтесь заново.',
+      );
+
+      _notifyListeners();
+
+      debugPrint('[AppProvider] Automatic logout completed');
+    } catch (e) {
+      debugPrint('[AppProvider] Error during automatic logout: $e');
+      _loadingState.setError('Ошибка при выходе из системы');
+    }
+  }
+
+  /// Проверка авторизации по коду через API
+  Future<bool> checkAuthorization(String code) async {
+    try {
+      debugPrint('[AppProvider] Checking authorization for code: $code');
+
+      _loadingState.clearError();
+
+      _notifyListeners();
+
+      final apiService = ApiService();
+      final playlists = await apiService.getPlaylists(code, checkAuth: true);
+
+      debugPrint(
+        '[AppProvider] Authorization successful, found ${playlists.length} playlists',
+      );
+      return true;
+    } catch (e) {
+      debugPrint('[AppProvider] Authorization failed: $e');
+
+      String errorMessage;
+
+      if (e.toString().contains('Неверный код') ||
+          e.toString().contains('404') ||
+          e.toString().contains('401') ||
+          e.toString().contains('код доступа') ||
+          e.toString().contains('Unauthorized')) {
+        errorMessage = 'Неверный код доступа';
+        debugPrint('[AppProvider] Invalid code detected');
+      } else if (e.toString().contains('timeout') ||
+          e.toString().contains('TimeoutException') ||
+          e.toString().contains('connection timeout')) {
+        errorMessage =
+            'Превышено время ожидания. Проверьте интернет соединение';
+        debugPrint('[AppProvider] Timeout error detected');
+      } else if (e.toString().contains('SocketException') ||
+          e.toString().contains('connection') ||
+          e.toString().contains('network')) {
+        errorMessage = 'Нет подключения к интернету. Проверьте соединение';
+        debugPrint('[AppProvider] Network error detected');
+      } else if (e.toString().contains('500') ||
+          e.toString().contains('Internal Server Error')) {
+        errorMessage = 'Ошибка сервера. Попробуйте позже';
+        debugPrint('[AppProvider] Server error detected');
+      } else {
+        errorMessage = 'Ошибка авторизации. Проверьте код и соединение';
+        debugPrint('[AppProvider] Unknown error: $e');
+      }
+
+      _loadingState.setError(errorMessage);
+
+      return false;
+    }
+  }
+}
