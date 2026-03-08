@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_soloud/flutter_soloud.dart';
 import 'package:just_audio/just_audio.dart' as ja;
 import '../adapters/i_audio_player.dart';
+import '../../../utils/windows_sleep.dart';
 
 /// Контроллер воспроизведения на базе SoLoud с поддержкой истинного crossfade.
 ///
@@ -324,6 +325,9 @@ class SoLoudCrossfadeController implements IAudioPlayer {
       debugPrint('[SoLoud] Error setting audio session active: $e');
     }
 
+    // Запрещаем Windows засыпать пока играет музыка
+    preventWindowsSleep();
+
     if (_isPaused && _currentHandle != null) {
       // Снимаем с паузы
       _soloud.setPause(_currentHandle!, false);
@@ -381,13 +385,14 @@ class SoLoudCrossfadeController implements IAudioPlayer {
       _isPaused = true;
       _updateState(PlayerState.paused, false);
 
-      // Освобождаем audio focus (позволяет другим приложениям воспроизводить звук)
+      // Освобождаем audio focus и разрешаем Windows засыпать
       try {
         final session = await AudioSession.instance;
         await session.setActive(false);
       } catch (e) {
         debugPrint('[SoLoud] Error deactivating audio session: $e');
       }
+      allowWindowsSleep();
 
       debugPrint('[SoLoud] Paused');
     } catch (e) {
@@ -420,13 +425,14 @@ class SoLoudCrossfadeController implements IAudioPlayer {
       }
     }
 
-    // Освобождаем audio focus
+    // Освобождаем audio focus и разрешаем Windows засыпать
     try {
       final session = await AudioSession.instance;
       await session.setActive(false);
     } catch (e) {
       debugPrint('[SoLoud] Error deactivating audio session: $e');
     }
+    allowWindowsSleep();
   }
 
   @override

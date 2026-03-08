@@ -1,6 +1,9 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
 import '../constants/colors.dart';
+import '../providers/app_provider.dart';
 import 'player_screen.dart';
 import 'profile_screen.dart';
 
@@ -19,6 +22,48 @@ class _NavigationPanelState extends State<NavigationPanel> {
   @override
   void initState() {
     super.initState();
+    if (Platform.isWindows) {
+      // Показываем диалог автозапуска после первого рендера
+      WidgetsBinding.instance.addPostFrameCallback((_) => _checkAutostart());
+    }
+  }
+
+  Future<void> _checkAutostart() async {
+    final provider = context.read<AppProvider>();
+    final shouldAsk = await provider.shouldAskAboutAutostart();
+    if (!shouldAsk || !mounted) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.surface,
+        title: const Text(
+          'Автозапуск',
+          style: TextStyle(color: AppColors.textPrimary),
+        ),
+        content: const Text(
+          'Запускать Sound Service автоматически при включении Windows?',
+          style: TextStyle(color: AppColors.textSecondary),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Нет', style: TextStyle(color: AppColors.textSecondary)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text('Да', style: TextStyle(color: AppColors.accent)),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed == true) {
+      await provider.enableAutostart();
+    } else {
+      await provider.disableAutostart();
+    }
   }
 
   @override

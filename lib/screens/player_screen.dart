@@ -20,7 +20,6 @@ class PlayerScreen extends StatelessWidget {
       builder: (context, provider, child) {
         final audioService = provider.scheduleService.audioService;
         final isPlaylistSwitching = provider.isPlaylistSwitching;
-        final isPreviousLoading = provider.isPreviousButtonLoading;
 
         // Показываем виджет пустых плейлистов, если нет плейлистов
         if (provider.hasEmptyPlaylists) {
@@ -200,55 +199,12 @@ class PlayerScreen extends StatelessWidget {
                                 mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                                 children: [
                                   // Кнопка предыдущий трек
-                                  SizedBox(
-                                    width: 48,
-                                    height: 48,
-                                    child: Stack(
-                                      alignment: Alignment.center,
-                                      children: [
-                                        IconButton(
-                                          onPressed: isPreviousLoading
-                                              ? null
-                                              : () {
-                                                  debugPrint(
-                                                    '[PlayerScreen] Previous button pressed - starting 5 second delay',
-                                                  );
-                                                  provider.triggerPreviousButtonLoader(
-                                                    () {
-                                                      debugPrint(
-                                                        '[PlayerScreen] 5 second delay completed - calling previous()',
-                                                      );
-                                                      audioService.previous();
-                                                    },
-                                                  );
-                                                },
-                                          icon: const Icon(Icons.skip_previous),
-                                          iconSize: 32,
-                                          color: isPreviousLoading
-                                              ? AppColors.textSecondary
-                                              : AppColors.textPrimary,
-                                          tooltip: isPreviousLoading
-                                              ? 'Ожидание переключения...'
-                                              : 'Предыдущий трек',
-                                        ),
-                                        if (isPreviousLoading)
-                                          Positioned.fill(
-                                            child: Center(
-                                              child: SizedBox(
-                                                width: 20,
-                                                height: 20,
-                                                child: CircularProgressIndicator(
-                                                  strokeWidth: 2,
-                                                  valueColor:
-                                                      AlwaysStoppedAnimation<Color>(
-                                                        AppColors.accent,
-                                                      ),
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                      ],
-                                    ),
+                                  IconButton(
+                                    onPressed: () => audioService.previous(),
+                                    icon: const Icon(Icons.skip_previous),
+                                    iconSize: 32,
+                                    color: AppColors.textPrimary,
+                                    tooltip: 'Предыдущий трек',
                                   ),
 
                                   // Кнопка плей/пауза

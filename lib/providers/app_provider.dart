@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:launch_at_startup/launch_at_startup.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../services/schedule_service.dart' hide debugPrint;
 import '../services/blacklist_service.dart';
@@ -9,7 +10,6 @@ export '../models/loading_stage.dart';
 import 'package:just_audio/just_audio.dart';
 import 'dart:io'; // Added for File
 import 'dart:async'; // Added for Timer
-import 'package:connectivity_plus/connectivity_plus.dart';
 import 'managers/loading_state_manager.dart';
 import 'managers/auth_manager.dart';
 
@@ -67,10 +67,6 @@ class AppProvider extends ChangeNotifier {
   set _trackLoadingTimer(Timer? v) => _loadingState.trackLoadingTimer = v;
   Timer?
   _blacklistLimitCheckTimer; // Таймер для проверки разблокировки лимита черного списка
-  Timer? _previousButtonLoaderTimer;
-  Function()? _pendingPreviousCallback;
-
-  bool _isPreviousButtonLoading = false;
 
   AppProvider() {
     debugPrint('[AppProvider] 🏗️ AppProvider CONSTRUCTOR CALLED');
@@ -215,8 +211,6 @@ class AppProvider extends ChangeNotifier {
   void dispose() {
     _loadingState.dispose();
     _blacklistLimitCheckTimer?.cancel();
-    _previousButtonLoaderTimer?.cancel();
-    _pendingPreviousCallback = null;
     _scheduleService.removeListener(_onScheduleServiceChanged);
     _blacklistService.removeListener(_onBlacklistServiceChanged);
     _commercialService.removeListener(_onCommercialServiceChanged);
@@ -242,65 +236,6 @@ class AppProvider extends ChangeNotifier {
         }
       });
     });
-  }
-
-  // Запуск лоадера перед переключением на предыдущий трек с задержкой в 5 секунд
-  void triggerPreviousButtonLoader(Function() onComplete) {
-    // Если уже идет задержка, отменяем предыдущий таймер и callback
-    if (_isPreviousButtonLoading) {
-      debugPrint(
-        '[AppProvider] Previous button loader already active, cancelling previous and starting new',
-      );
-      _previousButtonLoaderTimer?.cancel();
-      _previousButtonLoaderTimer = null;
-      _pendingPreviousCallback = null;
-    }
-
-    // Сохраняем callback для вызова после задержки
-    _pendingPreviousCallback = onComplete;
-
-    // Устанавливаем флаг загрузки и обновляем UI
-    _isPreviousButtonLoading = true;
-    notifyListeners();
-
-    debugPrint(
-      '[AppProvider] Starting 5 second delay before calling previous()',
-    );
-
-    // Запускаем таймер на 5 секунд
-    _previousButtonLoaderTimer = Timer(const Duration(seconds: 5), () {
-      debugPrint(
-        '[AppProvider] 5 second delay completed, calling previous() callback',
-      );
-
-      // Вызываем сохраненный callback (previous())
-      final callback = _pendingPreviousCallback;
-      _pendingPreviousCallback = null;
-      _previousButtonLoaderTimer = null;
-
-      // Сбрасываем флаг загрузки
-      if (_isPreviousButtonLoading) {
-        _isPreviousButtonLoading = false;
-        notifyListeners();
-      }
-
-      // Вызываем callback для переключения на предыдущий трек
-      if (callback != null) {
-        callback();
-      }
-    });
-  }
-
-  // Отмена ожидания переключения на предыдущий трек (если нужно)
-  void cancelPreviousButtonLoader() {
-    if (_isPreviousButtonLoading) {
-      debugPrint('[AppProvider] Cancelling previous button loader');
-      _previousButtonLoaderTimer?.cancel();
-      _previousButtonLoaderTimer = null;
-      _pendingPreviousCallback = null;
-      _isPreviousButtonLoading = false;
-      notifyListeners();
-    }
   }
 
   void _onScheduleServiceChanged() {
@@ -731,7 +666,6 @@ class AppProvider extends ChangeNotifier {
   bool get isLoadingFirstTracks => _isLoadingFirstTracks;
   int get firstTracksDownloaded => _firstTracksDownloaded;
   int get firstTracksTotal => _firstTracksTotal;
-  bool get isPreviousButtonLoading => _isPreviousButtonLoading;
   LoadingStage get currentLoadingStage => _currentLoadingStage;
 
   // Получение количества треков в мега-плейлисте (для проверки возможности добавления в черный список)
@@ -821,23 +755,6 @@ class AppProvider extends ChangeNotifier {
 
     if (savedCode != null) {
       debugPrint('[AppProvider] Found saved code, starting initialization');
-
-      // Проверяем интернет
-      try {
-        final connectivity = await Connectivity().checkConnectivity();
-        final hasInternet = !connectivity.contains(ConnectivityResult.none);
-        if (!hasInternet) {
-          debugPrint('[AppProvider] No internet, showing auth screen');
-          _setError('Нет интернет подключения, проверьте интернет чтобы авторизоваться');
-          _currentScreen = AppScreen.auth;
-          _isInitialLoading = false;
-          notifyListeners();
-          return;
-        }
-      } catch (e) {
-        debugPrint('[AppProvider] Connectivity check failed: $e, continuing');
-      }
-
       await _initializeApp(savedCode, isSavedCode: true);
     } else {
       // Нет кода — показываем экран авторизации
@@ -896,8 +813,8 @@ class AppProvider extends ChangeNotifier {
       if (!success) {
         debugPrint('[AppProvider] ScheduleService init failed');
         if (isSavedCode) {
-          // Сохранённый код невалиден — показываем auth
-          _setError('Не удалось загрузить данные, войдите заново');
+          // Нет кэша и нет интернета — показываем auth с понятным сообщением
+          _setError('Нет кэшированных данных. Подключитесь к интернету для загрузки плейлистов');
         } else {
           _setError('Не удалось загрузить плейлисты, проверьте подключение');
         }
@@ -1462,6 +1379,41 @@ class AppProvider extends ChangeNotifier {
       _setError('Ошибка выхода: $e');
     } finally {
       _setLoading(false);
+    }
+  }
+
+  // ===== АВТОЗАПУСК (только Windows) =====
+
+  /// Проверяем, нужно ли показать диалог автозапуска.
+  /// Возвращает true если пользователя ещё не спрашивали.
+  Future<bool> shouldAskAboutAutostart() async {
+    if (!Platform.isWindows) return false;
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool('autostart_asked') != true;
+  }
+
+  /// Включить автозапуск и сохранить решение.
+  Future<void> enableAutostart() async {
+    if (!Platform.isWindows) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('autostart_asked', true);
+      await prefs.setBool('autostart_enabled', true);
+      await launchAtStartup.enable();
+    } catch (e) {
+      debugPrint('[AppProvider] Error enabling autostart: $e');
+    }
+  }
+
+  /// Отклонить автозапуск и сохранить решение.
+  Future<void> disableAutostart() async {
+    if (!Platform.isWindows) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('autostart_asked', true);
+      await prefs.setBool('autostart_enabled', false);
+    } catch (e) {
+      debugPrint('[AppProvider] Error saving autostart preference: $e');
     }
   }
 

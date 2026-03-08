@@ -1,8 +1,9 @@
-import 'dart:convert';
+﻿import 'dart:convert';
 import 'dart:io';
 import 'dart:async';
 import 'package:path/path.dart';
 import 'package:path_provider/path_provider.dart';
+import '../utils/app_directories.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' as foundation; // Добавляем этот импорт
@@ -42,7 +43,8 @@ class CacheService {
   }
 
   Future<Database> _initDatabase() async {
-    String path = join(await getDatabasesPath(), 'music_player.db');
+    final cacheDir = await getAppCacheDirectory();
+    String path = join(cacheDir.path, 'music_player.db');
     return await openDatabase(
       path,
       version: 1,
@@ -124,7 +126,7 @@ class CacheService {
     
     // ВАЖНО: Удаляем все физические файлы треков из кеша
     try {
-      final dir = await getApplicationDocumentsDirectory();
+      final dir = await getAppCacheDirectory();
       
       // Удаляем новую структуру кеша (track_cache)
       final trackCacheDir = Directory(join(dir.path, 'track_cache'));
@@ -187,7 +189,7 @@ class CacheService {
     }
 
     // Fallback к старой структуре для совместимости
-    final dir = await getApplicationDocumentsDirectory();
+    final dir = await getAppCacheDirectory();
     final filePath = join(dir.path, 'audio_cache', '$trackId.mp3');
     final file = File(filePath);
 
@@ -361,7 +363,7 @@ class CacheService {
       }
 
       // Создаем новую структуру кеша
-      final dir = await getApplicationDocumentsDirectory();
+      final dir = await getAppCacheDirectory();
       final trackDir = join(dir.path, 'track_cache', '$trackId');
       final trackDirFile = Directory(trackDir);
       await trackDirFile.create(recursive: true);
@@ -416,7 +418,7 @@ class CacheService {
     required int duration,
   }) async {
     try {
-      final dir = await getApplicationDocumentsDirectory();
+      final dir = await getAppCacheDirectory();
       final trackDir = join(dir.path, 'track_cache', '$trackId');
       final trackDirFile = Directory(trackDir);
 
@@ -524,7 +526,7 @@ class CacheService {
   /// Загружает кешированный трек по ID
   Future<CachedTrack?> loadCachedTrack(int trackId) async {
     try {
-      final dir = await getApplicationDocumentsDirectory();
+      final dir = await getAppCacheDirectory();
       final trackDir = join(dir.path, 'track_cache', '$trackId');
       final metadataPath = join(trackDir, 'metadata.json');
 
@@ -565,7 +567,7 @@ class CacheService {
   /// Получает все кешированные треки
   Future<List<CachedTrack>> getAllCachedTracks() async {
     try {
-      final dir = await getApplicationDocumentsDirectory();
+      final dir = await getAppCacheDirectory();
       final trackCacheDir = Directory(join(dir.path, 'track_cache'));
 
       if (!await trackCacheDir.exists()) {
@@ -597,7 +599,7 @@ class CacheService {
   // Получение локального пути для трека
   Future<String?> getTrackLocalPath(int trackId) async {
     try {
-      final directory = await getApplicationDocumentsDirectory();
+      final directory = await getAppCacheDirectory();
 
       // debugPrint('[CacheService] Looking for track $trackId in cache...');
 
@@ -723,7 +725,7 @@ class CacheService {
   // Получение всех локальных файлов для отладки
   Future<List<String>> getAllLocalFiles() async {
     try {
-      final directory = await getApplicationDocumentsDirectory();
+      final directory = await getAppCacheDirectory();
       final possibleDirs = [
         join(directory.path, 'tracks'),
         join(directory.path, 'audio_cache'),

@@ -1,7 +1,8 @@
-import 'dart:async';
+﻿import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
+import '../utils/app_directories.dart';
 import 'package:path/path.dart';
 import 'package:dio/dio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -397,7 +398,7 @@ class CommercialService extends ChangeNotifier {
   /// Обновление локальных путей для треков
   Future<void> _updateLocalPaths() async {
     try {
-      final dir = await getApplicationDocumentsDirectory();
+      final dir = await getAppCacheDirectory();
       final commercialDir = Directory(join(dir.path, 'commercial_cache'));
 
       if (!await commercialDir.exists()) {
@@ -479,7 +480,7 @@ class CommercialService extends ChangeNotifier {
         }
       }
 
-      final dir = await getApplicationDocumentsDirectory();
+      final dir = await getAppCacheDirectory();
       final commercialDir = Directory(join(dir.path, 'commercial_cache'));
 
       if (!await commercialDir.exists()) {
@@ -823,7 +824,7 @@ class CommercialService extends ChangeNotifier {
   /// Очистка кеша рекламы
   Future<void> clearCache() async {
     try {
-      final dir = await getApplicationDocumentsDirectory();
+      final dir = await getAppCacheDirectory();
       final commercialDir = Directory(join(dir.path, 'commercial_cache'));
 
       if (await commercialDir.exists()) {

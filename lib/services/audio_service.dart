@@ -1,4 +1,4 @@
-import 'dart:async';
+﻿import 'dart:async';
 import 'dart:math';
 import 'dart:io';
 import 'package:just_audio/just_audio.dart' show ProcessingState;
@@ -11,6 +11,7 @@ import 'cache_service.dart' hide debugPrint;
 import 'api_service.dart';
 import '../utils/logging_config.dart';
 import 'package:path_provider/path_provider.dart';
+import '../utils/app_directories.dart';
 import 'package:path/path.dart';
 import 'audio/controllers/soloud_crossfade_controller.dart';
 import 'audio/audio_service_state.dart';
@@ -2076,7 +2077,7 @@ class AudioPlayerService {
 
     try {
       // Проверяем, есть ли уже локальная обложка
-      final dir = await getApplicationDocumentsDirectory();
+      final dir = await getAppCacheDirectory();
       final coverPath = join(dir.path, 'cover_cache', '${track.id}.jpg');
       final coverFile = File(coverPath);
 
@@ -2857,18 +2858,13 @@ class AudioPlayerService {
 
     if (wasPlaying) {
       _isPausedByUser = false;
-      if (!_audioPlayer.playing) {
+      // Всегда вызываем play() — seek мог завершить трек или handle стал невалидным
+      try {
         await _audioPlayer.play();
-        await Future.delayed(const Duration(milliseconds: 300));
-        if (!_audioPlayer.playing) {
-          try {
-            await _audioPlayer.play();
-          } catch (e) {
-            debugPrint('[AudioService] ERROR: Failed to restart playback: $e');
-          }
-        }
+      } catch (e) {
+        debugPrint('[AudioService] ERROR: Failed to restart playback: $e');
       }
-      _wasPlaying = _audioPlayer.playing;
+      _wasPlaying = true;
     } else {
       _wasPlaying = false;
     }
@@ -2948,7 +2944,11 @@ class AudioPlayerService {
 
     _isNavigating = true;
     try {
-      final wasPlaying = _audioPlayer.playing;
+      // Используем !_isPausedByUser вместо _audioPlayer.playing:
+      // при быстрых повторных нажатиях _audioPlayer.playing = false
+      // (stop вызван, play ещё нет) — трек грузится но не играет.
+      // _isPausedByUser = true только если пользователь явно нажал паузу.
+      final wasPlaying = !_isPausedByUser;
       final currentPosition = _audioPlayer.position;
 
       // ЛОГИКА: Если трек только начал играть (< 2 сек) и это первый трек - перезапускаем
@@ -3061,75 +3061,42 @@ class AudioPlayerService {
       // Если нашли доступный трек - переключаемся на него
       if (previousTrackIndex != null && previousTrack != null) {
         try {
-          // CROSSFADE для previous: если играет, используем истинный crossfade
-          if (wasPlaying) {
-            final trackPath = _getLocalPathForTrack(previousTrack);
-            if (trackPath != null) {
-              try {
-                debugPrint(
-                  '[AudioService] ===== TRUE CROSSFADE (previous): ${previousTrack.title} =====',
-                );
+          // ШАГ 1: МГНОВЕННО обновляем UI — пользователь сразу видит новый трек
+          _currentTrackIndex = previousTrackIndex;
+          if (previousTrackIndex < _currentShuffledTracks.length) {
+            _currentShuffledTracks[previousTrackIndex] = previousTrack;
+          }
+          _isHistoryNavigation = true;
+          _isPausedByUser = false;
+          _shouldNotifyTrackStarted = true;
+          _pendingTrackId = previousTrack.id;
+          onTrackSwitched?.call();
+          onTrackChanged?.call();
+          _updateTrackCoverPath(previousTrack).catchError((_) {});
+          if (_currentPlaylist != null && _currentShuffledTracks.isNotEmpty) {
+            onPlaylistReady?.call();
+          }
+          _finishPreviousNavigation();
 
-                // Подготавливаем предыдущий трек
-                await _audioPlayer.prepareNextTrack(trackPath);
+          // Отдаём управление event loop — Flutter рендерит фрейм с новым треком
+          // (SoLoud stop/setSource — FFI, блокируют Dart isolate; без этого UI фриз на десктопе)
+          await Future.delayed(Duration.zero);
 
-                // Выполняем crossfade (6 секунд, как при next)
-                await _audioPlayer.executeCrossfade(
-                  duration: const Duration(seconds: 6),
-                  normalVolume: _normalVolume,
-                );
-
-                // Обновляем состояние плейлиста
-                _currentTrackIndex = previousTrackIndex;
-                if (previousTrackIndex < _currentShuffledTracks.length) {
-                  _currentShuffledTracks[previousTrackIndex] = previousTrack;
-                }
-                _shouldNotifyTrackStarted = true;
-                _pendingTrackId = previousTrack.id;
-                _isHistoryNavigation = true;
-                _isPausedByUser = false;
-
-                // UI уведомления
-                onTrackSwitched?.call();
-                onTrackChanged?.call();
-                _updateTrackCoverPath(previousTrack).catchError((_) {});
-                if (_currentPlaylist != null && _currentShuffledTracks.isNotEmpty) {
-                  onPlaylistReady?.call();
-                }
-
-                // Грейс-период после crossfade
-                _crossfadeJustCompleted = true;
-                _crossfadeGraceTimer?.cancel();
-                _crossfadeGraceTimer = Timer(const Duration(seconds: 2), () {
-                  _crossfadeJustCompleted = false;
-                  debugPrint('[AudioService] Crossfade grace period ended (previous)');
-                });
-
-                debugPrint('[AudioService] ✅ TRUE CROSSFADE (previous) completed');
-                _finishPreviousNavigation();
-                return;
-              } catch (e) {
-                debugPrint(
-                  '[AudioService] Crossfade failed for previous: $e, falling back to regular switch',
-                );
-                // Fallback ниже
-              }
+          // ШАГ 2: Загружаем аудио (UI уже обновлён, пользователь видит новый трек)
+          final trackPath = _getLocalPathForTrack(previousTrack);
+          if (trackPath != null) {
+            try {
+              await _audioPlayer.stop();
+              await _audioPlayer.setSource(trackPath);
+              await _audioPlayer.setVolume(_normalVolume);
+            } catch (e) {
+              debugPrint('[AudioService] Error loading previous track audio: $e');
             }
           }
 
-          // Fallback: обычное переключение (без crossfade)
-          await _setHistoryTrack(previousTrackIndex, previousTrack);
-          _finishPreviousNavigation();
-
-          // ВАЖНО: Уведомляем UI только один раз после успешного переключения
-          onTrackSwitched?.call();
-          onTrackChanged?.call();
-
           if (wasPlaying) {
-            _isPausedByUser = false;
             await play();
-            await _ensurePlaybackStarted();
-            _fadeIn(const Duration(milliseconds: 3000)).catchError(
+            _fadeIn(const Duration(milliseconds: 500)).catchError(
               (e) => debugPrint('[AudioService] Error during fade-in: $e'),
             );
           } else {
@@ -3138,34 +3105,7 @@ class AudioPlayerService {
 
           return;
         } catch (e) {
-          final errorMessage = e.toString();
-          debugPrint(
-            '[AudioService] Error setting previous track: $errorMessage',
-          );
-
-          if (errorMessage.contains('Loading interrupted')) {
-            try {
-              await _setHistoryTrack(previousTrackIndex, previousTrack);
-              _finishPreviousNavigation();
-
-              // ВАЖНО: Уведомляем UI только один раз
-              onTrackSwitched?.call();
-              onTrackChanged?.call();
-
-              if (wasPlaying) {
-                _isPausedByUser = false;
-                await play(true);
-                await _ensurePlaybackStarted();
-              } else {
-                _wasPlaying = false;
-              }
-              return;
-            } catch (_) {
-              _finishPreviousNavigation();
-              // Продолжаем с fallback ниже
-            }
-          }
-
+          debugPrint('[AudioService] Error setting previous track: $e');
           if (_historyPosition != null &&
               _historyPosition! < _playedTracksHistory.length - 1) {
             _historyPosition = _historyPosition! + 1;
