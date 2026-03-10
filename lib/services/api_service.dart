@@ -312,16 +312,18 @@ class ApiService {
         ),
       );
 
-      if (response.statusCode == 401 || response.statusCode == 403) {
-        debugPrint('[ApiService] Unauthorized (${response.statusCode})');
-        _checkAuthorizationStatus(response.statusCode);
-        throw Exception('Unauthorized (${response.statusCode})');
+      final status = response.statusCode ?? 0;
+
+      if (status == 401 || status == 403) {
+        debugPrint('[ApiService] Unauthorized ($status)');
+        _checkAuthorizationStatus(status);
+        throw Exception('Unauthorized ($status)');
       }
 
-      if (response.statusCode == 201 || response.statusCode == 200) {
-        debugPrint('[ApiService] Ban song success: $songId');
+      if (status >= 200 && status < 300) {
+        debugPrint('[ApiService] Ban song success: $songId (status $status)');
       } else {
-        throw Exception('Unexpected status: ${response.statusCode}');
+        throw Exception('Unexpected status: $status');
       }
     } on DioException catch (e) {
       if (e.response?.statusCode == 401 || e.response?.statusCode == 403) {
