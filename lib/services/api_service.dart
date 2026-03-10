@@ -305,7 +305,7 @@ class ApiService {
     try {
       final response = await _dio.post(
         '$baseUrl/schedule/ban_song',
-        data: {'id': songId, 'code': authCode},
+        data: {'id': songId},
         options: Options(
           contentType: 'application/json',
           headers: {'X-Auth-Token': authCode},
