@@ -297,10 +297,12 @@ class ApiService {
 
   /// Добавляет песню в черный список на сервере
   Future<void> banSong(int songId, String authCode) async {
-    if (authCode.isEmpty || authCode.trim().isEmpty) return;
+    if (authCode.isEmpty || authCode.trim().isEmpty) {
+      throw Exception('authCode пустой');
+    }
 
+    debugPrint('[ApiService] POST /schedule/ban_song id=$songId');
     try {
-      debugPrint('[ApiService] POST /schedule/ban_song id=$songId');
       final response = await _dio.post(
         '$baseUrl/schedule/ban_song',
         data: {'id': songId, 'code': authCode},
@@ -313,19 +315,21 @@ class ApiService {
       if (response.statusCode == 401 || response.statusCode == 403) {
         debugPrint('[ApiService] Unauthorized (${response.statusCode})');
         _checkAuthorizationStatus(response.statusCode);
-        return;
+        throw Exception('Unauthorized (${response.statusCode})');
       }
 
       if (response.statusCode == 201 || response.statusCode == 200) {
         debugPrint('[ApiService] Ban song success: $songId');
+      } else {
+        throw Exception('Unexpected status: ${response.statusCode}');
       }
     } on DioException catch (e) {
       if (e.response?.statusCode == 401 || e.response?.statusCode == 403) {
         debugPrint('[ApiService] Unauthorized (${e.response?.statusCode})');
         _checkAuthorizationStatus(e.response?.statusCode);
       }
-    } catch (e) {
-      // Не критично
+      debugPrint('[ApiService] banSong DioException: ${e.message}');
+      rethrow;
     }
   }
 
