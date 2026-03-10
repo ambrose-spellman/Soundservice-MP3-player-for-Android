@@ -3755,7 +3755,7 @@ class ScheduleService extends ChangeNotifier {
           debugPrint('[ScheduleService] Error parsing dates: $e');
         }
 
-        int weekdayApi = now.weekday - 1; // Mon=0, Tue=1, ..., Sun=6
+        int weekdayApi = now.weekday % 7; // Mon=1..Sat=6, Sun=0
         bool dayMatch = playlist.days.contains(weekdayApi);
 
         debugPrint('[ScheduleService] ✗ ${playlist.name} is NOT ACTIVE:');

@@ -79,7 +79,8 @@ class Playlist {
     }
 
     // Проверка дня недели (сервер: Sunday=0, Monday=1, ..., Saturday=6)
-    int weekdayApi = time.weekday - 1; // Mon=0, Tue=1, ..., Sun=6
+    // Dart: Mon=1..Sun=7. weekday%7 → Mon=1..Sat=6, Sun=0
+    int weekdayApi = time.weekday % 7;
     bool dayMatch = days.contains(weekdayApi);
 
     return dayMatch;
