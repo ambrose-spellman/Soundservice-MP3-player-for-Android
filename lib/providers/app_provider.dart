@@ -1412,8 +1412,19 @@ class AppProvider extends ChangeNotifier {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool('autostart_asked', true);
       await prefs.setBool('autostart_enabled', false);
+      await launchAtStartup.disable();
     } catch (e) {
-      debugPrint('[AppProvider] Error saving autostart preference: $e');
+      debugPrint('[AppProvider] Error disabling autostart: $e');
+    }
+  }
+
+  /// Текущее состояние автозапуска.
+  Future<bool> isAutostartEnabled() async {
+    if (!Platform.isWindows) return false;
+    try {
+      return await launchAtStartup.isEnabled();
+    } catch (e) {
+      return false;
     }
   }
 
