@@ -1,5 +1,4 @@
 import 'package:flutter/foundation.dart';
-import 'package:launch_at_startup/launch_at_startup.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../services/schedule_service.dart' hide debugPrint;
 import '../services/blacklist_service.dart';
@@ -1382,50 +1381,41 @@ class AppProvider extends ChangeNotifier {
     }
   }
 
-  // ===== АВТОЗАПУСК (только Windows) =====
+  // ===== ЯРЛЫК НА РАБОЧЕМ СТОЛЕ (только Windows) =====
 
-  /// Проверяем, нужно ли показать диалог автозапуска.
-  /// Возвращает true если пользователя ещё не спрашивали.
-  Future<bool> shouldAskAboutAutostart() async {
+  /// Нужно ли спросить про ярлык (только один раз).
+  Future<bool> shouldAskAboutDesktopShortcut() async {
     if (!Platform.isWindows) return false;
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getBool('autostart_asked') != true;
+    return prefs.getBool('desktop_shortcut_asked') != true;
   }
 
-  /// Включить автозапуск и сохранить решение.
-  Future<void> enableAutostart() async {
-    if (!Platform.isWindows) return;
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool('autostart_asked', true);
-      await prefs.setBool('autostart_enabled', true);
-      await launchAtStartup.enable();
-    } catch (e) {
-      debugPrint('[AppProvider] Error enabling autostart: $e');
-    }
-  }
-
-  /// Отклонить автозапуск и сохранить решение.
-  Future<void> disableAutostart() async {
-    if (!Platform.isWindows) return;
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool('autostart_asked', true);
-      await prefs.setBool('autostart_enabled', false);
-      await launchAtStartup.disable();
-    } catch (e) {
-      debugPrint('[AppProvider] Error disabling autostart: $e');
-    }
-  }
-
-  /// Текущее состояние автозапуска.
-  Future<bool> isAutostartEnabled() async {
+  /// Создать ярлык на рабочем столе.
+  Future<bool> createDesktopShortcut() async {
     if (!Platform.isWindows) return false;
     try {
-      return await launchAtStartup.isEnabled();
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('desktop_shortcut_asked', true);
+      final exePath = Platform.resolvedExecutable;
+      final desktop = '${Platform.environment['USERPROFILE']}\\Desktop';
+      final script = '''
+\$WScriptShell = New-Object -ComObject WScript.Shell
+\$Shortcut = \$WScriptShell.CreateShortcut("$desktop\\Sound Service.lnk")
+\$Shortcut.TargetPath = "$exePath"
+\$Shortcut.Save()
+''';
+      final result = Process.runSync('powershell', ['-Command', script]);
+      return result.exitCode == 0;
     } catch (e) {
+      debugPrint('[AppProvider] Error creating desktop shortcut: $e');
       return false;
     }
+  }
+
+  /// Отклонить создание ярлыка.
+  Future<void> declineDesktopShortcut() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('desktop_shortcut_asked', true);
   }
 
   // Обновление рекламы

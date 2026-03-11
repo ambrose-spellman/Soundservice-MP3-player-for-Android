@@ -1,6 +1,5 @@
 ﻿import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:launch_at_startup/launch_at_startup.dart';
 import 'package:provider/provider.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'providers/app_provider.dart';
@@ -18,15 +17,6 @@ void main() async {
   if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
-  }
-
-  // Инициализируем пакет автозапуска (только настройка, без включения)
-  // Включение происходит после подтверждения пользователем
-  if (Platform.isWindows) {
-    launchAtStartup.setup(
-      appName: 'Sound Service',
-      appPath: Platform.resolvedExecutable,
-    );
   }
 
   print('🚀 MAIN FUNCTION CALLED - APP STARTING');

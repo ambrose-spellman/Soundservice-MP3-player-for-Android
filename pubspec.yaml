@@ -60,7 +60,6 @@ dependencies:
   provider: ^6.1.5+1
   volume_controller: ^3.4.0
   ntp: ^2.0.0
-  launch_at_startup: ^0.5.1
 dev_dependencies:
   flutter_test:
     sdk: flutter
