@@ -745,6 +745,9 @@ class AppProvider extends ChangeNotifier {
     // 2. Загружаем blacklist + NTP (параллельно с показом splash)
     await _loadBlacklistAndSyncTime();
 
+    // Исправляем путь автозапуска если он устарел (старая версия / другое место установки)
+    unawaited(fixAutostartPathIfNeeded());
+
     // 3. Показываем splash минимум 1.5 секунды для брендинга
     await Future.delayed(const Duration(milliseconds: 1500));
 
@@ -1381,21 +1384,102 @@ class AppProvider extends ChangeNotifier {
     }
   }
 
-  // ===== ЯРЛЫК НА РАБОЧЕМ СТОЛЕ (только Windows) =====
+  // ===== АВТОЗАПУСК (только Windows, через реестр) =====
 
-  /// Нужно ли спросить про ярлык (только один раз).
-  Future<bool> shouldAskAboutDesktopShortcut() async {
+  static const _regRunKey =
+      r'HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run';
+  static const _regValueName = 'Sound Service';
+
+  /// Проверяет, включён ли автозапуск (читает реестр напрямую).
+  Future<bool> isAutostartEnabled() async {
     if (!Platform.isWindows) return false;
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getBool('desktop_shortcut_asked') != true;
+    try {
+      final result = Process.runSync('reg', [
+        'query', _regRunKey, '/v', _regValueName,
+      ]);
+      return result.exitCode == 0;
+    } catch (_) {
+      return false;
+    }
   }
 
-  /// Создать ярлык на рабочем столе.
+  /// Включить автозапуск — записать текущий путь exe в реестр.
+  Future<bool> enableAutostart() async {
+    if (!Platform.isWindows) return false;
+    try {
+      final exePath = Platform.resolvedExecutable;
+      final result = Process.runSync('reg', [
+        'add', _regRunKey,
+        '/v', _regValueName,
+        '/d', '"$exePath"',
+        '/f',
+      ]);
+      debugPrint('[AppProvider] enableAutostart exit=${result.exitCode}');
+      return result.exitCode == 0;
+    } catch (e) {
+      debugPrint('[AppProvider] enableAutostart error: $e');
+      return false;
+    }
+  }
+
+  /// Выключить автозапуск — удалить ключ из реестра.
+  Future<bool> disableAutostart() async {
+    if (!Platform.isWindows) return false;
+    try {
+      final result = Process.runSync('reg', [
+        'delete', _regRunKey,
+        '/v', _regValueName,
+        '/f',
+      ]);
+      debugPrint('[AppProvider] disableAutostart exit=${result.exitCode}');
+      return result.exitCode == 0;
+    } catch (e) {
+      debugPrint('[AppProvider] disableAutostart error: $e');
+      return false;
+    }
+  }
+
+  /// Если в реестре остался старый путь (другая версия / другое место установки)
+  /// — обновить на текущий путь exe.
+  Future<void> fixAutostartPathIfNeeded() async {
+    if (!Platform.isWindows) return;
+    try {
+      final result = Process.runSync('reg', [
+        'query', _regRunKey, '/v', _regValueName,
+      ]);
+      if (result.exitCode != 0) return; // автозапуск выключен — ничего не делаем
+      final output = result.stdout.toString();
+      final exePath = Platform.resolvedExecutable;
+      // Если путь в реестре не совпадает с текущим exe — обновляем
+      if (!output.contains(exePath)) {
+        debugPrint('[AppProvider] Autostart path outdated, updating registry...');
+        await enableAutostart();
+      }
+    } catch (_) {}
+  }
+
+  /// Нужно ли показать диалог автозапуска (один раз при первом запуске).
+  Future<bool> shouldAskAboutAutostart() async {
+    if (!Platform.isWindows) return false;
+    final prefs = await SharedPreferences.getInstance();
+    // Если уже спрашивали (в т.ч. старый ключ desktop_shortcut_asked) — не спрашиваем
+    if (prefs.getBool('autostart_asked') == true) return false;
+    if (prefs.getBool('desktop_shortcut_asked') == true) return false;
+    return true;
+  }
+
+  /// Сохранить что вопрос про автозапуск уже задавался.
+  Future<void> markAutostartAsked() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('autostart_asked', true);
+  }
+
+  // ===== ЯРЛЫК НА РАБОЧЕМ СТОЛЕ (только Windows) =====
+
+  /// Создать ярлык на рабочем столе (вызывается вместе с включением автозапуска).
   Future<bool> createDesktopShortcut() async {
     if (!Platform.isWindows) return false;
     try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool('desktop_shortcut_asked', true);
       final exePath = Platform.resolvedExecutable;
       final desktop = '${Platform.environment['USERPROFILE']}\\Desktop';
       final script = '''
@@ -1410,12 +1494,6 @@ class AppProvider extends ChangeNotifier {
       debugPrint('[AppProvider] Error creating desktop shortcut: $e');
       return false;
     }
-  }
-
-  /// Отклонить создание ярлыка.
-  Future<void> declineDesktopShortcut() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('desktop_shortcut_asked', true);
   }
 
   // Обновление рекламы

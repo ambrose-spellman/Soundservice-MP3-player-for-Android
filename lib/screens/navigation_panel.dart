@@ -23,14 +23,16 @@ class _NavigationPanelState extends State<NavigationPanel> {
   void initState() {
     super.initState();
     if (Platform.isWindows) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _checkDesktopShortcut());
+      WidgetsBinding.instance.addPostFrameCallback((_) => _checkAutostart());
     }
   }
 
-  Future<void> _checkDesktopShortcut() async {
+  Future<void> _checkAutostart() async {
     final provider = context.read<AppProvider>();
-    final shouldAsk = await provider.shouldAskAboutDesktopShortcut();
+    final shouldAsk = await provider.shouldAskAboutAutostart();
     if (!shouldAsk || !mounted) return;
+
+    await provider.markAutostartAsked();
 
     final confirmed = await showDialog<bool>(
       context: context,
@@ -38,11 +40,11 @@ class _NavigationPanelState extends State<NavigationPanel> {
       builder: (ctx) => AlertDialog(
         backgroundColor: AppColors.surface,
         title: const Text(
-          'Ярлык на рабочем столе',
+          'Автозапуск',
           style: TextStyle(color: AppColors.textPrimary),
         ),
         content: const Text(
-          'Создать ярлык Sound Service на рабочем столе?',
+          'Запускать Sound Service автоматически при старте Windows?',
           style: TextStyle(color: AppColors.textSecondary),
         ),
         actions: [
@@ -59,9 +61,8 @@ class _NavigationPanelState extends State<NavigationPanel> {
     );
 
     if (confirmed == true) {
-      await provider.createDesktopShortcut();
-    } else {
-      await provider.declineDesktopShortcut();
+      await provider.enableAutostart();
+      await provider.createDesktopShortcut(); // ярлык создаём вместе с автозапуском
     }
   }
 
