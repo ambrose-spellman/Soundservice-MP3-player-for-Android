@@ -240,6 +240,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 ],
               ),
             ),
+            IconButton(
+              onPressed: () => _refreshCommercials(context, provider),
+              icon: const Icon(Icons.refresh, color: AppColors.accent),
+              tooltip: 'Обновить рекламу',
+            ),
           ],
         ),
       ),

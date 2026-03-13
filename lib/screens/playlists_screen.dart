@@ -53,14 +53,7 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
                   fontWeight: FontWeight.bold,
                 ),
               ),
-              actions: [
-                // Кнопка обновления плейлистов
-                IconButton(
-                  icon: const Icon(Icons.refresh, color: AppColors.textPrimary),
-                  onPressed: () => _refreshPlaylists(context),
-                  tooltip: 'Обновить плейлисты',
-                ),
-              ],
+              actions: const [],
             ),
             body: Builder(
               builder: (context) {
