@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import '../constants/colors.dart';
 import '../providers/app_provider.dart';
+import '../screens/player/play_pause_button.dart';
 import '../screens/player/streaming_player_progress_bar.dart';
 import '../screens/player/current_track_info.dart';
 import '../screens/player/logout_dialog.dart';
@@ -192,76 +193,98 @@ class PlayerScreen extends StatelessWidget {
                               const SizedBox(height: 24),
                             ],
 
-                            // Кнопка добавления в черный список
+                            // Кнопки управления - показываем только если не переключаемся
                             if (!isPlaylistSwitching) ...[
-                              Center(
-                                child: Consumer<AppProvider>(
-                                  builder: (context, provider, child) {
-                                    final canAdd =
-                                        provider.canAddToBlacklist &&
-                                        !provider.isAddingToBlacklist;
-                                    return IconButton(
-                                      onPressed: () {
-                                        if (canAdd) {
-                                          _addToBlacklist(context);
-                                        } else {
-                                          final tracksCount =
-                                              provider.megaPlaylistTracksCount;
-                                          final limitMessage =
-                                              provider.blacklistLimitMessage;
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                                children: [
+                                  // Кнопка предыдущий трек
+                                  IconButton(
+                                    onPressed: () => audioService.previous(),
+                                    icon: const Icon(Icons.skip_previous),
+                                    iconSize: 32,
+                                    color: AppColors.textPrimary,
+                                    tooltip: 'Предыдущий трек',
+                                  ),
 
-                                          String message;
-                                          if (limitMessage != null) {
-                                            message = limitMessage;
-                                          } else if (tracksCount <= 15) {
-                                            message =
-                                                'Недостаточно треков: для добавления в черный список необходимо больше 15 скачанных треков. Сейчас доступно $tracksCount.';
+                                  // Кнопка плей/пауза
+                                  PlayPauseButton(
+                                    audioService: audioService,
+                                    onPlay: () => audioService.play(),
+                                    onPause: () => audioService.pause(),
+                                    processingState:
+                                        audioService.playerState.processingState,
+                                  ),
+
+                                  // Кнопка добавления в черный список
+                                  Consumer<AppProvider>(
+                                    builder: (context, provider, child) {
+                                      final canAdd =
+                                          provider.canAddToBlacklist &&
+                                          !provider.isAddingToBlacklist;
+                                      return IconButton(
+                                        onPressed: () {
+                                          if (canAdd) {
+                                            _addToBlacklist(context);
                                           } else {
-                                            message = 'Кнопка недоступна';
-                                          }
+                                            final tracksCount =
+                                                provider.megaPlaylistTracksCount;
+                                            final limitMessage =
+                                                provider.blacklistLimitMessage;
 
-                                          ScaffoldMessenger.of(
-                                            context,
-                                          ).showSnackBar(
-                                            SnackBar(
-                                              content: Text(message),
-                                              backgroundColor: Colors.orange,
-                                              duration: const Duration(seconds: 4),
-                                            ),
-                                          );
-                                        }
-                                      },
-                                      icon: provider.isAddingToBlacklist
-                                          ? const SizedBox(
-                                              width: 20,
-                                              height: 20,
-                                              child: CircularProgressIndicator(
-                                                strokeWidth: 2,
-                                                valueColor:
-                                                    AlwaysStoppedAnimation<Color>(
-                                                      AppColors.accent,
-                                                    ),
+                                            String message;
+                                            if (limitMessage != null) {
+                                              message = limitMessage;
+                                            } else if (tracksCount <= 15) {
+                                              message =
+                                                  'Недостаточно треков: для добавления в черный список необходимо больше 15 скачанных треков. Сейчас доступно $tracksCount.';
+                                            } else {
+                                              message = 'Кнопка недоступна';
+                                            }
+
+                                            ScaffoldMessenger.of(
+                                              context,
+                                            ).showSnackBar(
+                                              SnackBar(
+                                                content: Text(message),
+                                                backgroundColor: Colors.orange,
+                                                duration: const Duration(seconds: 4),
                                               ),
-                                            )
-                                          : const Icon(Icons.block),
-                                      iconSize: 32,
-                                      color: provider.isAddingToBlacklist
-                                          ? AppColors.accent
-                                          : canAdd
-                                          ? AppColors.textPrimary
-                                          : AppColors.textSecondary.withValues(
-                                              alpha: 0.5,
-                                            ),
-                                      tooltip: provider.isAddingToBlacklist
-                                          ? 'Добавление в черный список...'
-                                          : provider.blacklistLimitMessage != null
-                                          ? provider.blacklistLimitMessage!
-                                          : !provider.canAddToBlacklist
-                                          ? 'Недостаточно треков (минимум 16 для добавления в черный список)'
-                                          : 'Добавить в черный список',
-                                    );
-                                  },
-                                ),
+                                            );
+                                          }
+                                        },
+                                        icon: provider.isAddingToBlacklist
+                                            ? const SizedBox(
+                                                width: 20,
+                                                height: 20,
+                                                child: CircularProgressIndicator(
+                                                  strokeWidth: 2,
+                                                  valueColor:
+                                                      AlwaysStoppedAnimation<Color>(
+                                                        AppColors.accent,
+                                                      ),
+                                                ),
+                                              )
+                                            : const Icon(Icons.block),
+                                        iconSize: 32,
+                                        color: provider.isAddingToBlacklist
+                                            ? AppColors.accent
+                                            : canAdd
+                                            ? AppColors.textPrimary
+                                            : AppColors.textSecondary.withValues(
+                                                alpha: 0.5,
+                                              ),
+                                        tooltip: provider.isAddingToBlacklist
+                                            ? 'Добавление в черный список...'
+                                            : provider.blacklistLimitMessage != null
+                                            ? provider.blacklistLimitMessage!
+                                            : !provider.canAddToBlacklist
+                                            ? 'Недостаточно треков (минимум 16 для добавления в черный список)'
+                                            : 'Добавить в черный список',
+                                      );
+                                    },
+                                  ),
+                                ],
                               ),
                             ] else ...[
                               const SizedBox(height: 32),
