@@ -153,7 +153,7 @@ class _PlaylistTracksModalState extends State<PlaylistTracksModal> {
           // Список треков с прокруткой
           Flexible(
             child: ListView.builder(
-              shrinkWrap: true,
+              physics: const AlwaysScrollableScrollPhysics(),
               itemCount: widget.playlist.tracks.length,
               itemBuilder: (context, index) {
                 final track = widget.playlist.tracks[index];

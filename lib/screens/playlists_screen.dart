@@ -85,6 +85,7 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
 
                 return ListView.builder(
                   padding: const EdgeInsets.all(16),
+                  physics: const AlwaysScrollableScrollPhysics(),
                   itemCount: playlists.length,
                   itemBuilder: (context, index) {
                     final playlist = playlists[index];

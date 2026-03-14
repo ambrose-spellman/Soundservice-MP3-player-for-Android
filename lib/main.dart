@@ -1,4 +1,5 @@
 ﻿import 'dart:io';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -39,6 +40,15 @@ class MusicPlayerApp extends StatelessWidget {
         theme: AppColors.darkTheme,
         home: const AppRouter(),
         debugShowCheckedModeBanner: false,
+        // Включаем прокрутку мышью на десктопе (Windows/Linux/macOS)
+        scrollBehavior: const MaterialScrollBehavior().copyWith(
+          dragDevices: {
+            PointerDeviceKind.mouse,
+            PointerDeviceKind.touch,
+            PointerDeviceKind.stylus,
+            PointerDeviceKind.trackpad,
+          },
+        ),
       ),
     );
   }
