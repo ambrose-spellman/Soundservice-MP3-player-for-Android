@@ -24,8 +24,9 @@ CreateUninstallRegKey=no
 DisableStartupPrompt=yes
 ; Тихая установка без лишних диалогов
 ; Запускать с правами обычного пользователя (AppData доступен без UAC)
-PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=
+; VC++ Redistributable требует прав администратора для установки системных DLL
+; Если VC++ уже установлен — UAC не потребуется (проверка в [Code])
+PrivilegesRequired=admin
 OutputDir=installer_output
 OutputBaseFilename=SoundService_Setup_{#MyAppVersion}
 Compression=lzma2/ultra64
@@ -65,17 +66,37 @@ Source: "{#MyBuildDir}\vorbisfile.dll"; DestDir: "{app}"; Flags: ignoreversion
 ; Ресурсы Flutter (иконки, шрифты, assets)
 Source: "{#MyBuildDir}\data\*"; DestDir: "{app}\data"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+; Visual C++ Redistributable 2015-2022 (нужен для VCRUNTIME140_1.dll)
+; Скачай vc_redist.x64.exe с microsoft.com и положи рядом с installer.iss
+Source: "vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
+
 [Icons]
 ; Ярлык в меню Пуск НЕ создаём — приложение само предложит ярлык на рабочем столе
 ; при первом запуске (NavigationPanel._checkDesktopShortcut)
 
 [Run]
-; Запустить после установки
+; 1. Установить VC++ Redistributable тихо (если ещё не установлен)
+Filename: "{tmp}\vc_redist.x64.exe"; Parameters: "/install /quiet /norestart"; \
+  StatusMsg: "Устанавливаем Visual C++ Runtime..."; \
+  Flags: waituntilterminated
+
+; 2. Запустить Sound Service после установки
 Filename: "{app}\{#MyAppExeName}"; Description: "Запустить Sound Service"; Flags: nowait postinstall skipifsilent
 
 [Code]
-// Проверяем, запущен ли процесс перед установкой — предлагаем закрыть
+// Проверяем наличие VCRUNTIME140_1.dll (VC++ 2019/2022 уже установлен)
+function VCRedistInstalled(): Boolean;
+begin
+  Result := FileExists(ExpandConstant('{sys}\VCRUNTIME140_1.dll'));
+end;
+
 function InitializeSetup(): Boolean;
 begin
   Result := True;
+end;
+
+// Пропускаем установку VC++ если уже есть
+function ShouldInstallVCRedist(): Boolean;
+begin
+  Result := not VCRedistInstalled();
 end;

@@ -9,7 +9,6 @@ import '../screens/player/current_track_info.dart';
 import '../screens/player/logout_dialog.dart';
 import '../screens/player/empty_playlists_widget.dart';
 import '../screens/player/no_active_playlists_widget.dart';
-import '../screens/playlists_screen.dart';
 
 class PlayerScreen extends StatelessWidget {
   const PlayerScreen({super.key});
@@ -571,21 +570,6 @@ class PlayerScreen extends StatelessWidget {
         icon: const Icon(Icons.history, color: AppColors.textPrimary),
         onPressed: () => _showHistorySheet(context, provider),
         tooltip: 'История',
-      ),
-      // Кнопка "Мега-плейлист" - скрыта
-      // IconButton(
-      //   icon: const Icon(Icons.queue_music, color: AppColors.textPrimary),
-      //   onPressed: () => _showMegaPlaylistSheet(context, provider),
-      //   tooltip: 'Мега-плейлист',
-      // ),
-      IconButton(
-        icon: const Icon(Icons.library_music, color: AppColors.textPrimary),
-        onPressed: () {
-          Navigator.of(context).push(
-            MaterialPageRoute(builder: (context) => const PlaylistsScreen()),
-          );
-        },
-        tooltip: 'Плейлисты',
       ),
       IconButton(
         icon: const Icon(Icons.logout, color: AppColors.textPrimary),

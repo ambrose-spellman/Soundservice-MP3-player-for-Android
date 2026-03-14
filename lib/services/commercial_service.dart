@@ -401,9 +401,8 @@ class CommercialService extends ChangeNotifier {
       final dir = await getAppCacheDirectory();
       final commercialDir = Directory(join(dir.path, 'commercial_cache'));
 
-      if (!await commercialDir.exists()) {
-        return;
-      }
+      // Если папки нет — просто сбрасываем все localPath (файлы недоступны)
+      final dirExists = await commercialDir.exists();
 
       List<Commercial> updatedCommercials = [];
 
@@ -411,16 +410,21 @@ class CommercialService extends ChangeNotifier {
         List<CommercialTrack> updatedTracks = [];
 
         for (CommercialTrack track in commercial.tracks) {
-          final localPath = join(commercialDir.path, '${track.id}.mp3');
-          final file = File(localPath);
-
-          if (await file.exists()) {
-            updatedTracks.add(track.copyWith(localPath: localPath));
-            debugPrint(
-              '[CommercialService] Found local file for commercial track ${track.id}',
-            );
+          if (!dirExists) {
+            // Папка не существует — файл точно недоступен, сбрасываем путь
+            updatedTracks.add(track.copyWith(localPath: null));
           } else {
-            updatedTracks.add(track);
+            final localPath = join(commercialDir.path, '${track.id}.mp3');
+            final file = File(localPath);
+
+            if (await file.exists()) {
+              updatedTracks.add(track.copyWith(localPath: localPath));
+              debugPrint(
+                '[CommercialService] Found local file for commercial track ${track.id}',
+              );
+            } else {
+              updatedTracks.add(track.copyWith(localPath: null));
+            }
           }
         }
 
