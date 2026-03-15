@@ -13,6 +13,35 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     CreateAndAttachConsole();
   }
 
+  // Запрет запуска второго экземпляра — если уже запущен, показываем его окно
+  HANDLE hMutex = ::CreateMutex(nullptr, TRUE, L"SoundServiceSingleInstanceMutex");
+  if (::GetLastError() == ERROR_ALREADY_EXISTS) {
+    // Ищем уже открытое окно и выводим его на передний план
+    HWND hWnd = ::FindWindow(nullptr, L"SoundService");
+    if (hWnd == nullptr) {
+      // Попробуем более широкий поиск по части заголовка
+      hWnd = ::FindWindowEx(nullptr, nullptr, nullptr, nullptr);
+      HWND candidate = nullptr;
+      while (hWnd != nullptr) {
+        wchar_t title[256];
+        ::GetWindowText(hWnd, title, 256);
+        if (wcsstr(title, L"Sound") != nullptr || wcsstr(title, L"SoundService") != nullptr) {
+          candidate = hWnd;
+          break;
+        }
+        hWnd = ::GetNextWindow(hWnd, GW_HWNDNEXT);
+      }
+      hWnd = candidate;
+    }
+    if (hWnd != nullptr) {
+      if (::IsIconic(hWnd)) ::ShowWindow(hWnd, SW_RESTORE);
+      ::SetForegroundWindow(hWnd);
+    }
+    ::ReleaseMutex(hMutex);
+    ::CloseHandle(hMutex);
+    return EXIT_SUCCESS;
+  }
+
   // Initialize COM, so that it is available for use in the library and/or
   // plugins.
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -39,5 +68,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   }
 
   ::CoUninitialize();
+  ::ReleaseMutex(hMutex);
+  ::CloseHandle(hMutex);
   return EXIT_SUCCESS;
 }
