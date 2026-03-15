@@ -851,7 +851,13 @@ class AppProvider extends ChangeNotifier {
         await prefs.setString('auth_code', code);
       }
 
-      // 4. Скачивание первых треков
+      // 4. Ждём пока мега-плейлист построится из кеша (фоновый процесс в ScheduleService).
+      // Это предотвращает 30-секундный freeze на экране загрузки при перезапуске приложения.
+      _currentLoadingStage = LoadingStage.checkingPlaylists;
+      notifyListeners();
+      await _scheduleService.buildMegaPlaylistFromCache();
+
+      // 5. Скачивание первых треков
       _currentLoadingStage = LoadingStage.downloadingTracks;
       _isLoadingFirstTracks = true;
       _firstTracksDownloaded = 0;
@@ -1109,13 +1115,12 @@ class AppProvider extends ChangeNotifier {
           '[AppProvider] Found ${activePlaylists.length} active playlists for mega playlist',
         );
 
-        // ВАЖНО: Ждем создания мега-плейлиста сначала
-        // Мега-плейлист создается в фоне, поэтому ждем его готовности
-        debugPrint('[AppProvider] Waiting for mega playlist creation...');
+        // Мега-плейлист уже должен быть готов (buildMegaPlaylistFromCache ждал его).
+        // Короткое ожидание только как страховка на случай гонки.
+        debugPrint('[AppProvider] Checking mega playlist...');
 
-        // Ждем до 5 секунд, пока мега-плейлист создастся
         int attempts = 0;
-        const maxAttempts = 50; // 50 попыток * 100ms = 5 секунд
+        const maxAttempts = 20; // 20 попыток * 100ms = 2 секунды (страховка)
         List<Track> megaPlaylistTracks = _scheduleService.megaPlaylistTracks;
 
         while (megaPlaylistTracks.isEmpty && attempts < maxAttempts) {

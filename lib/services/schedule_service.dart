@@ -5387,6 +5387,22 @@ class ScheduleService extends ChangeNotifier {
     // Теперь можно проверить и переключиться на активный плейлист
   }
 
+  /// Ждёт пока мега-плейлист построится из кеша (фоновый процесс из initialize()).
+  /// Вызывается при перезапуске приложения чтобы не ждать 30с на экране загрузки.
+  Future<void> buildMegaPlaylistFromCache({
+    Duration timeout = const Duration(seconds: 20),
+  }) async {
+    debugPrint('[ScheduleService] buildMegaPlaylistFromCache: waiting for mega playlist...');
+    final deadline = DateTime.now().add(timeout);
+    // Ждём пока фоновый _createMegaPlaylist() (запущен в initialize()) не заполнит список
+    while (_megaPlaylistTracks.isEmpty && DateTime.now().isBefore(deadline)) {
+      await Future.delayed(const Duration(milliseconds: 150));
+    }
+    debugPrint(
+      '[ScheduleService] buildMegaPlaylistFromCache done: ${_megaPlaylistTracks.length} tracks',
+    );
+  }
+
   // Убираем метод clearCacheAndSync - он больше не нужен
   // Future<void> clearCacheAndSync() async { ... }
 }
