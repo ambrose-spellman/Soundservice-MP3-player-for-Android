@@ -45,10 +45,11 @@
             android:name="flutterEmbedding"
             android:value="2" />
             
-        <!-- Сервис для фонового воспроизведения (удален) -->
-        <!-- <service android:name="com.ryanheise.audioservice.AudioService" 
-                 android:foregroundServiceType="mediaPlayback" 
-                 android:exported="true" /> -->
+        <!-- Сервис для фонового воспроизведения -->
+        <service
+            android:name=".AudioForegroundService"
+            android:foregroundServiceType="mediaPlayback"
+            android:exported="false" />
             
     </application>
     <!-- Required to query activities that can process text, see:

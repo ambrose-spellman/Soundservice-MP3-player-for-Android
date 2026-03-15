@@ -3,6 +3,7 @@ import 'dart:math';
 import 'dart:io';
 import 'package:just_audio/just_audio.dart' show ProcessingState;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import '../models/playlist.dart';
 import '../models/commercial.dart';
@@ -102,8 +103,6 @@ class AudioPlayerService {
   set _lastLoggedPlayingState(bool? v) => _state.lastLoggedPlayingState = v;
   StreamSubscription<bool>? get _playingStateSubscription => _state.playingStateSubscription;
   set _playingStateSubscription(StreamSubscription<bool>? v) => _state.playingStateSubscription = v;
-  String? get _lastSentChannelStatus => _state.lastSentChannelStatus;
-  set _lastSentChannelStatus(String? v) => _state.lastSentChannelStatus = v;
 
   // ── State delegates: fade ──
   bool get _isFadingOut => _state.isFadingOut;
@@ -407,22 +406,9 @@ class AudioPlayerService {
         _lastLoggedPlayingState = isPlaying;
       }
 
-      // Отправляем статус канала при изменении состояния воспроизведения
-      try {
-        final currentStatus = isPlaying ? 'active' : 'inactive';
-        if (_lastSentChannelStatus != currentStatus) {
-          if (_apiService != null && _authCode != null && _authCode!.isNotEmpty) {
-            _apiService!.sendChannelStatus(currentStatus, _authCode!).catchError((e) {
-              debugPrint('[AudioService] Error sending channel status: $e');
-            });
-            debugPrint('[AudioService] Channel status sent: $currentStatus');
-            _lastSentChannelStatus = currentStatus;
-          } else {
-            debugPrint('[AudioService] ApiService or authCode not ready, skipping channel status send');
-          }
-        }
-      } catch (e) {
-        debugPrint('[AudioService] Exception while sending channel status: $e');
+      // Управляем foreground service на Android для предотвращения dropout на длинных треках
+      if (Platform.isAndroid) {
+        _updateAndroidForegroundService(isPlaying);
       }
 
       // ВАЖНО: Логируем все изменения состояния для отладки, особенно в офлайне
@@ -3433,6 +3419,27 @@ class AudioPlayerService {
 
   /// Плавное увеличение громкости (публичный метод)
   Future<void> fadeIn(Duration duration) => _volumeFade.fadeIn(duration);
+
+  // ── Android Foreground Service ──────────────────────────────────────────────
+
+  static const _androidChannel = MethodChannel('com.example.music_player_v3/audio');
+  bool _foregroundServiceRunning = false;
+
+  void _updateAndroidForegroundService(bool isPlaying) {
+    if (isPlaying && !_foregroundServiceRunning) {
+      _foregroundServiceRunning = true;
+      final title = currentTrack?.title ?? 'SoundService';
+      _androidChannel.invokeMethod('startForeground', {'title': title}).catchError((e) {
+        debugPrint('[AudioService] startForeground error: $e');
+        _foregroundServiceRunning = false;
+      });
+    } else if (!isPlaying && _foregroundServiceRunning) {
+      _foregroundServiceRunning = false;
+      _androidChannel.invokeMethod('stopForeground').catchError((e) {
+        debugPrint('[AudioService] stopForeground error: $e');
+      });
+    }
+  }
 
   // Освобождение ресурсов
   void dispose() {

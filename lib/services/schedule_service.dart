@@ -1234,17 +1234,7 @@ class ScheduleService extends ChangeNotifier {
             _lastSentCurrentSongId = null;
             final curr = _audioService.currentTrack;
             if (curr != null && _authCode != null) {
-              // Сначала уведомим сервер, что канал активен, затем отправим текущий трек
-              try {
-                debugPrint('[ScheduleService] Sending channel status=active on resume');
-                _apiService.sendChannelStatus('active', _authCode!).catchError((e) {
-                  debugPrint('[ScheduleService] Error sending channel status on resume: $e');
-                });
-              } catch (e) {
-                debugPrint('[ScheduleService] Exception while sending channel status on resume: $e');
-              }
-
-              debugPrint('[ScheduleService] Sending current song on resume id=${curr.id}');
+                debugPrint('[ScheduleService] Sending current song on resume id=${curr.id}');
               _apiService.sendCurrentSong(curr.id, _authCode!).catchError((e) {
                 debugPrint('[ScheduleService] Error sending current_song on resume: $e');
               });
@@ -1255,17 +1245,6 @@ class ScheduleService extends ChangeNotifier {
           // Переход: playing -> paused
           if (_wasPlaying && !isPlaying) {
             _lastSentCurrentSongId = null;
-            // Сообщаем серверу, что канал неактивен
-            try {
-              if (_authCode != null) {
-                debugPrint('[ScheduleService] Sending channel status=inactive on pause');
-                _apiService.sendChannelStatus('inactive', _authCode!).catchError((e) {
-                  debugPrint('[ScheduleService] Error sending channel status on pause: $e');
-                });
-              }
-            } catch (e) {
-              debugPrint('[ScheduleService] Exception while sending channel status on pause: $e');
-            }
           }
 
           _wasPlaying = isPlaying;
@@ -1288,17 +1267,6 @@ class ScheduleService extends ChangeNotifier {
       try {
         final curr = _audioService.currentTrack;
         if (curr != null) {
-          // Гарантируем, что сервер знает, что канал активен
-          try {
-            if (_authCode != null) {
-              debugPrint('[ScheduleService] Sending channel status=active on natural track switch');
-              _apiService.sendChannelStatus('active', _authCode!).catchError((e) {
-                debugPrint('[ScheduleService] Error sending channel status on track switch: $e');
-              });
-            }
-          } catch (e) {
-            debugPrint('[ScheduleService] Exception sending channel status on track switch: $e');
-          }
 
           _sendCurrentSongWhenPlaying(curr.id);
         }

@@ -66,8 +66,6 @@ class AudioServiceState {
   ProcessingState? lastLoggedProcessingState;
   bool? lastLoggedPlayingState;
   StreamSubscription<bool>? playingStateSubscription;
-  String? lastSentChannelStatus;
-
   // ── Track start notification ──
   bool shouldNotifyTrackStarted = false;
   int? pendingTrackId;
