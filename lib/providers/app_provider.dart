@@ -271,13 +271,15 @@ class AppProvider extends ChangeNotifier {
     // Сохраняем новое количество треков
     _lastMegaPlaylistTracksCount = currentTracksCount;
 
-    // Если появились активные плейлисты И есть треки, сбрасываем флаг
+    // Если появились активные плейлисты И есть треки, сбрасываем флаги
     // НЕ сбрасываем флаг пока нет треков, чтобы не показывать пустой плеер
-    if (hasActiveNow && _hasNoActivePlaylists) {
+    if (hasActiveNow && (_hasNoActivePlaylists || _hasEmptyPlaylists)) {
       debugPrint(
-        '[AppProvider] Active playlists with tracks detected, resetting hasNoActivePlaylists flag',
+        '[AppProvider] Active playlists with tracks detected, resetting flags',
       );
+      final wasEmpty = _hasEmptyPlaylists;
       _hasNoActivePlaylists = false;
+      _hasEmptyPlaylists = false;
       // Убеждаемся, что текущий плейлист обновлен
       if (_currentPlaylist == null ||
           _currentPlaylist!.id != newActivePlaylist.id) {
@@ -285,6 +287,11 @@ class AppProvider extends ChangeNotifier {
         debugPrint(
           '[AppProvider] Updated current playlist to: ${newActivePlaylist.name}',
         );
+      }
+      // Если плейлисты были пустыми — перезапускаем воспроизведение
+      if (wasEmpty && megaPlaylistTracks.isNotEmpty) {
+        debugPrint('[AppProvider] Playlists restored after empty — restarting audio');
+        unawaited(_restartAudioAfterEmpty(megaPlaylistTracks));
       }
     } else if (!hasActivePlaylists && _playlists.isNotEmpty) {
       // Если есть плейлисты с сервера, но нет активных - это нормально
@@ -1014,6 +1021,41 @@ class AppProvider extends ChangeNotifier {
       await Future.delayed(const Duration(milliseconds: pollIntervalMs));
     }
     debugPrint('[AppProvider] Track initialization timeout (10s)');
+  }
+
+  /// Перезапускает воспроизведение после того как плейлисты были полностью удалены и добавлены заново.
+  Future<void> _restartAudioAfterEmpty(List<Track> megaPlaylistTracks) async {
+    try {
+      final megaPlaylist = Playlist(
+        id: -1,
+        name: 'Mega Playlist',
+        startTime: '00:00',
+        endTime: '23:59',
+        days: [1, 2, 3, 4, 5, 6, 7],
+        startDate: '',
+        endDate: '',
+        tracks: megaPlaylistTracks,
+      );
+      _currentPlaylist = megaPlaylist;
+      await _scheduleService.audioService.setPlaylist(
+        megaPlaylist,
+        isInitialization: true,
+        useExistingShuffle: true,
+      );
+      // Ждём инициализации трека
+      for (int i = 0; i < 50; i++) {
+        if (_scheduleService.audioService.currentTrack != null) break;
+        await Future.delayed(const Duration(milliseconds: 100));
+      }
+      if (_scheduleService.audioService.currentTrack != null &&
+          !_scheduleService.audioService.isPausedByUser) {
+        await _scheduleService.audioService.play();
+        debugPrint('[AppProvider] Audio restarted after playlists restored');
+      }
+      notifyListeners();
+    } catch (e) {
+      debugPrint('[AppProvider] Error restarting audio after empty: $e');
+    }
   }
 
   /// Автозапуск плеера.
