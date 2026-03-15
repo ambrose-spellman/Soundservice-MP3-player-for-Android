@@ -13,20 +13,6 @@ class ProfileScreen extends StatefulWidget {
 }
 
 class _ProfileScreenState extends State<ProfileScreen> {
-  bool _autostartEnabled = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _loadAutostartState();
-  }
-
-  Future<void> _loadAutostartState() async {
-    if (!Platform.isWindows) return;
-    final provider = Provider.of<AppProvider>(context, listen: false);
-    final enabled = await provider.isAutostartEnabled();
-    if (mounted) setState(() => _autostartEnabled = enabled);
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -270,7 +256,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ),
             ),
             Switch(
-              value: _autostartEnabled,
+              value: provider.autostartEnabled,
               activeColor: AppColors.accent,
               onChanged: (value) async {
                 if (value) {
@@ -278,7 +264,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 } else {
                   await provider.disableAutostart();
                 }
-                if (mounted) setState(() => _autostartEnabled = value);
               },
             ),
           ],

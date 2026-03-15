@@ -748,6 +748,11 @@ class AppProvider extends ChangeNotifier {
     // Исправляем путь автозапуска если он устарел (старая версия / другое место установки)
     unawaited(fixAutostartPathIfNeeded());
 
+    // Загружаем текущее состояние автозапуска в кэш
+    if (Platform.isWindows) {
+      _autostartEnabled = await isAutostartEnabled();
+    }
+
     // 3. Показываем splash минимум 1.5 секунды для брендинга
     await Future.delayed(const Duration(milliseconds: 1500));
 
@@ -1390,6 +1395,9 @@ class AppProvider extends ChangeNotifier {
       r'HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run';
   static const _regValueName = 'Sound Service';
 
+  bool _autostartEnabled = false;
+  bool get autostartEnabled => _autostartEnabled;
+
   /// Проверяет, включён ли автозапуск (читает реестр напрямую).
   Future<bool> isAutostartEnabled() async {
     if (!Platform.isWindows) return false;
@@ -1415,6 +1423,10 @@ class AppProvider extends ChangeNotifier {
         '/f',
       ]);
       debugPrint('[AppProvider] enableAutostart exit=${result.exitCode}');
+      if (result.exitCode == 0) {
+        _autostartEnabled = true;
+        notifyListeners();
+      }
       return result.exitCode == 0;
     } catch (e) {
       debugPrint('[AppProvider] enableAutostart error: $e');
@@ -1432,6 +1444,10 @@ class AppProvider extends ChangeNotifier {
         '/f',
       ]);
       debugPrint('[AppProvider] disableAutostart exit=${result.exitCode}');
+      if (result.exitCode == 0) {
+        _autostartEnabled = false;
+        notifyListeners();
+      }
       return result.exitCode == 0;
     } catch (e) {
       debugPrint('[AppProvider] disableAutostart error: $e');
