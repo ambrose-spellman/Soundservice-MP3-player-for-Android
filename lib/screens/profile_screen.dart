@@ -58,6 +58,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   const SizedBox(height: 24),
                 ],
 
+                // Автозапуск (только Android — для ТВ-приставок)
+                if (Platform.isAndroid) ...[
+                  _buildAndroidAutostartSection(provider),
+                  const SizedBox(height: 24),
+                ],
+
                 // Информация о приложении
                 _buildAppInfo(),
               ],
@@ -123,7 +129,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Профиль',
+                    provider.pointName ?? provider.authCode ?? 'Профиль',
                     style: TextStyle(
                       color: AppColors.textPrimary,
                       fontSize: 20,
@@ -131,6 +137,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       letterSpacing: 0.5,
                     ),
                   ),
+                  if (provider.orgAddress != null) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      provider.orgAddress!,
+                      style: TextStyle(
+                        color: AppColors.textSecondary,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 4),
                   Text(
                     'Код: ${provider.authCode ?? "Неизвестно"}',
@@ -263,6 +279,41 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   await provider.enableAutostart();
                 } else {
                   await provider.disableAutostart();
+                }
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAndroidAutostartSection(AppProvider provider) {
+    return Container(
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
+        child: Row(
+          children: [
+            const Icon(Icons.launch, color: AppColors.accent, size: 24),
+            const SizedBox(width: 16),
+            const Expanded(
+              child: Text(
+                'Автозапуск при включении устройства',
+                style: TextStyle(color: AppColors.textPrimary, fontSize: 15),
+              ),
+            ),
+            Switch(
+              value: provider.androidAutostartEnabled,
+              activeColor: AppColors.accent,
+              onChanged: (value) async {
+                if (value) {
+                  await provider.enableAndroidAutostart();
+                } else {
+                  await provider.disableAndroidAutostart();
                 }
               },
             ),

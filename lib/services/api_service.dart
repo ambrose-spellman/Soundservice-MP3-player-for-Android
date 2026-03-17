@@ -30,6 +30,156 @@ class ApiService {
     };
   }
 
+  // ─────────────────────────────────────────────────────────────
+  // Токен-авторизация
+  // ─────────────────────────────────────────────────────────────
+
+  /// Устанавливает токен авторизации в заголовки всех запросов.
+  /// Передай null чтобы очистить токен (при logout).
+  void setToken(String? token) {
+    if (token != null) {
+      _dio.options.headers['X-Auth-Token'] = token;
+      debugPrint('[ApiService] Token set (${token.substring(0, 8)}...)');
+    } else {
+      _dio.options.headers.remove('X-Auth-Token');
+      debugPrint('[ApiService] Token cleared');
+    }
+  }
+
+  /// Авторизация по коду организации.
+  /// POST /api/v1/schedule/tokens с заголовком X-Auth-Code.
+  /// Возвращает токен при успехе, бросает [UnauthorizedException] при 401.
+  Future<String> getToken(String code) async {
+    try {
+      debugPrint('[ApiService] POST /schedule/tokens');
+      final response = await _dio.post(
+        '$baseUrl/schedule/tokens',
+        options: Options(
+          headers: {
+            'X-Auth-Code': code,
+            'Content-Type': 'application/json',
+          },
+        ),
+      );
+
+      if (response.statusCode == 200) {
+        final Map<String, dynamic> data;
+        if (response.data is String && (response.data as String).isNotEmpty) {
+          data = jsonDecode(response.data);
+        } else if (response.data is Map) {
+          data = response.data as Map<String, dynamic>;
+        } else {
+          throw Exception('Некорректный формат ответа токена');
+        }
+
+        final token = data['token'];
+        if (token is String && token.isNotEmpty) {
+          debugPrint('[ApiService] Token received successfully');
+          return token;
+        }
+        throw Exception('Токен не найден в ответе сервера');
+      }
+
+      if (response.statusCode == 401) {
+        throw UnauthorizedException(
+          'Неверный код доступа или организация деактивирована',
+          statusCode: 401,
+        );
+      }
+
+      throw Exception('Ошибка авторизации (статус: ${response.statusCode})');
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 401) {
+        throw UnauthorizedException('Неверный код доступа', statusCode: 401);
+      }
+      if (e.type == DioExceptionType.connectionTimeout) {
+        throw NetworkException('Тайм-аут подключения к серверу');
+      } else if (e.type == DioExceptionType.receiveTimeout) {
+        throw NetworkException('Тайм-аут получения данных от сервера');
+      } else if (e.type == DioExceptionType.unknown) {
+        throw NetworkException('Ошибка сети: ${e.error?.toString() ?? e.message ?? 'Неизвестная ошибка'}');
+      }
+      throw NetworkException('Ошибка сети: ${e.message ?? e.toString()}');
+    }
+  }
+
+  /// Загружает настройки организации.
+  /// GET /api/v1/schedule/settings с токеном из заголовков.
+  /// Возвращает полный Map с полями org_name, org_address и др., или null при ошибке.
+  Future<Map<String, dynamic>?> getSettings() async {
+    try {
+      debugPrint('[ApiService] GET /schedule/settings');
+      final response = await _dio.get(
+        '$baseUrl/schedule/settings',
+        queryParameters: {'t': DateTime.now().millisecondsSinceEpoch},
+      );
+
+      _checkAuthorizationStatus(response.statusCode);
+
+      if (response.statusCode == 200) {
+        final Map<String, dynamic> data;
+        if (response.data is String && (response.data as String).isNotEmpty) {
+          data = jsonDecode(response.data);
+        } else if (response.data is Map) {
+          data = response.data as Map<String, dynamic>;
+        } else {
+          return null;
+        }
+        debugPrint('[ApiService] settings keys: ${data.keys.toList()}');
+        return data;
+      }
+      return null;
+    } on DioException catch (e) {
+      _checkAuthorizationStatus(e.response?.statusCode);
+      debugPrint('[ApiService] getSettings error: ${e.message}');
+      return null;
+    } catch (e) {
+      if (e is UnauthorizedException) rethrow;
+      debugPrint('[ApiService] getSettings error: $e');
+      return null;
+    }
+  }
+
+  /// Возвращает название точки/канала из настроек (поле name / channel_name / point_name).
+  /// Возвращает null если поле не найдено или произошла ошибка.
+  Future<String?> getPointName(String code) async {
+    try {
+      final response = await _dio.get(
+        '$baseUrl/schedule/settings',
+        queryParameters: {
+          'code': code,
+          't': DateTime.now().millisecondsSinceEpoch,
+        },
+      );
+
+      if (response.statusCode == 200) {
+        final Map<String, dynamic> data;
+        if (response.data is String && (response.data as String).isNotEmpty) {
+          data = jsonDecode(response.data);
+        } else if (response.data is Map) {
+          data = response.data as Map<String, dynamic>;
+        } else {
+          return null;
+        }
+
+        debugPrint('[ApiService] settings response keys: ${data.keys.toList()}');
+
+        // Пробуем несколько возможных названий поля
+        for (final key in ['name', 'channel_name', 'point_name', 'shop_name', 'location_name', 'title']) {
+          final value = data[key];
+          if (value is String && value.isNotEmpty) {
+            debugPrint('[ApiService] Point name found in "$key": $value');
+            return value;
+          }
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ApiService] getPointName error: $e');
+      return null;
+    }
+  }
+
   /// Загружает настройки воспроизведения с сервера
   /// Возвращает значение song_is_random, если доступно (иначе null)
   Future<bool?> getSongIsRandomSetting(String code) async {

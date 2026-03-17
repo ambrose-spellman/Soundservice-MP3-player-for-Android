@@ -46,8 +46,9 @@ class Playlist {
     int startMinutes = _timeToMinutes(startTime);
     int endMinutes = _timeToMinutes(endTime);
 
+    bool isMidnightCrossing = endMinutes <= startMinutes;
     bool timeMatch;
-    if (endMinutes > startMinutes) {
+    if (!isMidnightCrossing) {
       // Обычный случай: startTime < endTime (например, 08:00 - 18:00)
       timeMatch = currentMinutes >= startMinutes && currentMinutes < endMinutes;
     } else {
@@ -58,6 +59,13 @@ class Playlist {
     if (!timeMatch) {
       return false;
     }
+
+    // Для диапазона с переходом через полночь: если мы в "послеполуночной" части
+    // (currentMinutes < endMinutes), расписание началось ВЧЕРА — сравниваем с предыдущим днём.
+    final DateTime dateToCheck =
+        (isMidnightCrossing && currentMinutes < endMinutes)
+            ? time.subtract(const Duration(days: 1))
+            : time;
 
     // Проверка даты
     DateTime start = _parseDate(startDate);
@@ -74,20 +82,31 @@ class Playlist {
       end = temp;
     }
 
-    if (time.isBefore(start) || time.isAfter(end)) {
+    if (dateToCheck.isBefore(start) || dateToCheck.isAfter(end)) {
       return false;
     }
 
     // Проверка дня недели (сервер: Mon=0, Tue=1, ..., Sun=6)
     // Dart: Mon=1..Sun=7. weekday-1 → Mon=0..Sun=6
-    int weekdayApi = time.weekday - 1;
+    // Для послеполуночной части: день недели тоже берём с предыдущего дня (день старта)
+    int weekdayApi = dateToCheck.weekday - 1;
     bool dayMatch = days.contains(weekdayApi);
 
     return dayMatch;
   }
 
   DateTime _parseDate(String date) {
-    // Формат: dd.MM.yyyy
+    // Поддерживаем оба формата: dd.MM.yyyy и yyyy-MM-dd (ISO 8601)
+    if (date.contains('-')) {
+      // ISO формат: yyyy-MM-dd
+      final parts = date.split('-');
+      return DateTime(
+        int.parse(parts[0]),
+        int.parse(parts[1]),
+        int.parse(parts[2]),
+      );
+    }
+    // Русский формат: dd.MM.yyyy
     final parts = date.split('.');
     return DateTime(
       int.parse(parts[2]),

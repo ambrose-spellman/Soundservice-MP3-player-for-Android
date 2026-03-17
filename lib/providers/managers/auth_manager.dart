@@ -1,9 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../services/schedule_service.dart' hide debugPrint;
-import '../../services/api_service.dart';
 import '../../services/commercial_service.dart';
-import '../../services/blacklist_service.dart';
 import '../../models/playlist.dart';
 import 'loading_state_manager.dart';
 
@@ -20,6 +18,10 @@ class AuthManager {
   // ── Auth state (owned by AuthManager) ──
   bool isAuthorized = false;
   String? authCode;
+
+  /// Токен, полученный после POST /schedule/tokens.
+  /// Устанавливается при каждой успешной авторизации.
+  String? token;
 
   AuthManager({
     required ScheduleService scheduleService,
@@ -73,9 +75,16 @@ class AuthManager {
 
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove('auth_code');
+      await prefs.remove('auth_token');
+      await prefs.remove('point_name');
+      await prefs.remove('org_address');
+
+      // Очищаем токен из ApiService
+      token = null;
+      _scheduleService.apiService.setToken(null);
 
       _loadingState.setError(
-        'Код доступа был сброшен на сервере. Пожалуйста, авторизуйтесь заново.',
+        'Вы вошли с другого устройства. Введите код заново.',
       );
 
       _notifyListeners();
@@ -87,21 +96,24 @@ class AuthManager {
     }
   }
 
-  /// Проверка авторизации по коду через API
+  /// Авторизация по коду через новый токен-endpoint.
+  /// POST /schedule/tokens → получает токен → устанавливает в ApiService.
+  /// Возвращает true при успехе; токен доступен через [token].
   Future<bool> checkAuthorization(String code) async {
     try {
-      debugPrint('[AppProvider] Checking authorization for code: $code');
+      debugPrint('[AppProvider] Requesting token for code: $code');
 
       _loadingState.clearError();
-
       _notifyListeners();
 
-      final apiService = ApiService();
-      final playlists = await apiService.getPlaylists(code, checkAuth: true);
+      final apiService = _scheduleService.apiService;
+      final receivedToken = await apiService.getToken(code);
 
-      debugPrint(
-        '[AppProvider] Authorization successful, found ${playlists.length} playlists',
-      );
+      // Устанавливаем токен глобально — все последующие запросы будут его использовать
+      apiService.setToken(receivedToken);
+      token = receivedToken;
+
+      debugPrint('[AppProvider] Authorization successful, token received');
       return true;
     } catch (e) {
       debugPrint('[AppProvider] Authorization failed: $e');
@@ -109,9 +121,8 @@ class AuthManager {
       String errorMessage;
 
       if (e.toString().contains('Неверный код') ||
-          e.toString().contains('404') ||
+          e.toString().contains('деактивирована') ||
           e.toString().contains('401') ||
-          e.toString().contains('код доступа') ||
           e.toString().contains('Unauthorized')) {
         errorMessage = 'Неверный код доступа';
         debugPrint('[AppProvider] Invalid code detected');
@@ -123,7 +134,8 @@ class AuthManager {
         debugPrint('[AppProvider] Timeout error detected');
       } else if (e.toString().contains('SocketException') ||
           e.toString().contains('connection') ||
-          e.toString().contains('network')) {
+          e.toString().contains('network') ||
+          e.toString().contains('Ошибка сети')) {
         errorMessage = 'Нет подключения к интернету. Проверьте соединение';
         debugPrint('[AppProvider] Network error detected');
       } else if (e.toString().contains('500') ||

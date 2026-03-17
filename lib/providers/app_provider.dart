@@ -30,6 +30,10 @@ class AppProvider extends ChangeNotifier {
   bool get _isAuthorized => _authManager.isAuthorized;
   set _isAuthorized(bool v) => _authManager.isAuthorized = v;
 
+  // ── Информация об организации (получается с сервера через /schedule/settings) ──
+  String? _pointName;   // org_name
+  String? _orgAddress;  // org_address
+
   // ── Loading state (delegated to LoadingStateManager) ──
   late final LoadingStateManager _loadingState;
 
@@ -578,6 +582,8 @@ class AppProvider extends ChangeNotifier {
   bool get isMegaPlaylistRefreshing => _isMegaPlaylistRefreshing;
   bool get isAuthenticated => _isAuthorized;
   String? get authCode => _authCode;
+  String? get pointName => _pointName;
+  String? get orgAddress => _orgAddress;
   String? get errorMessage => _loadingState.errorMessage;
   List<Playlist> get playlists => _playlists;
   List<Track> get megaPlaylistTracks =>
@@ -759,13 +765,28 @@ class AppProvider extends ChangeNotifier {
     if (Platform.isWindows) {
       _autostartEnabled = await isAutostartEnabled();
     }
+    if (Platform.isAndroid) {
+      await _loadAndroidAutostart();
+    }
 
     // 3. Показываем splash минимум 1.5 секунды для брендинга
     await Future.delayed(const Duration(milliseconds: 1500));
 
-    // 4. Проверяем сохранённый код
+    // 4. Проверяем сохранённый код и токен
     final prefs = await SharedPreferences.getInstance();
     final savedCode = prefs.getString('auth_code');
+
+    // Загружаем сохранённые данные организации
+    _pointName = prefs.getString('point_name');
+    _orgAddress = prefs.getString('org_address');
+
+    // Восстанавливаем токен и устанавливаем его в ApiService
+    final savedToken = prefs.getString('auth_token');
+    if (savedToken != null) {
+      _authManager.token = savedToken;
+      _scheduleService.apiService.setToken(savedToken);
+      debugPrint('[AppProvider] Restored auth token from prefs');
+    }
 
     if (savedCode != null) {
       debugPrint('[AppProvider] Found saved code, starting initialization');
@@ -804,6 +825,43 @@ class AppProvider extends ChangeNotifier {
       _setLoading(false);
       notifyListeners();
       return false;
+    }
+  }
+
+  /// Получает информацию об организации с сервера и сохраняет локально.
+  /// Вызывается после успешной авторизации, не блокирует основной поток.
+  Future<void> _fetchAndSaveOrgInfo() async {
+    try {
+      final data = await _scheduleService.apiService.getSettings();
+      if (data == null) return;
+
+      final prefs = await SharedPreferences.getInstance();
+      bool changed = false;
+
+      // org_name (название точки вещания)
+      for (final key in ['org_name', 'name', 'channel_name', 'point_name', 'shop_name', 'title']) {
+        final value = data[key];
+        if (value is String && value.isNotEmpty) {
+          _pointName = value;
+          await prefs.setString('point_name', value);
+          changed = true;
+          debugPrint('[AppProvider] org_name saved: $value');
+          break;
+        }
+      }
+
+      // org_address (адрес точки)
+      final address = data['org_address'];
+      if (address is String && address.isNotEmpty) {
+        _orgAddress = address;
+        await prefs.setString('org_address', address);
+        changed = true;
+        debugPrint('[AppProvider] org_address saved: $address');
+      }
+
+      if (changed) notifyListeners();
+    } catch (e) {
+      debugPrint('[AppProvider] Failed to fetch org info: $e');
     }
   }
 
@@ -849,7 +907,15 @@ class AppProvider extends ChangeNotifier {
       if (!isSavedCode) {
         final prefs = await SharedPreferences.getInstance();
         await prefs.setString('auth_code', code);
+        // Сохраняем токен, полученный при авторизации
+        if (_authManager.token != null) {
+          await prefs.setString('auth_token', _authManager.token!);
+          debugPrint('[AppProvider] Token saved to prefs');
+        }
       }
+
+      // Получаем информацию об организации с сервера в фоне (не блокирует загрузку)
+      _fetchAndSaveOrgInfo();
 
       // 4. Ждём пока мега-плейлист построится из кеша (фоновый процесс в ScheduleService).
       // Это предотвращает 30-секундный freeze на экране загрузки при перезапуске приложения.
@@ -1424,9 +1490,18 @@ class AppProvider extends ChangeNotifier {
       // Очищаем ошибки при logout
       _clearError();
 
-      // Удаляем сохраненный код
+      // Очищаем токен из ApiService
+      _authManager.token = null;
+      _scheduleService.apiService.setToken(null);
+
+      // Удаляем сохранённые данные
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove('auth_code');
+      await prefs.remove('auth_token');
+      await prefs.remove('point_name');
+      await prefs.remove('org_address');
+      _pointName = null;
+      _orgAddress = null;
 
       notifyListeners();
     } catch (e) {
@@ -1535,6 +1610,36 @@ class AppProvider extends ChangeNotifier {
   Future<void> markAutostartAsked() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool('autostart_asked', true);
+  }
+
+  // ===== АВТОЗАПУСК (Android) =====
+
+  static const _androidAutostartKey = 'android_autostart_enabled';
+
+  bool _androidAutostartEnabled = false;
+  bool get androidAutostartEnabled => _androidAutostartEnabled;
+
+  Future<void> _loadAndroidAutostart() async {
+    if (!Platform.isAndroid) return;
+    final prefs = await SharedPreferences.getInstance();
+    _androidAutostartEnabled = prefs.getBool(_androidAutostartKey) ?? false;
+    notifyListeners();
+  }
+
+  Future<void> enableAndroidAutostart() async {
+    if (!Platform.isAndroid) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_androidAutostartKey, true);
+    _androidAutostartEnabled = true;
+    notifyListeners();
+  }
+
+  Future<void> disableAndroidAutostart() async {
+    if (!Platform.isAndroid) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_androidAutostartKey, false);
+    _androidAutostartEnabled = false;
+    notifyListeners();
   }
 
   // ===== ЯРЛЫК НА РАБОЧЕМ СТОЛЕ (только Windows) =====
