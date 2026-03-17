@@ -62,7 +62,7 @@ class ApiService {
         ),
       );
 
-      if (response.statusCode == 200) {
+      if (response.statusCode == 200 || response.statusCode == 201) {
         final Map<String, dynamic> data;
         if (response.data is String && (response.data as String).isNotEmpty) {
           data = jsonDecode(response.data);
