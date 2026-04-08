@@ -123,8 +123,35 @@ class ScheduleService extends ChangeNotifier {
   // Новая логика прогрессивной загрузки
   bool _isDownloading = false;
   Playlist? _currentDownloadingPlaylist;
-  int _currentDownloadingTrackIndex = 0;
   bool _isDownloadPaused = false;
+
+  // Минимальное количество треков в кеше перед стартом воспроизведения.
+  // По умолчанию 5 (безопасное значение). После замера скорости первого
+  // скачивания обновляется: медленный интернет → 5, быстрый → 2.
+  int _minTracksBeforePlay = 5;
+  int get minTracksBeforePlay => _minTracksBeforePlay;
+
+  /// Порог "медленного" интернета — 100 KB/s
+  static const int _slowNetworkThresholdBps = 100 * 1024;
+  /// Минимум треков при медленном интернете
+  static const int _minTracksSlowNetwork = 5;
+  /// Минимум треков при быстром интернете
+  static const int _minTracksFastNetwork = 2;
+
+  /// Обновляет [_minTracksBeforePlay] на основе измеренной скорости в [CacheService].
+  void _updateMinTracksBasedOnSpeed() {
+    final speedBps = _cacheService.downloadSpeedBytesPerSecond;
+    if (speedBps <= 0) return; // ещё нет замера
+    final newMin = speedBps < _slowNetworkThresholdBps
+        ? _minTracksSlowNetwork
+        : _minTracksFastNetwork;
+    if (newMin != _minTracksBeforePlay) {
+      _minTracksBeforePlay = newMin;
+      debugPrint(
+        '[ScheduleService] Скорость: ${(speedBps / 1024).toStringAsFixed(1)} KB/s → минимум треков для старта: $_minTracksBeforePlay',
+      );
+    }
+  }
 
   // Stream для уведомления об обновлении прогресса скачивания
   final StreamController<Map<int, int>> _downloadProgressController =
@@ -154,8 +181,6 @@ class ScheduleService extends ChangeNotifier {
   // ========== МЕГА-ПЛЕЙЛИСТ ==========
   // Единый плейлист, содержащий треки из всех активных плейлистов
   List<Track> _megaPlaylistTracks = [];
-  // Отложенное обновление мега‑плейлиста (применяется безопасно при смене трека)
-  List<Track>? _pendingMegaPlaylistTracks;
   // Отложенный новый мега-плейлист (устанавливается после завершения текущего трека)
   Playlist? _pendingNewPlaylist;
   List<Playlist>? _pendingNewActivePlaylists;
@@ -203,7 +228,7 @@ class ScheduleService extends ChangeNotifier {
     }
 
     // Обновляем треки в аудиосервисе без прерывания текущего трека
-    _safeUpdateMegaPlaylist(_megaPlaylistTracks);
+    _audioService.setShuffledTracks(_megaPlaylistTracks);
 
     // Если плеер уже играет — принудительно обновляем список треков,
     // чтобы следующий трек был по новому режиму
@@ -629,6 +654,27 @@ class ScheduleService extends ChangeNotifier {
         '[ScheduleService] No active playlists, clearing mega playlist',
       );
       _megaPlaylistTracks.clear();
+
+      // Если плеер играл — останавливаем немедленно, не ждём следующего тика
+      if (_currentActivePlaylist != null) {
+        debugPrint(
+          '[ScheduleService] Active playlist gone — stopping playback immediately',
+        );
+        _currentActivePlaylist = null;
+        final isPlaying =
+            _audioService.playing || _audioService.currentTrack != null;
+        try {
+          if (isPlaying) {
+            await _audioService.fadeOut(const Duration(milliseconds: 2000));
+          }
+          await _audioService.stop();
+        } catch (_) {
+          await _audioService.stop();
+        }
+        _audioService.updateActivePlaylists([]);
+        _audioService.clearAllTracks();
+        notifyListeners();
+      }
       return;
     }
 
@@ -812,7 +858,7 @@ class ScheduleService extends ChangeNotifier {
             if (newIndex != -1) {
               // ВАЖНО: Используем безопасное обновление - не останавливаем воспроизведение
               // Текущий трек доиграет до конца, затем переключится на следующий из нового плейлиста
-              _safeUpdateMegaPlaylist(_megaPlaylistTracks);
+              _audioService.setShuffledTracks(_megaPlaylistTracks);
               // ВАЖНО: Не меняем текущий индекс сейчас - текущий трек доиграет до конца
               // После завершения трека метод next() автоматически переключится на следующий трек
               // из нового плейлиста (newIndex + 1)
@@ -822,7 +868,7 @@ class ScheduleService extends ChangeNotifier {
               debugPrint(
                 '[ScheduleService] Current track not found in new mega playlist, next track will be first from active playlist',
               );
-              _safeUpdateMegaPlaylist(_megaPlaylistTracks);
+              _audioService.setShuffledTracks(_megaPlaylistTracks);
               // Устанавливаем индекс на -1 (последний трек), чтобы следующий был первым (0) из нового плейлиста
               // Это гарантирует, что при завершении текущего трека next() переключится на первый трек нового плейлиста
               _audioService.setCurrentTrackIndexForNext(
@@ -836,13 +882,13 @@ class ScheduleService extends ChangeNotifier {
             debugPrint(
               '[ScheduleService] Current track not in new mega playlist, will be preserved as temporary. Next track will be first from active playlist.',
             );
-            _safeUpdateMegaPlaylist(_megaPlaylistTracks);
+            _audioService.setShuffledTracks(_megaPlaylistTracks);
             // ВАЖНО: НЕ устанавливаем индекс здесь - AudioService сам сохранит текущий трек
             // и установит индекс на 0 (временный трек), после завершения переключится на новый плейлист
           }
         } else {
           // Нет текущего трека - просто обновляем треки
-          _safeUpdateMegaPlaylist(_megaPlaylistTracks);
+          _audioService.setShuffledTracks(_megaPlaylistTracks);
         }
 
         debugPrint(
@@ -957,17 +1003,17 @@ class ScheduleService extends ChangeNotifier {
 
             // Полностью перестраиваем мега-плейлист с балансировкой
             _megaPlaylistTracks = List<Track>.from(rebuilt);
-            _safeUpdateMegaPlaylist(_megaPlaylistTracks);
+            _audioService.setShuffledTracks(_megaPlaylistTracks);
 
           } else {
             // Это просто новые треки из существующего плейлиста - добавляем их
             _megaPlaylistTracks.addAll(newTracks);
-            _safeUpdateMegaPlaylist(_megaPlaylistTracks);
+            _audioService.setShuffledTracks(_megaPlaylistTracks);
 
           }
         } else {
           // Только удаление треков - просто обновляем
-          _safeUpdateMegaPlaylist(_megaPlaylistTracks);
+          _audioService.setShuffledTracks(_megaPlaylistTracks);
 
         }
       } else {
@@ -980,7 +1026,7 @@ class ScheduleService extends ChangeNotifier {
         if (rebuiltCount > currentCount) {
           // Количество треков увеличилось - обновляем мега-плейлист
           _megaPlaylistTracks = List<Track>.from(rebuilt);
-          _safeUpdateMegaPlaylist(_megaPlaylistTracks);
+          _audioService.setShuffledTracks(_megaPlaylistTracks);
         } else {
           // Проверяем, появились ли localPath у существующих треков
           final rebuiltIds = rebuilt.map((t) => t.id).toSet();
@@ -1008,7 +1054,7 @@ class ScheduleService extends ChangeNotifier {
             if (hasLocalPathChanges) {
               // ID совпадают, но нужно обновить треки (появились localPath)
               _megaPlaylistTracks = List<Track>.from(rebuilt);
-              _safeUpdateMegaPlaylist(_megaPlaylistTracks);
+              _audioService.setShuffledTracks(_megaPlaylistTracks);
             } else {
             }
           } else {
@@ -1038,7 +1084,7 @@ class ScheduleService extends ChangeNotifier {
         }
       }
       if (_megaPlaylistTracks.isNotEmpty) {
-        _safeUpdateMegaPlaylist(_megaPlaylistTracks);
+        _audioService.setShuffledTracks(_megaPlaylistTracks);
       }
     } else {
     }
@@ -1201,17 +1247,19 @@ class ScheduleService extends ChangeNotifier {
         // Обновляем мега-плейлист после завершения трека
         // Это обновит мега-плейлист на основе текущих активных плейлистов
         await _updateMegaPlaylist();
-        await _audioService.refreshDownloadedTracks();
 
-        // ВАЖНО: Применяем pending обновление мега-плейлиста после завершения трека
-        // Это безопасный момент для применения обновлений без пауз
-        if (_pendingMegaPlaylistTracks != null &&
-            _pendingMegaPlaylistTracks!.isNotEmpty) {
+        // ВАЖНО: Во время кроссфейда не обновляем треки в AudioService —
+        // это сбивает текущий индекс и вызывает пропуск трека.
+        // refreshDownloadedTracks и setShuffledTracks применяем только
+        // когда кроссфейд уже завершён.
+        if (!_audioService.isCrossfading) {
+          await _audioService.refreshDownloadedTracks();
+
+
+        } else {
           debugPrint(
-            '[ScheduleService] Applying pending mega playlist update after track completion (${_pendingMegaPlaylistTracks!.length} tracks)',
+            '[ScheduleService] Crossfade in progress — skipping setShuffledTracks to avoid track skip',
           );
-          _audioService.setShuffledTracks(_pendingMegaPlaylistTracks!);
-          _pendingMegaPlaylistTracks = null;
         }
 
       } catch (e) {
@@ -1467,11 +1515,11 @@ class ScheduleService extends ChangeNotifier {
       return;
     }
 
-    // Проверяем, есть ли хотя бы один плейлист с 2+ скачанными треками
+    // Проверяем, есть ли хотя бы один плейлист с 1+ скачанным треком (офлайн-режим)
     bool hasReadyPlaylist = false;
     for (final playlist in _playlists) {
       final downloadedCount = _playlistDownloadedCount[playlist.id] ?? 0;
-      if (downloadedCount >= 2) {
+      if (downloadedCount >= 1) {
         hasReadyPlaylist = true;
         break;
       }
@@ -1800,8 +1848,12 @@ class ScheduleService extends ChangeNotifier {
     // Если интернета нет, не обновляем плейлисты, чтобы не нарушить мега-плейлист
     if (!_isOnline) {
       debugPrint(
-        '[ScheduleService] No internet connection, skipping playlist check (preserving mega playlist)',
+        '[ScheduleService] No internet connection, skipping server fetch (preserving mega playlist)',
       );
+      // Но всё равно проверяем локальное расписание — вдруг плейлист стал активным по времени
+      if (_playlists.isNotEmpty) {
+        await _checkLocalScheduleOnly();
+      }
       return;
     }
 
@@ -1812,8 +1864,19 @@ class ScheduleService extends ChangeNotifier {
     debugPrint('[ScheduleService] Auth code: ${_authCode!.substring(0, 3)}***');
 
     try {
+      // Проверяем валидность токена через endpoint, работающий ТОЛЬКО по X-Auth-Token (без ?code=).
+      // Если другое устройство вошло и сервер инвалидировал наш токен — получим 401 → auto-logout.
+      try {
+        await _apiService.getSettings();
+      } on UnauthorizedException {
+        debugPrint('[ScheduleService] Token invalidated (another device logged in?) — logging out');
+        rethrow; // пробрасываем UnauthorizedException наверх → auto-logout
+      } catch (_) {
+        // Сетевая ошибка — не критично, продолжаем
+      }
+
       await _updatePlaylistsFromServer(_authCode!);
-      
+
       // ВАЖНО: Также проверяем настройки воспроизведения при периодической проверке
       if (_authCode != null) {
         try {
@@ -1847,6 +1910,42 @@ class ScheduleService extends ChangeNotifier {
         );
       }
       // UnauthorizedException уже обработан callback'ом в ApiService
+    }
+  }
+
+  /// Проверка локального расписания без обращения к серверу (для офлайн-режима).
+  /// Запускает воспроизведение, если плейлист стал активным по времени, а плеер остановлен.
+  Future<void> _checkLocalScheduleOnly() async {
+    final now = getNowSynced();
+    final active = getAllActivePlaylists(now);
+    final isPlaying = _audioService.playing || _audioService.currentTrack != null;
+    final previousActiveId = _currentActivePlaylist?.id;
+    final currentActiveIds = active.map((p) => p.id).toSet();
+
+    // Текущий плейлист стал неактивным
+    if (previousActiveId != null && !currentActiveIds.contains(previousActiveId)) {
+      debugPrint('[ScheduleService] (offline) Current playlist became inactive, stopping');
+      if (isPlaying) {
+        try {
+          await _audioService.fadeOut(const Duration(milliseconds: 2000));
+          await _audioService.stop();
+        } catch (_) {
+          await _audioService.stop();
+        }
+      }
+      _currentActivePlaylist = null;
+      _megaPlaylistTracks.clear();
+      _audioService.updateActivePlaylists([]);
+      _audioService.clearAllTracks();
+      notifyListeners();
+      return;
+    }
+
+    // Появился активный плейлист, а плеер остановлен — запускаем
+    if (active.isNotEmpty && !isPlaying && _currentActivePlaylist == null) {
+      debugPrint('[ScheduleService] (offline) New active playlist by schedule, starting playback');
+      await _switchToPlaylist(active.first);
+      notifyListeners();
     }
   }
 
@@ -2152,13 +2251,13 @@ class ScheduleService extends ChangeNotifier {
                     '[ScheduleService] Mega playlist set from scratch, starting from first track',
                   );
                 } else {
-                  // Если плейлист уже был установлен ИЛИ плеер играет - используем безопасное обновление
+                  // Если плейлист уже был установлен ИЛИ плеер играет - обновляем треки напрямую
                   if (_audioService.playing ||
                       _audioService.currentTrack != null) {
                     debugPrint(
-                      '[ScheduleService] Player is playing, using safe update instead of setPlaylist to avoid interruption',
+                      '[ScheduleService] Player is playing, updating shuffled tracks directly',
                     );
-                    _safeUpdateMegaPlaylist(_megaPlaylistTracks);
+                    _audioService.setShuffledTracks(_megaPlaylistTracks);
                     // Обновляем список активных плейлистов без остановки
                     _audioService.updateActivePlaylists(active);
                   } else {
@@ -2179,12 +2278,12 @@ class ScheduleService extends ChangeNotifier {
                 } else {
                 }
 
-                // ВАЖНО: Автоматически запускаем воспроизведение, если плейлист стал активным
-                // и ранее активных плейлистов не было (плеер был остановлен)
-                // НО ТОЛЬКО если пользователь не поставил на паузу явно
+                // Автоматически запускаем воспроизведение только если пользователь
+                // не поставил на паузу явно. Намерение паузы уважается при любом
+                // обновлении расписания с сервера.
                 if (!_audioService.playing &&
-                    _megaPlaylistTracks.length >= 2 &&
-                    !_audioService.isPausedByUser) {
+                    !_audioService.isPausedByUser &&
+                    _megaPlaylistTracks.length >= 2) {
                   debugPrint(
                     '[ScheduleService] Auto-starting playback after active playlist change detected from server',
                   );
@@ -2204,10 +2303,6 @@ class ScheduleService extends ChangeNotifier {
                     // Уведомляем UI даже при ошибке
                     notifyListeners();
                   }
-                } else if (_audioService.isPausedByUser) {
-                  debugPrint(
-                    '[ScheduleService] Skipping auto-play - user has paused playback',
-                  );
                 }
               } else {
                 // НЕ уведомляем UI если треков нет (меньше 2)
@@ -2265,13 +2360,13 @@ class ScheduleService extends ChangeNotifier {
                     );
                   }
 
-                  // Используем безопасное обновление - сохранит в pending, если играет
-                  _safeUpdateMegaPlaylist(_megaPlaylistTracks);
+                  // Обновляем треки в аудиосервисе
+                  _audioService.setShuffledTracks(_megaPlaylistTracks);
                   // Обновляем список активных плейлистов без остановки
                   _audioService.updateActivePlaylists(active);
 
                   debugPrint(
-                    '[ScheduleService] Safe update applied, playlist will be updated on next track switch',
+                    '[ScheduleService] Playlist updated immediately via setShuffledTracks',
                   );
 
                   // Обновляем текущий активный плейлист для UI
@@ -2541,8 +2636,6 @@ class ScheduleService extends ChangeNotifier {
 
           // ВАЖНО: Принудительно применяем обновление списка треков сразу,
           // чтобы следующий трек был из активного плейлиста, а не из старого
-          // Это нужно, потому что _safeUpdateMegaPlaylist сохраняет в pending,
-          // но если следующий трек уже выбран из старого списка, обновление не поможет
           if (_megaPlaylistTracks.isNotEmpty) {
             debugPrint(
               '[ScheduleService] Forcing immediate track list update to ensure next track is from active playlist',
@@ -3509,8 +3602,8 @@ class ScheduleService extends ChangeNotifier {
       _downloadProgressController.add(Map.from(_playlistDownloadedCount));
     }
 
-    // Проверяем готовность к воспроизведению (минимум 2 трека)
-    final isReady = downloadedCount >= 2;
+    // Проверяем готовность к воспроизведению (минимум _minTracksBeforePlay треков)
+    final isReady = downloadedCount >= _minTracksBeforePlay;
     final wasReady = _playlistReadyToPlay[playlistId] ?? false;
     _playlistReadyToPlay[playlistId] = isReady;
 
@@ -3575,9 +3668,9 @@ class ScheduleService extends ChangeNotifier {
         '[ScheduleService] Playlist ${playlist.name} needs progressive download',
       );
 
-      // Проверяем, готов ли плейлист к воспроизведению (минимум 2 трека)
+      // Проверяем, готов ли плейлист к воспроизведению (минимум _minTracksBeforePlay треков)
       final downloadedCount = _playlistDownloadedCount[playlist.id] ?? 0;
-      if (downloadedCount >= 2) {
+      if (downloadedCount >= _minTracksBeforePlay) {
         // Помечаем как готовый к воспроизведению
         _playlistReadyToPlay[playlist.id] = true;
         notifyListeners();
@@ -3948,14 +4041,12 @@ class ScheduleService extends ChangeNotifier {
     _playlists = [];
     _currentActivePlaylist = null;
     _currentDownloadingPlaylist = null;
-    _currentDownloadingTrackIndex = 0;
 
     // Очищаем все данные
     _playlistDownloadedCount.clear();
     _playlistReadyToPlay.clear();
     _playlistShuffledTracks.clear();
     _megaPlaylistTracks.clear(); // Очищаем мега-плейлист
-    _pendingMegaPlaylistTracks = null; // Очищаем отложенное обновление
     _pendingNewPlaylist = null; // Очищаем отложенный новый плейлист
     _pendingNewActivePlaylists = null; // Очищаем отложенные активные плейлисты
     _trackIdToPlaylistName.clear(); // Очищаем маппинг треков
@@ -4100,8 +4191,16 @@ class ScheduleService extends ChangeNotifier {
 
     // Используем NTP синхронизированное время
     final syncedUtc = localUtc.add(_serverTimeDelta!);
-    final serverTime = syncedUtc.add(
+    final serverTimeUtc = syncedUtc.add(
       Duration(hours: TimezoneService.serverUtcOffset),
+    );
+    // ВАЖНО: возвращаем как "наивный" local DateTime (без UTC-флага),
+    // чтобы сравнение с _parseDate() (тоже local) работало корректно.
+    // UTC-флаг вызывает баг: сервер 19:51 "UTC" > конец дня 23:59 local = 16:59 UTC.
+    final serverTime = DateTime(
+      serverTimeUtc.year, serverTimeUtc.month, serverTimeUtc.day,
+      serverTimeUtc.hour, serverTimeUtc.minute, serverTimeUtc.second,
+      serverTimeUtc.millisecond,
     );
     debugPrint(
       '[ScheduleService] Using NTP synced time: local=$localTime, localUtc=$localUtc, delta=$_serverTimeDelta, syncedServer=$serverTime',
@@ -4365,7 +4464,6 @@ class ScheduleService extends ChangeNotifier {
     _audioService.setShuffledTracks(shuffledTracks);
 
     _currentDownloadingPlaylist = playlist;
-    _currentDownloadingTrackIndex = 0;
     _isDownloading = true;
     _isDownloadPaused = false;
 
@@ -4378,16 +4476,27 @@ class ScheduleService extends ChangeNotifier {
     final downloadedCount = _playlistDownloadedCount[playlist.id] ?? 0;
     debugPrint('[ScheduleService] Current downloaded count: $downloadedCount');
 
-    if (downloadedCount < 2) {
-      // Скачиваем недостающие треки
-      for (int i = 0; i < 2 - downloadedCount; i++) {
-        if (_currentDownloadingTrackIndex < shuffledTracks.length) {
-          await _downloadNextTrack(playlist.id);
+    if (downloadedCount < _minTracksBeforePlay) {
+      // Скачиваем треки до порога _minTracksBeforePlay.
+      // После первого скачивания обновляем порог по измеренной скорости.
+      final needed = _minTracksBeforePlay - downloadedCount;
+      debugPrint(
+        '[ScheduleService] Нужно скачать $needed трек(ов) (уже: $downloadedCount, порог: $_minTracksBeforePlay)',
+      );
+      for (int i = 0; i < needed; i++) {
+        await _downloadFirstUndownloadedTrack(playlist.id);
+        // После первого скачивания замеряем скорость и обновляем порог
+        if (i == 0) {
+          _updateMinTracksBasedOnSpeed();
+          // Если порог изменился (уменьшился при быстром интернете) и
+          // треков уже достаточно — можно остановить цикл
+          final nowDownloaded = _playlistDownloadedCount[playlist.id] ?? 0;
+          if (nowDownloaded >= _minTracksBeforePlay) break;
         }
       }
     } else {
       debugPrint(
-        '[ScheduleService] Playlist already has enough tracks to start',
+        '[ScheduleService] Playlist already has enough tracks to start ($_minTracksBeforePlay)',
       );
 
       // Устанавливаем флаг готовности, так как плейлист уже готов
@@ -4451,314 +4560,6 @@ class ScheduleService extends ChangeNotifier {
       }
 
       notifyListeners();
-    }
-  }
-
-  // Скачивание треков вперед для поддержания буфера
-  // Скачивает до 4 треков вперед от текущего воспроизводимого трека
-  // ВАЖНО: Работает независимо от последовательного скачивания, не блокирует его
-  Future<void> _downloadTrackAhead(int playlistId, int currentTrackId) async {
-    if (_isDisposed || _isDownloadPaused) {
-      debugPrint(
-        '[ScheduleService] Ahead download cancelled - disposed: $_isDisposed, paused: $_isDownloadPaused',
-      );
-      return;
-    }
-
-    final shuffledTracks = _playlistShuffledTracks[playlistId];
-    if (shuffledTracks == null) {
-      return;
-    }
-
-    // Находим индекс текущего трека в перемешанном списке
-    int currentTrackIndex = -1;
-    for (int i = 0; i < shuffledTracks.length; i++) {
-      if (shuffledTracks[i].id == currentTrackId) {
-        currentTrackIndex = i;
-        break;
-      }
-    }
-
-    if (currentTrackIndex == -1) {
-      return;
-    }
-
-    // ВАЖНО: Скачиваем несколько треков вперед (2-4 трека), чтобы поддерживать буфер
-    // Пока играет 1 трек, должны быть скачаны еще несколько треков
-    const tracksAheadToDownload = 4; // Скачиваем до 4 треков вперед
-    int downloadedAhead = 0;
-
-    for (int offset = 1; offset <= tracksAheadToDownload; offset++) {
-      final targetTrackIndex = currentTrackIndex + offset;
-
-      // Проверяем, не выходим ли за границы списка
-      if (targetTrackIndex >= shuffledTracks.length) {
-        break;
-      }
-
-      final track = shuffledTracks[targetTrackIndex];
-
-      // ВАЖНО: Проверяем, не скачан ли уже трек через CacheService
-      // Это более надежная проверка, которая учитывает валидность файла
-      final isCached = await _cacheService.isTrackCached(track.id);
-      if (isCached) {
-        downloadedAhead++;
-        continue;
-      }
-
-      // Также проверяем локальный путь для обратной совместимости
-      bool isAlreadyDownloaded = false;
-      if (track.localPath != null && track.localPath!.isNotEmpty) {
-        final file = File(track.localPath!);
-        if (await file.exists()) {
-          final fileSize = await file.length();
-          // ВАЖНО: Файл должен быть минимум 10 KB (защита от неполных файлов)
-          if (fileSize >= 10240) {
-            isAlreadyDownloaded = true;
-          } else {
-          }
-        }
-      }
-
-      // Если трек уже скачан, считаем его в буфере и продолжаем
-      if (isAlreadyDownloaded) {
-        downloadedAhead++;
-        continue;
-      }
-
-      // Скачиваем трек только если он еще не скачан
-
-      try {
-        // ВАЖНО: Проверяем интернет перед скачиванием
-        if (!_isOnline) {
-          debugPrint(
-            '[ScheduleService] No internet connection, stopping ahead download',
-          );
-          break;
-        }
-
-        // Скачиваем трек
-        final cachedTrack = await _cacheService.downloadSingleTrack(track);
-
-        if (cachedTrack != null) {
-          downloadedAhead++;
-          debugPrint(
-            '[ScheduleService] Track ahead downloaded successfully: ${track.title} ($downloadedAhead/$tracksAheadToDownload)',
-          );
-
-          // ВАЖНО: Обновляем локальный путь в треке через copyWith
-          final updatedTrack = track.copyWith(
-            localPath: cachedTrack.audioPath,
-            localCoverPath: cachedTrack.coverPath,
-          );
-
-          // Заменяем трек в перемешанном списке
-          shuffledTracks[targetTrackIndex] = updatedTrack;
-          _playlistShuffledTracks[playlistId] = shuffledTracks;
-
-          debugPrint(
-            '[ScheduleService] Updated local path for track ahead: ${track.title}',
-          );
-
-          // ВАЖНО: Обновляем также трек в основном плейлисте, чтобы _updatePlaylistDownloadProgress правильно пересчитал
-          final playlistIndex = _playlists.indexWhere(
-            (p) => p.id == playlistId,
-          );
-          if (playlistIndex != -1) {
-            final mainPlaylist = _playlists[playlistIndex];
-            final trackIndexInPlaylist = mainPlaylist.tracks.indexWhere(
-              (t) => t.id == track.id,
-            );
-            if (trackIndexInPlaylist != -1) {
-              // Обновляем трек в основном плейлисте
-              final updatedMainTracks = List<Track>.from(mainPlaylist.tracks);
-              updatedMainTracks[trackIndexInPlaylist] = updatedTrack;
-              _playlists[playlistIndex] = Playlist(
-                id: mainPlaylist.id,
-                name: mainPlaylist.name,
-                startTime: mainPlaylist.startTime,
-                endTime: mainPlaylist.endTime,
-                days: mainPlaylist.days,
-                startDate: mainPlaylist.startDate,
-                endDate: mainPlaylist.endDate,
-                tracks: updatedMainTracks,
-              );
-              debugPrint(
-                '[ScheduleService] Updated track in main playlist: ${track.title}',
-              );
-            }
-          }
-
-          // Уведомляем об обновлении сразу после скачивания трека
-          notifyListeners();
-        } else {
-          debugPrint(
-            '[ScheduleService] Failed to download track ahead: ${track.title}',
-          );
-          // Продолжаем скачивание других треков даже если один не скачался
-        }
-      } catch (e) {
-        debugPrint(
-          '[ScheduleService] Error downloading track ahead: ${track.title}, error: $e',
-        );
-        // Продолжаем скачивание других треков даже если один не скачался
-      }
-    }
-
-    // ВАЖНО: Обновляем прогресс после скачивания всех треков вперед (один раз)
-    // Это пересчитает количество скачанных треков и обновит счетчик
-    await _updatePlaylistDownloadProgress(playlistId);
-
-    // Уведомляем об обновлении прогресса
-    if (!_downloadProgressController.isClosed) {
-      _downloadProgressController.add(Map.from(_playlistDownloadedCount));
-    }
-
-    final finalDownloadedCount = _playlistDownloadedCount[playlistId] ?? 0;
-
-    notifyListeners();
-  }
-
-  // Последовательное скачивание треков из плейлиста (не блокирует другие процессы)
-  // ВАЖНО: Этот метод работает независимо и не прерывает другие скачивания
-  Future<void> _downloadTracksSequentially(
-    Playlist playlist,
-    int tracksToDownload,
-  ) async {
-    if (_isDisposed || _isDownloadPaused) {
-      debugPrint(
-        '[ScheduleService] Sequential download cancelled - disposed: $_isDisposed, paused: $_isDownloadPaused',
-      );
-      return;
-    }
-
-    final playlistId = playlist.id;
-    final totalCount = playlist.tracks.length;
-
-    // ВАЖНО: Проверяем, не идет ли уже скачивание для этого плейлиста
-    // Если идет - ждем немного и проверяем снова, или просто выходим
-    if (_isDownloading &&
-        !_isDownloadPaused &&
-        _currentDownloadingPlaylist?.id == playlistId) {
-      debugPrint(
-        '[ScheduleService] Download already in progress for ${playlist.name}, waiting before starting new download...',
-      );
-      // Ждем немного и проверяем снова
-      await Future.delayed(const Duration(seconds: 1));
-      if (_isDownloading &&
-          !_isDownloadPaused &&
-          _currentDownloadingPlaylist?.id == playlistId) {
-        debugPrint(
-          '[ScheduleService] Download still in progress for ${playlist.name}, skipping new download',
-        );
-        return; // Все еще идет скачивание, не запускаем новое
-      }
-    }
-
-    int downloadedThisCycle = 0;
-
-    // Устанавливаем флаги только если скачивание не идет
-    final wasDownloading = _isDownloading;
-    final previousDownloadingPlaylist = _currentDownloadingPlaylist;
-
-    if (!wasDownloading) {
-      _currentDownloadingPlaylist = playlist;
-      _isDownloading = true;
-      _isDownloadPaused = false;
-      onDownloadStarted?.call();
-    }
-
-    try {
-      for (int i = 0; i < tracksToDownload; i++) {
-        // ВАЖНО: Проверяем интернет перед каждой итерацией скачивания
-        if (!_isOnline) {
-          debugPrint(
-            '[ScheduleService] Internet connection lost during sequential download, stopping',
-          );
-          _isDownloadPaused = true;
-          _wasDownloadingWhenOffline = true;
-          break;
-        }
-
-        // Проверяем, не прервали ли нас
-        if (_isDisposed) {
-          debugPrint(
-            '[ScheduleService] Sequential download interrupted - disposed',
-          );
-          break;
-        }
-
-        // Проверяем, не изменился ли плейлист для скачивания (только если мы установили флаги)
-        if (!wasDownloading && _currentDownloadingPlaylist?.id != playlistId) {
-          debugPrint(
-            '[ScheduleService] Download playlist changed during sequential download, stopping',
-          );
-          break;
-        }
-
-        // Обновляем прогресс перед скачиванием
-        await _updatePlaylistDownloadProgress(playlistId);
-        final currentDownloadedCount =
-            _playlistDownloadedCount[playlistId] ?? 0;
-        final remaining = totalCount - currentDownloadedCount;
-
-        if (remaining <= 0) {
-          debugPrint(
-            '[ScheduleService] All tracks downloaded for ${playlist.name}, stopping',
-          );
-          break;
-        }
-
-
-        // Скачиваем первый нескачанный трек из текущего плейлиста
-        final countBefore = _playlistDownloadedCount[playlistId] ?? 0;
-        await _downloadFirstUndownloadedTrack(playlistId);
-        downloadedThisCycle++;
-
-        // Обновляем прогресс после каждого скачанного трека
-        await _updatePlaylistDownloadProgress(playlistId);
-        final newDownloadedCount = _playlistDownloadedCount[playlistId] ?? 0;
-
-        // ВАЖНО: Уведомляем UI после каждого скачанного трека
-        if (!_downloadProgressController.isClosed) {
-          _downloadProgressController.add(Map.from(_playlistDownloadedCount));
-        }
-        notifyListeners();
-      }
-
-      debugPrint(
-        '[ScheduleService] Sequential download cycle completed: downloaded $downloadedThisCycle/$tracksToDownload tracks from ${playlist.name}',
-      );
-
-      // Обновляем мега-плейлист после скачивания треков
-      try {
-        await _updateMegaPlaylist();
-        // Обновляем треки в плеере, если нужно
-        if (!_audioService.playing) {
-          await _audioService.refreshDownloadedTracks();
-        }
-      } catch (e) {
-        debugPrint(
-          '[ScheduleService] Error updating mega playlist after sequential download: $e',
-        );
-      }
-
-      // ВАЖНО: Уведомляем UI об обновлении прогресса после скачивания
-      await _updatePlaylistDownloadProgress(playlistId);
-      if (!_downloadProgressController.isClosed) {
-        _downloadProgressController.add(Map.from(_playlistDownloadedCount));
-      }
-      notifyListeners();
-    } catch (e) {
-      debugPrint(
-        '[ScheduleService] Error in sequential download for ${playlist.name}: $e',
-      );
-    } finally {
-      // Сбрасываем флаги только если мы их устанавливали
-      if (!wasDownloading) {
-        _isDownloading = false;
-        _currentDownloadingPlaylist = previousDownloadingPlaylist;
-      }
     }
   }
 
@@ -4901,177 +4702,6 @@ class ScheduleService extends ChangeNotifier {
     );
   }
 
-  // Скачивание следующего трека
-  Future<void> _downloadNextTrack(int playlistId) async {
-    if (_isDisposed || _isDownloadPaused) {
-      debugPrint(
-        '[ScheduleService] Download cancelled - disposed: $_isDisposed, paused: $_isDownloadPaused',
-      );
-      return;
-    }
-
-    // ВАЖНО: Проверяем интернет перед скачиванием
-    if (!_isOnline) {
-      debugPrint(
-        '[ScheduleService] No internet connection, pausing download for playlist $playlistId',
-      );
-      _isDownloadPaused = true;
-      _wasDownloadingWhenOffline = true;
-      return;
-    }
-
-    // Проверяем, что загрузка действительно для этого плейлиста
-    if (_currentDownloadingPlaylist?.id != playlistId) {
-      debugPrint('[ScheduleService] Download playlist mismatch, skipping');
-      return;
-    }
-
-    final shuffledTracks = _playlistShuffledTracks[playlistId];
-    if (shuffledTracks == null ||
-        _currentDownloadingTrackIndex >= shuffledTracks.length) {
-      debugPrint('[ScheduleService] Все треки плейлиста $playlistId скачаны');
-      _isDownloading = false;
-      _currentDownloadingPlaylist = null;
-      notifyListeners();
-      return;
-    }
-
-    final track = shuffledTracks[_currentDownloadingTrackIndex];
-
-    // Проверяем, не скачан ли уже трек
-    if (track.localPath != null && track.localPath!.isNotEmpty) {
-      final file = File(track.localPath!);
-      if (await file.exists() && await file.length() > 0) {
-        debugPrint('[ScheduleService] Трек ${track.title} уже скачан');
-        _currentDownloadingTrackIndex++;
-        // Не увеличиваем счетчик, так как трек уже был учтен
-        // Но обновляем прогресс для корректного отображения
-        await _updatePlaylistDownloadProgress(playlistId);
-        notifyListeners();
-        return;
-      }
-    }
-
-    debugPrint(
-      '[ScheduleService] Current downloaded count before download: ${_playlistDownloadedCount[playlistId] ?? 0}',
-    );
-
-    // ВАЖНО: Проверяем интернет перед скачиванием
-    if (!_isOnline) {
-      debugPrint(
-        '[ScheduleService] No internet connection, stopping download for ${track.title}',
-      );
-      _isDownloadPaused = true;
-      _wasDownloadingWhenOffline = true;
-      return; // Прерываем скачивание, но продолжаем воспроизведение из кеша
-    }
-
-    // Скачиваем трек по требованию (новая логика)
-    CachedTrack? cachedTrack;
-    try {
-      cachedTrack = await _cacheService.downloadSingleTrack(track);
-
-      if (cachedTrack != null && await cachedTrack.hasAudio()) {
-        debugPrint(
-          '[ScheduleService] Трек ${track.title} успешно скачан по требованию',
-        );
-      } else {
-        debugPrint(
-          '[ScheduleService] Не удалось скачать трек ${track.title} по требованию',
-        );
-        cachedTrack = null;
-      }
-    } catch (e) {
-      debugPrint(
-        '[ScheduleService] Ошибка скачивания трека ${track.title} по требованию: $e',
-      );
-      cachedTrack = null;
-    }
-
-    if (cachedTrack == null) {
-      debugPrint(
-        '[ScheduleService] Не удалось скачать трек ${track.title}, переходим к следующему',
-      );
-    } else {
-      // Увеличиваем счетчик только при успешном скачивании
-      _playlistDownloadedCount[playlistId] =
-          (_playlistDownloadedCount[playlistId] ?? 0) + 1;
-    }
-
-    _currentDownloadingTrackIndex++;
-
-    // Обновляем плейлист с новыми локальными путями
-    await _updatePlaylistDownloadProgress(playlistId);
-
-    // Уведомляем об обновлении прогресса
-    if (!_downloadProgressController.isClosed) {
-      _downloadProgressController.add(Map.from(_playlistDownloadedCount));
-    }
-
-    notifyListeners();
-
-    // Проверяем готовность плейлиста после скачивания трека
-    final playlist = _playlists.firstWhere(
-      (p) => p.id == playlistId,
-      orElse: () => Playlist(
-        id: -1,
-        name: '',
-        startTime: '',
-        endTime: '',
-        days: [],
-        startDate: '',
-        endDate: '',
-        tracks: [],
-      ),
-    );
-
-    if (playlist.id != -1) {
-      final downloadedCount = _playlistDownloadedCount[playlistId] ?? 0;
-
-      // Проверяем готовность плейлиста (минимум 2 трека)
-      final isReady = downloadedCount >= 2;
-
-      if (isReady) {
-        _playlistReadyToPlay[playlistId] = true;
-
-        // Устанавливаем плейлист в аудиосервис если это активный плейлист
-        if (_currentActivePlaylist?.id == playlistId) {
-          await _audioService.setPlaylist(playlist, useExistingShuffle: true);
-        }
-
-        // Инициализируем рекламу после готовности плеера
-        initializeCommercialsIfReady();
-
-        // Уведомляем что плейлист готов
-        _notificationController.add('playlist_ready');
-
-        // Вызываем callback для AppProvider о готовности с 2 треками
-        // ВАЖНО: вызываем всегда когда плейлист готов, не только при изменении состояния
-        debugPrint(
-          '[ScheduleService] Calling onPlaylistReadyWithTwoTracks callback',
-        );
-
-        // Проверяем, что сервис не закрыт
-        if (_isDisposed) {
-          debugPrint(
-            '[ScheduleService] Service disposed, skipping onPlaylistReadyWithTwoTracks callback',
-          );
-          return;
-        }
-
-        try {
-          onPlaylistReadyWithTwoTracks?.call();
-        } catch (e) {
-          debugPrint(
-            '[ScheduleService] Error calling onPlaylistReadyWithTwoTracks: $e',
-          );
-        }
-
-        notifyListeners();
-      }
-    }
-  }
-
   // Приостановка загрузки
   void pauseDownload() {
     _isDownloadPaused = true;
@@ -5104,7 +4734,7 @@ class ScheduleService extends ChangeNotifier {
       
       // Обновляем треки в аудиосервисе безопасно
       if (_megaPlaylistTracks.isNotEmpty) {
-        _safeUpdateMegaPlaylist(_megaPlaylistTracks);
+        _audioService.setShuffledTracks(_megaPlaylistTracks);
       }
       
       notifyListeners();
@@ -5112,35 +4742,6 @@ class ScheduleService extends ChangeNotifier {
       debugPrint(
         '[ScheduleService] Track $trackId not found in mega playlist, nothing to remove',
       );
-    }
-  }
-
-  // Безопасное обновление мега-плейлиста без пауз
-  // Если плеер играет - сохраняет в pending, иначе применяет сразу
-  void _safeUpdateMegaPlaylist(List<Track> newTracks) {
-    if (newTracks.isEmpty) {
-      debugPrint(
-        '[ScheduleService] Cannot update mega playlist - tracks list is empty',
-      );
-      return;
-    }
-
-    // ВАЖНО: Если плеер играет, сохраняем обновление в pending
-    // чтобы не вызывать паузы во время воспроизведения
-    if (_audioService.playing || _audioService.currentTrack != null) {
-      debugPrint(
-        '[ScheduleService] Player is playing, saving mega playlist update to pending (${newTracks.length} tracks)',
-      );
-      _pendingMegaPlaylistTracks = List<Track>.from(newTracks);
-      debugPrint(
-        '[ScheduleService] Pending update saved, will be applied on next track start or completion',
-      );
-    } else {
-      // Плеер не играет - применяем обновление сразу
-      debugPrint(
-        '[ScheduleService] Player is not playing, applying mega playlist update immediately (${newTracks.length} tracks)',
-      );
-      _audioService.setShuffledTracks(newTracks);
     }
   }
 
@@ -5155,16 +4756,6 @@ class ScheduleService extends ChangeNotifier {
       return;
     }
 
-    // Если есть отложенное обновление мега‑плейлиста — применяем его ТОЛЬКО сейчас,
-    // когда новый трек действительно стартовал
-    if (_pendingMegaPlaylistTracks != null &&
-        _pendingMegaPlaylistTracks!.isNotEmpty) {
-      debugPrint(
-        '[ScheduleService] Applying pending mega playlist update on track started (${_pendingMegaPlaylistTracks!.length} tracks)',
-      );
-      _audioService.setShuffledTracks(_pendingMegaPlaylistTracks!);
-      _pendingMegaPlaylistTracks = null;
-    }
     if (_isDisposed) {
       debugPrint(
         '[ScheduleService] Cannot process track started - service is disposed',
@@ -5199,9 +4790,6 @@ class ScheduleService extends ChangeNotifier {
     // Это должно работать параллельно со скачиванием вперед
     // Обновляем прогресс для текущего плейлиста
     await _updatePlaylistDownloadProgress(playlist.id);
-
-    final downloadedCount = _playlistDownloadedCount[playlist.id] ?? 0;
-    final totalCount = playlist.tracks.length;
 
     // ВАЖНО: Проверяем, не идет ли уже скачивание для этого плейлиста
     // Если идет - не прерываем его, просто выходим

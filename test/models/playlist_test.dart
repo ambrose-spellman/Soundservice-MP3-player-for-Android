@@ -300,7 +300,189 @@ void main() {
   });
 
   // ═══════════════════════════════════════════
-  // GROUP 6: Playlist.fromJson
+  // GROUP 6: Однодневный плейлист с кросс-полночью
+  // (регрессия: баг когда плейлист 14:00–07:00 на один день
+  //  продолжал "играть" в 01:00 следующего дня)
+  // ═══════════════════════════════════════════
+  group('Playlist.isActiveAt — однодневный кросс-полночь (isSingleDay)', () {
+    // Плейлист только на вторник 17.03.2026, 14:00–07:00
+    // Должен играть: 14:00–23:59 во вторник
+    // НЕ должен играть: 00:00–06:59 в среду (следующий день)
+
+    test('активен в середине дневной части (17:00 вторника)', () {
+      final p = makePlaylist(
+        startTime: '14:00',
+        endTime: '07:00',
+        startDate: '17.03.2026',
+        endDate: '17.03.2026',
+        days: [0, 1, 2, 3, 4, 5, 6],
+      );
+      expect(p.isActiveAt(tuesday(17, 0)), isTrue);
+    });
+
+    test('активен ближе к полуночи (23:59 вторника)', () {
+      final p = makePlaylist(
+        startTime: '14:00',
+        endTime: '07:00',
+        startDate: '17.03.2026',
+        endDate: '17.03.2026',
+        days: [0, 1, 2, 3, 4, 5, 6],
+      );
+      expect(p.isActiveAt(tuesday(23, 59)), isTrue);
+    });
+
+    test('НЕ активен в послеполуночной части следующего дня (01:00 среды)', () {
+      final p = makePlaylist(
+        startTime: '14:00',
+        endTime: '07:00',
+        startDate: '17.03.2026',
+        endDate: '17.03.2026',
+        days: [0, 1, 2, 3, 4, 5, 6],
+      );
+      // До фикса: сдвигался на предыдущий день (вторник) → проходил дату → играл
+      // После фикса: для однодневных послеполуночная часть отключена
+      expect(p.isActiveAt(wednesday(1, 0)), isFalse);
+    });
+
+    test('НЕ активен в 06:00 среды (внутри endTime, но уже следующий день)', () {
+      final p = makePlaylist(
+        startTime: '14:00',
+        endTime: '07:00',
+        startDate: '17.03.2026',
+        endDate: '17.03.2026',
+        days: [0, 1, 2, 3, 4, 5, 6],
+      );
+      expect(p.isActiveAt(wednesday(6, 0)), isFalse);
+    });
+
+    test('НЕ активен до старта в тот же день (13:59 вторника)', () {
+      final p = makePlaylist(
+        startTime: '14:00',
+        endTime: '07:00',
+        startDate: '17.03.2026',
+        endDate: '17.03.2026',
+        days: [0, 1, 2, 3, 4, 5, 6],
+      );
+      expect(p.isActiveAt(tuesday(13, 59)), isFalse);
+    });
+
+    test('многодневный 14:00–07:00 (startDate != endDate): активен в 01:00 среды', () {
+      // Для многодневного — послеполуночная часть должна работать как обычно
+      final p = makePlaylist(
+        startTime: '14:00',
+        endTime: '07:00',
+        startDate: '17.03.2026',
+        endDate: '31.12.2099',
+        days: [0, 1, 2, 3, 4, 5, 6],
+      );
+      expect(p.isActiveAt(wednesday(1, 0)), isTrue);
+    });
+  });
+
+  // ═══════════════════════════════════════════
+  // GROUP 7: Сценарий пользователя — «Приятный лаунж»
+  // 23:30–07:00, Вт(1)+Ср(2), 29.03.2026–05.04.2026
+  // Устройство UTC+7, сервер Алматы UTC+5 → нужно вводить серверное время
+  // ═══════════════════════════════════════════
+  group('Playlist.isActiveAt — ночной плейлист 23:30–07:00, Вт+Ср', () {
+    // Вторник 31.03.2026, Среда 01.04.2026
+    final tuesday3103 = DateTime(2026, 3, 31); // Вт, API=1
+    final wednesday0104 = DateTime(2026, 4, 1); // Ср, API=2
+    final thursday0204 = DateTime(2026, 4, 2);  // Чт, API=3
+
+    Playlist makeNightPlaylist() => Playlist(
+      id: 4,
+      name: 'Приятный лаунж',
+      startTime: '23:30',
+      endTime: '07:00',
+      days: [1, 2], // Вт + Ср
+      startDate: '29.03.2026',
+      endDate: '05.04.2026',
+      tracks: const [],
+    );
+
+    // ── Активные периоды ──────────────────────────────────────
+    test('активен: вторник 23:30 (старт сессии)', () {
+      final p = makeNightPlaylist();
+      expect(p.isActiveAt(DateTime(tuesday3103.year, tuesday3103.month, tuesday3103.day, 23, 30)), isTrue);
+    });
+
+    test('активен: вторник 23:59 (до полуночи)', () {
+      final p = makeNightPlaylist();
+      expect(p.isActiveAt(DateTime(tuesday3103.year, tuesday3103.month, tuesday3103.day, 23, 59)), isTrue);
+    });
+
+    test('активен: среда 00:00 (сразу после полуночи, сессия вторника)', () {
+      final p = makeNightPlaylist();
+      expect(p.isActiveAt(DateTime(wednesday0104.year, wednesday0104.month, wednesday0104.day, 0, 0)), isTrue);
+    });
+
+    test('активен: среда 01:30 (послеполуночная часть сессии вторника)', () {
+      final p = makeNightPlaylist();
+      expect(p.isActiveAt(DateTime(wednesday0104.year, wednesday0104.month, wednesday0104.day, 1, 30)), isTrue);
+    });
+
+    test('активен: среда 06:59 (последняя минута сессии вторника)', () {
+      final p = makeNightPlaylist();
+      expect(p.isActiveAt(DateTime(wednesday0104.year, wednesday0104.month, wednesday0104.day, 6, 59)), isTrue);
+    });
+
+    test('активен: среда 23:30 (старт новой сессии среды)', () {
+      final p = makeNightPlaylist();
+      expect(p.isActiveAt(DateTime(wednesday0104.year, wednesday0104.month, wednesday0104.day, 23, 30)), isTrue);
+    });
+
+    test('активен: четверг 03:00 (послеполуночная часть сессии среды)', () {
+      final p = makeNightPlaylist();
+      expect(p.isActiveAt(DateTime(thursday0204.year, thursday0204.month, thursday0204.day, 3, 0)), isTrue);
+    });
+
+    // ── Неактивные периоды ────────────────────────────────────
+    test('НЕ активен: среда 07:00 (конец сессии вторника — endTime исключается)', () {
+      final p = makeNightPlaylist();
+      expect(p.isActiveAt(DateTime(wednesday0104.year, wednesday0104.month, wednesday0104.day, 7, 0)), isFalse);
+    });
+
+    test('НЕ активен: вторник 23:29 (за минуту до старта)', () {
+      final p = makeNightPlaylist();
+      expect(p.isActiveAt(DateTime(tuesday3103.year, tuesday3103.month, tuesday3103.day, 23, 29)), isFalse);
+    });
+
+    test('НЕ активен: среда 12:00 (дневной перерыв между сессиями)', () {
+      final p = makeNightPlaylist();
+      expect(p.isActiveAt(DateTime(wednesday0104.year, wednesday0104.month, wednesday0104.day, 12, 0)), isFalse);
+    });
+
+    test('НЕ активен: понедельник 23:30 (Пн=0 не в days=[1,2])', () {
+      final monday3003 = DateTime(2026, 3, 30, 23, 30); // Пн
+      final p = makeNightPlaylist();
+      expect(p.isActiveAt(monday3003), isFalse);
+    });
+
+    test('НЕ активен: четверг 07:00 (конец сессии среды)', () {
+      final p = makeNightPlaylist();
+      expect(p.isActiveAt(DateTime(thursday0204.year, thursday0204.month, thursday0204.day, 7, 0)), isFalse);
+    });
+
+    test('НЕ активен: после endDate — воскресенье 05.04 23:30 в последний день', () {
+      // 05.04.2026 — воскресенье (API=6), не в days=[1,2] → неактивен
+      final p = makeNightPlaylist();
+      expect(p.isActiveAt(DateTime(2026, 4, 5, 23, 30)), isFalse);
+    });
+
+    test('НЕ активен: после endDate — 06.04.2026', () {
+      final p = makeNightPlaylist();
+      expect(p.isActiveAt(DateTime(2026, 4, 6, 23, 30)), isFalse);
+    });
+
+    test('НЕ активен: до startDate — 28.03.2026 (воскресенье)', () {
+      final p = makeNightPlaylist();
+      expect(p.isActiveAt(DateTime(2026, 3, 28, 23, 30)), isFalse);
+    });
+  });
+
+  // ═══════════════════════════════════════════
+  // GROUP 8: Playlist.fromJson
   // ═══════════════════════════════════════════
   group('Playlist.fromJson', () {
     test('парсит корректный JSON', () {
@@ -358,7 +540,7 @@ void main() {
   });
 
   // ═══════════════════════════════════════════
-  // GROUP 7: Track.fromJson и copyWith
+  // GROUP 9: Track.fromJson и copyWith
   // ═══════════════════════════════════════════
   group('Track', () {
     final trackJson = {

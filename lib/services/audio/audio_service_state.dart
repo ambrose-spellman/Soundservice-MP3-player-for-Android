@@ -79,6 +79,10 @@ class AudioServiceState {
   bool autoCrossfadeTriggered = false;
   bool crossfadeJustCompleted = false;
   Timer? crossfadeGraceTimer;
+  // Флаг: следующий трек уже загружен в SoLoud (pre-load за ~30с до конца)
+  bool nextTrackPreloaded = false;
+  // Флаг: запущена фоновая загрузка следующего трека в кеш (для URL-треков)
+  bool nextTrackDownloading = false;
 
   // ── Playlist preparation ──
   bool isPreparingNextPlaylist = false;

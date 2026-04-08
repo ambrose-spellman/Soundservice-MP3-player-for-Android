@@ -59,6 +59,20 @@ class SoLoudCrossfadeController implements IAudioPlayer {
 
   SoLoudCrossfadeController();
 
+  /// Сбросить флаг инициализации.
+  /// Вызывается после пробуждения ПК из сна — SoLoud C++ движок
+  /// уничтожается ОС, но Dart-объект остаётся с _isInitialized=true.
+  /// После сброса следующий вызов _ensureInitialized() пересоздаст движок.
+  /// Возвращает true если движок реально погиб и требуется восстановление.
+  bool resetInitializationFlag() {
+    if (_isInitialized && !_soloud.isInitialized) {
+      debugPrint('[SoLoud] Engine gone after system sleep — resetting init flag');
+      _isInitialized = false;
+      return true;
+    }
+    return false;
+  }
+
   /// Инициализировать SoLoud движок.
   /// Вызывается автоматически при первом использовании.
   Future<void> _ensureInitialized() async {
@@ -453,13 +467,22 @@ class SoLoudCrossfadeController implements IAudioPlayer {
   @override
   Future<void> setVolume(double volume) async {
     _volume = volume;
-    if (!_isCrossfading) {
-      _normalVolume = volume;
-    }
-    if (_currentHandle != null) {
-      try {
-        _soloud.setVolume(_currentHandle!, volume);
-      } catch (_) {}
+    _normalVolume = volume; // всегда обновляем — иначе кроссфейд восстанавливает старую громкость
+    if (_isCrossfading) {
+      // Кроссфейд уже запустил fadeVolume на оба хэндла.
+      // Переопределяем фейд нового трека с Duration.zero — мгновенно выставляет громкость.
+      if (_nextHandle != null) {
+        try {
+          _soloud.fadeVolume(_nextHandle!, volume, Duration.zero);
+        } catch (_) {}
+      }
+      // Текущий трек фейдится к 0 — не мешаем, иначе прервём кроссфейд.
+    } else {
+      if (_currentHandle != null) {
+        try {
+          _soloud.setVolume(_currentHandle!, volume);
+        } catch (_) {}
+      }
     }
   }
 
@@ -689,7 +712,14 @@ class SoLoudCrossfadeController implements IAudioPlayer {
       _nextSource = null;
       _nextHandle = null;
       _nextSourceUri = null;
-      _volume = targetVolume;
+      // Используем _normalVolume — он мог измениться (mute/unmute) во время кроссфейда
+      _volume = _normalVolume;
+      // Применяем актуальную громкость к новому треку (перебивает фейд SoLoud)
+      if (_currentHandle != null) {
+        try {
+          _soloud.setVolume(_currentHandle!, _normalVolume);
+        } catch (_) {}
+      }
 
       // Останавливаем и освобождаем старое
       if (oldHandle != null) {
@@ -727,10 +757,10 @@ class SoLoudCrossfadeController implements IAudioPlayer {
       );
     } catch (e) {
       debugPrint('[SoLoud] Error during crossfade: $e');
-      // Восстанавливаем громкость текущего
+      // Восстанавливаем громкость текущего (_normalVolume — актуальное значение)
       if (_currentHandle != null) {
         try {
-          _soloud.setVolume(_currentHandle!, targetVolume);
+          _soloud.setVolume(_currentHandle!, _normalVolume);
         } catch (_) {}
       }
       // Останавливаем следующий

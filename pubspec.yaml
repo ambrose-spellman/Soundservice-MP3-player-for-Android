@@ -73,6 +73,9 @@ dev_dependencies:
   flutter_launcher_icons: ^0.13.1
   flutter_native_splash: ^2.4.0
 
+  # Тестирование: моки для зависимостей (ApiService, CacheService и т.д.)
+  mocktail: ^1.0.4
+
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
 
@@ -125,6 +128,9 @@ flutter_icons:
   web:
     generate: true
     image_path: "assets/icon/app_icon.png"
+  windows:
+    generate: true
+    image_path: "assets/icon/icon.png"
   image_path: "assets/icon/app_icon.png"
 
 flutter_native_splash:

@@ -153,7 +153,39 @@ flutter run
 - **Автопереключение**: При смене временного интервала
 - **Рандомизация**: Новая перестановка после окончания списка
 
+### Сборка для винды 
+- **пересобирайте Flutter**:  билд и снова компилируйте installer.iss. Версию можно обновить в строке #define MyAppVersion "1.0.0" в начале файла.
 
+
+### Запуск скрипта для сборк из PowerShell в папке проекта:
+
+#### Полная сборка (тесты + Windows + Android):
+.\build_release.ps1
+
+#### Только Windows (быстро, пропустить тесты):
+.\build_release.ps1 -WindowsOnly -SkipTests
+
+#### Только Android:
+.\build_release.ps1 -AndroidOnly -SkipTests
+
+#### Windows без инсталлятора (только EXE):
+.\build_release.ps1 -WindowsOnly -SkipInstaller
+
+#### Обе платформы, но без тестов:
+.\build_release.ps1 -SkipTests
+Результат сохраняется в dist/1.0.0/:
+
+SoundService_1.0.0.exe — портативный EXE
+SoundService_Setup_1.0.0.exe — инсталлятор (если есть Inno Setup)
+SoundService_1.0.0_arm64-v8a.apk — Android ARM64
+SoundService_1.0.0_armeabi-v7a.apk — Android ARM32
+SoundService_1.0.0_x86_64.apk — Android x86_64
+Версия подтягивается автоматически из pubspec.yaml (сейчас 1.0.0+1).
+
+Чтобы изменить версию перед сборкой — обнови строку в pubspec.yaml:19:
+
+
+version: 1.0.1+2
 При возникновении проблем:
 1. Проверьте подключение к интернету
 2. Убедитесь в правильности кода доступа

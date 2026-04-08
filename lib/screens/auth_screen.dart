@@ -86,6 +86,7 @@ class _AuthScreenState extends State<AuthScreen> {
                   padding: const EdgeInsets.all(24.0),
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
                       // Заголовок
                       const Text(
@@ -107,6 +108,13 @@ class _AuthScreenState extends State<AuthScreen> {
                       ),
 
                       const SizedBox(height: 48),
+
+                      // Поле ввода и кнопка — макс 300px, по центру
+                      Center(
+                        child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 300),
+                        child: Column(
+                          children: [
 
                       // Поле ввода кода с скелетоном - оранжевый цвет на 10% темнее
                       LoadingSkeleton(
@@ -147,6 +155,12 @@ class _AuthScreenState extends State<AuthScreen> {
                               ),
                             ),
                             maxLength: 6,
+                            textInputAction: TextInputAction.done,
+                            onSubmitted: (_) {
+                              if (_isButtonEnabled && !provider.isLoading) {
+                                _authenticate(_codeController.text);
+                              }
+                            },
                           ),
                         ),
                       ),
@@ -222,6 +236,11 @@ class _AuthScreenState extends State<AuthScreen> {
                         ),
                       ),
 
+                          ], // Column children
+                        ),
+                        ), // ConstrainedBox
+                      ), // Center
+
                       if (provider.errorMessage != null) ...[
                         const SizedBox(height: 24),
                         Container(
@@ -251,25 +270,13 @@ class _AuthScreenState extends State<AuthScreen> {
                               ),
                             ],
                           ),
-                          child: Row(
-                            children: [
-                              const Icon(
-                                Icons.wifi_off_rounded,
-                                color: Colors.black,
-                                size: 24,
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Text(
-                                  provider.errorMessage!,
-                                  style: const TextStyle(
-                                    color: Colors.black,
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                            ],
+                          child: Text(
+                            provider.errorMessage!,
+                            style: const TextStyle(
+                              color: Colors.black,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
                       ],

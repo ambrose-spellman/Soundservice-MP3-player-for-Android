@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+
 class Playlist {
   final int id;
   final String name;
@@ -47,51 +49,62 @@ class Playlist {
     int endMinutes = _timeToMinutes(endTime);
 
     bool isMidnightCrossing = endMinutes <= startMinutes;
+    final bool isSingleDay = startDate == endDate;
+
     bool timeMatch;
     if (!isMidnightCrossing) {
-      // Обычный случай: startTime < endTime (например, 08:00 - 18:00)
       timeMatch = currentMinutes >= startMinutes && currentMinutes < endMinutes;
+    } else if (isSingleDay) {
+      timeMatch = currentMinutes >= startMinutes;
     } else {
-      // Переход через полночь: startTime > endTime (например, 22:00 - 06:00)
       timeMatch = currentMinutes >= startMinutes || currentMinutes < endMinutes;
     }
 
+    debugPrint('[isActiveAt] $name: time=${time.hour}:${time.minute.toString().padLeft(2,'0')} '
+      'cur=$currentMinutes start=$startMinutes end=$endMinutes '
+      'midnight=$isMidnightCrossing singleDay=$isSingleDay timeMatch=$timeMatch');
+
     if (!timeMatch) {
+      debugPrint('[isActiveAt] $name: FAIL — time out of range');
       return false;
     }
 
-    // Для диапазона с переходом через полночь: если мы в "послеполуночной" части
-    // (currentMinutes < endMinutes), расписание началось ВЧЕРА — сравниваем с предыдущим днём.
     final DateTime dateToCheck =
-        (isMidnightCrossing && currentMinutes < endMinutes)
+        (!isSingleDay && isMidnightCrossing && currentMinutes < endMinutes)
             ? time.subtract(const Duration(days: 1))
             : time;
 
-    // Проверка даты
     DateTime start = _parseDate(startDate);
     DateTime end = _parseDate(endDate);
-
-    // ВАЖНО: end date должна включать ВЕСЬ день (до 23:59:59)
-    // Иначе последний день расписания исключается (полночь < любое время дня)
     end = DateTime(end.year, end.month, end.day, 23, 59, 59);
 
-    // Проверяем корректность дат
     if (end.isBefore(start)) {
       final temp = start;
       start = end;
       end = temp;
     }
 
-    if (dateToCheck.isBefore(start) || dateToCheck.isAfter(end)) {
+    final bool beforeStart = dateToCheck.isBefore(start);
+    final bool afterEnd = dateToCheck.isAfter(end);
+    debugPrint('[isActiveAt] $name: dateToCheck=$dateToCheck start=$start end=$end '
+      'beforeStart=$beforeStart afterEnd=$afterEnd');
+
+    if (beforeStart || afterEnd) {
+      debugPrint('[isActiveAt] $name: FAIL — date out of range');
       return false;
     }
 
-    // Проверка дня недели (сервер: Mon=0, Tue=1, ..., Sun=6)
-    // Dart: Mon=1..Sun=7. weekday-1 → Mon=0..Sun=6
-    // Для послеполуночной части: день недели тоже берём с предыдущего дня (день старта)
+    if (days.isEmpty) {
+      debugPrint('[isActiveAt] $name: days empty → never active → false');
+      return false;
+    }
     int weekdayApi = dateToCheck.weekday - 1;
     bool dayMatch = days.contains(weekdayApi);
+    debugPrint('[isActiveAt] $name: weekday=${dateToCheck.weekday} api=$weekdayApi days=$days dayMatch=$dayMatch');
 
+    if (!dayMatch) {
+      debugPrint('[isActiveAt] $name: FAIL — day not in schedule');
+    }
     return dayMatch;
   }
 

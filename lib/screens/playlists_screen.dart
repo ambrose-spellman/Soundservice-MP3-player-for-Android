@@ -268,6 +268,18 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
       playlist.id,
     );
 
+    // Debug: log all isActiveAt checks
+    final nowMinutes = now.hour * 60 + now.minute;
+    final startParts = playlist.startTime.split(':');
+    final endParts = playlist.endTime.split(':');
+    final startMinutes = int.parse(startParts[0]) * 60 + int.parse(startParts[1]);
+    final endMinutes = int.parse(endParts[0]) * 60 + int.parse(endParts[1]);
+    final weekdayApi = now.weekday - 1;
+    debugPrint('[PlaylistInfo] ${playlist.name}: now=${now.hour}:${now.minute.toString().padLeft(2,'0')} (${now.weekday} → api=$weekdayApi), '
+      'time=$nowMinutes, start=$startMinutes, end=$endMinutes, '
+      'days=${playlist.days}, startDate=${playlist.startDate}, endDate=${playlist.endDate}, '
+      'isActive=$isActive');
+
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
@@ -300,6 +312,20 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
             Text(
               'Дни: ${_formatDays(playlist.days)}',
               style: const TextStyle(color: AppColors.textSecondary),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Период: ${playlist.startDate} — ${playlist.endDate}',
+              style: const TextStyle(color: AppColors.textSecondary),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Сейчас (сервер): ${now.hour}:${now.minute.toString().padLeft(2, '0')} '
+              'день недели: ${['Пн','Вт','Ср','Чт','Пт','Сб','Вс'][weekdayApi]}',
+              style: TextStyle(
+                fontSize: 12,
+                color: Colors.grey[500],
+              ),
             ),
           ],
         ),

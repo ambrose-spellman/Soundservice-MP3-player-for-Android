@@ -36,6 +36,10 @@ class CacheService {
   final List<_DownloadTask> _backgroundDownloadQueue = [];
   bool _isBackgroundDownloading = false;
 
+  // Измерение скорости последнего скачивания (байт/сек)
+  int _lastDownloadSpeedBytesPerSecond = 0;
+  int get downloadSpeedBytesPerSecond => _lastDownloadSpeedBytesPerSecond;
+
   Future<Database> get database async {
     if (_database != null) return _database!;
     _database = await _initDatabase();
@@ -440,6 +444,8 @@ class CacheService {
         dio.options.receiveTimeout = const Duration(seconds: 120);
         dio.options.sendTimeout = const Duration(seconds: 45);
 
+        final downloadStartMs = DateTime.now().millisecondsSinceEpoch;
+
         await dio.download(
           audioUrl,
           audioPath,
@@ -453,6 +459,15 @@ class CacheService {
         // ВАЛИДАЦИЯ: Проверяем размер скачанного файла
         if (await audioFile.exists()) {
           final fileSize = await audioFile.length();
+
+          // Измеряем скорость скачивания
+          final elapsedMs = DateTime.now().millisecondsSinceEpoch - downloadStartMs;
+          if (elapsedMs > 0 && fileSize > 0) {
+            _lastDownloadSpeedBytesPerSecond = (fileSize * 1000 ~/ elapsedMs);
+            debugPrint(
+              '[CacheService] Скорость скачивания: ${(_lastDownloadSpeedBytesPerSecond / 1024).toStringAsFixed(1)} KB/s (трек $trackId, ${fileSize ~/ 1024} KB за ${elapsedMs}ms)',
+            );
+          }
 
           if (fileSize == 0) {
             throw Exception('Аудио файл пустой (размер 0 байт)');
@@ -787,6 +802,18 @@ class CacheService {
     isTrackCached(trackId).then((isCached) {
       if (isCached) {
         debugPrint('[CacheService] Трек $trackId уже в кеше, пропускаем');
+        return;
+      }
+
+      // Повторная проверка: трек мог начать скачиваться пока ждали isTrackCached
+      if (_downloadingTracks[trackId] == true) {
+        debugPrint('[CacheService] Трек $trackId уже скачивается (повторная проверка), пропускаем');
+        return;
+      }
+
+      // Проверяем, не стоит ли уже в очереди
+      if (_backgroundDownloadQueue.any((t) => t.trackId == trackId)) {
+        debugPrint('[CacheService] Трек $trackId уже в очереди, пропускаем');
         return;
       }
 

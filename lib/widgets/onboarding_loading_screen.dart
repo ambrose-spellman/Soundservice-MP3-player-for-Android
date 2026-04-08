@@ -16,6 +16,8 @@ class OnboardingLoadingScreen extends StatelessWidget {
         final stage = provider.currentLoadingStage;
         final downloaded = provider.firstTracksDownloaded;
         final total = provider.firstTracksTotal;
+        final speedBps = provider.downloadSpeedBytesPerSecond;
+        final isSlowNetwork = provider.isSlowNetwork;
 
         return Container(
           decoration: const BoxDecoration(gradient: AppColors.accentGradient),
@@ -42,7 +44,7 @@ class OnboardingLoadingScreen extends StatelessWidget {
 
                       // Текст этапа
                       Text(
-                        _stageText(stage),
+                        _stageText(stage, isSlowNetwork: isSlowNetwork),
                         style: const TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.w500,
@@ -53,9 +55,8 @@ class OnboardingLoadingScreen extends StatelessWidget {
 
                       const SizedBox(height: 32),
 
-                      // Прогресс-бар для скачивания треков
-                      if (stage == LoadingStage.downloadingTracks &&
-                          total > 0) ...[
+                      // Прогресс-бар для скачивания треков (показываем как только известен total)
+                      if (total > 0) ...[
                         ClipRRect(
                           borderRadius: BorderRadius.circular(4),
                           child: LinearProgressIndicator(
@@ -67,12 +68,40 @@ class OnboardingLoadingScreen extends StatelessWidget {
                         ),
                         const SizedBox(height: 12),
                         Text(
-                          '$downloaded / $total',
+                          '$downloaded / $total треков',
                           style: const TextStyle(
                             color: Colors.white70,
                             fontSize: 14,
                           ),
                         ),
+                        // Скорость интернета (показываем после первого замера)
+                        if (speedBps > 0) ...[
+                          const SizedBox(height: 6),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(
+                                isSlowNetwork
+                                    ? Icons.signal_cellular_alt_1_bar
+                                    : Icons.signal_cellular_alt,
+                                color: isSlowNetwork
+                                    ? Colors.orangeAccent
+                                    : Colors.white54,
+                                size: 14,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                _speedText(speedBps, isSlowNetwork),
+                                style: TextStyle(
+                                  color: isSlowNetwork
+                                      ? Colors.orangeAccent
+                                      : Colors.white54,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
                       ] else ...[
                         const SizedBox(
                           width: 32,
@@ -115,12 +144,14 @@ class OnboardingLoadingScreen extends StatelessWidget {
     );
   }
 
-  String _stageText(LoadingStage stage) {
+  String _stageText(LoadingStage stage, {required bool isSlowNetwork}) {
     switch (stage) {
       case LoadingStage.checkingPlaylists:
         return 'Проверяем плейлисты...';
       case LoadingStage.downloadingTracks:
-        return 'Скачиваем первые треки...';
+        return isSlowNetwork
+            ? 'Медленное соединение — скачиваем треки в кеш...'
+            : 'Скачиваем первые треки...';
       case LoadingStage.mixingTracks:
         return 'Подготавливаем плеер...';
       case LoadingStage.ready:
@@ -128,5 +159,15 @@ class OnboardingLoadingScreen extends StatelessWidget {
       case LoadingStage.none:
         return 'Загрузка...';
     }
+  }
+
+  String _speedText(int speedBps, bool isSlowNetwork) {
+    final kbps = speedBps / 1024;
+    final speedStr = kbps >= 1000
+        ? '${(kbps / 1024).toStringAsFixed(1)} MB/s'
+        : '${kbps.toStringAsFixed(0)} KB/s';
+    return isSlowNetwork
+        ? '$speedStr · загрузим побольше треков для стабильной работы'
+        : '$speedStr';
   }
 }
