@@ -37,7 +37,8 @@ dependencies:
 
   # Аудио воспроизведение
   just_audio: 0.10.5
-  flutter_soloud: ^3.4.10
+  flutter_soloud:
+    path: flutter_soloud_fork
   # Сеть и данные
   dio: 5.9.0
   connectivity_plus: 7.0.0

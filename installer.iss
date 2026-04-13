@@ -66,6 +66,7 @@ Source: "{#MyBuildDir}\data\*"; DestDir: "{app}\data"; Flags: ignoreversion recu
 Source: "vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 Source: "vc_redist.x64.exe"; DestDir: "{app}"; DestName: "VC_redist.x64.exe"; Flags: ignoreversion
 
+
 [UninstallDelete]
 ; Remove entire app folder including cache, tracks and settings
 Type: filesandordirs; Name: "{app}"

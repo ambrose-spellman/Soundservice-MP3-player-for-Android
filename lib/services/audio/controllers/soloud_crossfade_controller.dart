@@ -42,8 +42,22 @@ class SoLoudCrossfadeController implements IAudioPlayer {
   // Флаг для подавления ложных completion при смене source
   bool _isChangingSource = false;
 
+  // true — SoLoud запущен с NULLDRIVER (нет реального устройства)
+  // Polling timer следит за появлением устройства и переключает на MINIAUDIO
+  bool _usingNullDriver = false;
+  Timer? _deviceAppearTimer;
+
   // Polling timer для позиции
   Timer? _positionTimer;
+  Duration? _lastPositionForStuckDetect;
+  int _stuckTickCount = 0;
+  static const int _stuckThresholdTicks = 15; // 15 × 200ms = 3 секунды
+  bool _isRecovering = false;
+
+  // Позиция и время старта NULLDRIVER — для точного seek при reconnect
+  Duration? _nullDriverResumePosition;
+  DateTime? _nullDriverStartTime;
+
 
   // Stream controllers
   final StreamController<Duration> _positionController =
@@ -75,14 +89,34 @@ class SoLoudCrossfadeController implements IAudioPlayer {
 
   /// Инициализировать SoLoud движок.
   /// Вызывается автоматически при первом использовании.
+  /// C++ fallback: если нет аудиоустройства — движок стартует с NULLDRIVER
+  /// (тихий режим) вместо краша. Dart-уровень блокировки не нужен.
   Future<void> _ensureInitialized() async {
     if (_isInitialized) return;
+
     try {
       if (!_soloud.isInitialized) {
+        // Проверяем устройства ДО init() — listPlaybackDevices() работает без SoLoud.
+        // Это позволяет нам знать режим сразу, без лишнего deinit/reinit.
+        List<PlaybackDevice> devices = [];
+        try { devices = _soloud.listPlaybackDevices(); } catch (_) {}
+
+        // Вызываем init() без device — miniaudio сам следит за дефолтным
+        // устройством Windows и переключается автоматически (наушники ↔ колонки).
+        // C++ форк: если MINIAUDIO упал (нет устройства) → fallback на NULLDRIVER.
         await _soloud.init();
+        _isInitialized = true;
+
+        _usingNullDriver = devices.isEmpty;
+        if (_usingNullDriver) {
+          debugPrint('[SoLoud] Engine initialized in NULLDRIVER (silent) mode — no audio device');
+          _startDeviceAppearTimer();
+        } else {
+          debugPrint('[SoLoud] Engine initialized with device: ${devices.firstOrNull?.name}');
+        }
+      } else {
+        _isInitialized = true;
       }
-      _isInitialized = true;
-      debugPrint('[SoLoud] Engine initialized');
 
       // Настраиваем audio session для получения audio focus
       // (останавливает другие плееры при воспроизведении)
@@ -107,6 +141,69 @@ class SoLoudCrossfadeController implements IAudioPlayer {
     }
   }
 
+
+  /// Проверяет каждые 3 секунды появилось ли реальное аудиоустройство.
+  /// Когда появляется — пересоздаёт SoLoud с MINIAUDIO и возобновляет трек.
+  void _startDeviceAppearTimer() {
+    _deviceAppearTimer?.cancel();
+    _deviceAppearTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
+      if (!_usingNullDriver) {
+        _deviceAppearTimer?.cancel();
+        return;
+      }
+      // Проверяем через listPlaybackDevices — надёжнее waveOutGetNumDevs
+      List<PlaybackDevice> devices = [];
+      try { devices = _soloud.listPlaybackDevices(); } catch (_) { return; }
+      if (devices.isEmpty) return; // устройств всё ещё нет
+
+      debugPrint('[SoLoud] Real audio device appeared — switching from NULLDRIVER to MINIAUDIO');
+      _deviceAppearTimer?.cancel();
+      _deviceAppearTimer = null;
+      _usingNullDriver = false;
+
+      // Сохраняем URI текущего трека
+      final uri = _currentSourceUri;
+
+      // Пересоздаём движок с реальным устройством
+      try {
+        _soloud.deinit();
+      } catch (_) {}
+      _isInitialized = false;
+
+      try {
+        await _soloud.init();
+        _isInitialized = true;
+        debugPrint('[SoLoud] Switched to real audio device');
+
+        // Вычисляем реальную позицию: startPos + время в NULLDRIVER.
+        // NULLDRIVER не двигает getPosition() надёжно, поэтому используем часы.
+        Duration resumePos = _cachedPosition;
+        if (_nullDriverResumePosition != null && _nullDriverStartTime != null) {
+          final elapsed = DateTime.now().difference(_nullDriverStartTime!);
+          resumePos = _nullDriverResumePosition! + elapsed;
+          _nullDriverResumePosition = null;
+          _nullDriverStartTime = null;
+        }
+
+        // Возобновляем воспроизведение если был трек.
+        // ВАЖНО: seek() требует активный handle — вызываем ПОСЛЕ play().
+        if (uri != null) {
+          await setSource(uri);
+          await play();
+          if (resumePos > Duration.zero) {
+            await seek(resumePos);
+          }
+          debugPrint('[SoLoud] Resumed from ${resumePos.inSeconds}s');
+        }
+      } catch (e) {
+        debugPrint('[SoLoud] Failed to switch to real device: $e');
+        _usingNullDriver = true;
+        _startDeviceAppearTimer();
+      }
+    });
+  }
+
+
   /// Запустить опрос позиции (каждые 200мс).
   void _startPositionPolling() {
     _positionTimer?.cancel();
@@ -128,6 +225,26 @@ class SoLoudCrossfadeController implements IAudioPlayer {
         _cachedPosition = pos;
         if (!_positionController.isClosed) {
           _positionController.add(pos);
+        }
+
+        // Детектор заморозки: если позиция не меняется 3 сек пока играем —
+        // аудиоустройство было отключено, miniaudio завис. Перезапускаем движок.
+        if (_isPlaying && !_isCrossfading && !_isChangingSource && !_isRecovering && !_usingNullDriver) {
+          if (pos == _lastPositionForStuckDetect) {
+            _stuckTickCount++;
+            if (_stuckTickCount >= _stuckThresholdTicks) {
+              _stuckTickCount = 0;
+              _lastPositionForStuckDetect = null;
+              debugPrint('[SoLoud] Playback stuck detected — audio device likely disconnected, recovering');
+              _recoverAfterDeviceLost();
+            }
+          } else {
+            _stuckTickCount = 0;
+            _lastPositionForStuckDetect = pos;
+          }
+        } else {
+          _stuckTickCount = 0;
+          _lastPositionForStuckDetect = pos;
         }
 
         // Перепроверяем duration если ещё не получена
@@ -156,6 +273,74 @@ class SoLoudCrossfadeController implements IAudioPlayer {
         // Handle может стать невалидным между проверками
       }
     });
+  }
+
+  /// Вызывается когда обнаружена заморозка воспроизведения (устройство отключено).
+  /// Ждёт пока Windows переключится на следующее устройство (до ~4 секунд),
+  /// затем пересоздаёт движок и возобновляет воспроизведение.
+  Future<void> _recoverAfterDeviceLost() async {
+    if (_isRecovering) return;
+    _isRecovering = true;
+    final uri = _currentSourceUri;
+    final resumePosition = _cachedPosition;
+    if (uri == null) { _isRecovering = false; return; }
+
+    // Сбрасываем все хэндлы ДО deinit — после deinit они становятся
+    // невалидными указателями и вызывают шум/краш при использовании
+    _currentHandle = null;
+    _currentSource = null;
+    _nextHandle = null;
+    _nextSource = null;
+    _nextSourceUri = null;
+    _isCrossfading = false;
+    _isChangingSource = false;
+    _isPlaying = false;
+
+    try {
+      _soloud.deinit();
+    } catch (_) {}
+    _isInitialized = false;
+
+    // Даём Windows 600мс переключить дефолтное устройство.
+    // При отключении наушников ОС убирает все устройства на ~300-500мс
+    // перед тем как переключиться на встроенные колонки.
+    // listPlaybackDevices() работает без SoLoud — можно вызвать до init().
+    await Future.delayed(const Duration(milliseconds: 600));
+    List<PlaybackDevice> devices = [];
+    try { devices = _soloud.listPlaybackDevices(); } catch (_) {}
+
+    try {
+      // init() — C++ выберет MINIAUDIO если есть устройство, иначе NULLDRIVER.
+      await _soloud.init();
+      _isInitialized = true;
+      _usingNullDriver = devices.isEmpty;
+
+      if (_usingNullDriver) {
+        // Нет реального устройства — играем тихо в NULLDRIVER.
+        // NULLDRIVER не продвигает getPosition() надёжно, поэтому
+        // сохраняем позицию + время старта. При reconnect вычислим:
+        // actualPos = _nullDriverResumePosition + elapsed.
+        _nullDriverResumePosition = resumePosition;
+        _nullDriverStartTime = DateTime.now();
+        debugPrint('[SoLoud] Recovery: no device — playing silently in NULLDRIVER from ${resumePosition.inSeconds}s');
+        _startDeviceAppearTimer();
+        // ВАЖНО: seek() требует активный handle — вызываем ПОСЛЕ play().
+        await setSource(uri);
+        await play();
+        if (resumePosition > Duration.zero) await seek(resumePosition);
+        _isRecovering = false;
+        return;
+      }
+
+      debugPrint('[SoLoud] Recovery: device found (${devices.firstOrNull?.name}) — resuming from ${resumePosition.inSeconds}s');
+      // ВАЖНО: seek() требует активный handle — вызываем ПОСЛЕ play().
+      await setSource(uri);
+      await play();
+      if (resumePosition > Duration.zero) await seek(resumePosition);
+    } catch (e) {
+      debugPrint('[SoLoud] Recovery failed: $e');
+    }
+    _isRecovering = false;
   }
 
   /// Остановить опрос позиции.
@@ -493,6 +678,7 @@ class SoLoudCrossfadeController implements IAudioPlayer {
   Future<void> dispose() async {
     cancelCrossfade();
     _stopPositionPolling();
+    _deviceAppearTimer?.cancel();
 
     if (_currentHandle != null) {
       try {
