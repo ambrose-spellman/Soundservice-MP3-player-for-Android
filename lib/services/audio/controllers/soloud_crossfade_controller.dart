@@ -87,6 +87,39 @@ class SoLoudCrossfadeController implements IAudioPlayer {
     return false;
   }
 
+  /// Принудительный deinit + сброс всех хэндлов/состояния.
+  /// Вызывается из recoverAfterSystemResume() перед reinit — гарантирует
+  /// чистый старт даже если движок числится живым (mInited=true) после
+  /// долгого сна/hibernate, когда MINIAUDIO бэкенд уже сломан.
+  void forceReinit() {
+    debugPrint('[SoLoud] forceReinit: clearing all state and deiniting engine');
+
+    // Сбрасываем хэндлы ДО deinit — стейл-указатели вызывают шум
+    _currentHandle = null;
+    _nextHandle = null;
+    _currentSource = null;
+    _nextSource = null;
+    _nextSourceUri = null;
+    _isCrossfading = false;
+    _isChangingSource = false;
+    _isPlaying = false;
+    _isPaused = false;
+    _stuckTickCount = 0;
+    _lastPositionForStuckDetect = null;
+    _nullDriverResumePosition = null;
+    _nullDriverStartTime = null;
+
+    _deviceAppearTimer?.cancel();
+    _deviceAppearTimer = null;
+    _usingNullDriver = false;
+    _stopPositionPolling();
+
+    try {
+      _soloud.deinit();
+    } catch (_) {}
+    _isInitialized = false;
+  }
+
   /// Инициализировать SoLoud движок.
   /// Вызывается автоматически при первом использовании.
   /// C++ fallback: если нет аудиоустройства — движок стартует с NULLDRIVER

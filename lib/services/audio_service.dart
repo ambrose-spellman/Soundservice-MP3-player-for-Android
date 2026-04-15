@@ -3624,11 +3624,34 @@ class AudioPlayerService {
       return;
     }
 
-    // Проверяем, реально ли движок погиб — если нет, recovery не нужен
+    // resetInitializationFlag() обнаруживает только полную гибель движка
+    // (когда ОС уничтожает процесс, например при hibernate).
+    // После долгого сна SoLoud.mInited может оставаться true, но MINIAUDIO
+    // бэкенд сломан — тогда resetInitializationFlag() возвращает false.
+    //
+    // Стратегия:
+    //   • Движок "погиб" (mInited=false) → всегда recovery
+    //   • Движок "жив" + плеер играл → stuck detector обработает через 3с
+    //   • Движок "жив" + плеер на паузе → recovery всегда: прерывать нечего,
+    //     но после долгого сна стейл-хэндл/источник нужно пересоздать,
+    //     иначе кнопка play не сработает
     final engineDied = _audioPlayer.resetInitializationFlag();
-    if (!engineDied) {
-      debugPrint('[AudioService] Recovery: engine still alive, no reload needed');
+    final wasPaused = _isPausedByUser;
+
+    if (!engineDied && !wasPaused) {
+      // Плеер играл и движок числится живым — stuck detector обнаружит
+      // заморозку (если MINIAUDIO сломан) и сам сделает recovery через ~3с.
+      debugPrint('[AudioService] Recovery: engine alive, playing — stuck detector will handle if needed');
       return;
+    }
+
+    if (!engineDied && wasPaused) {
+      // Плеер был на паузе и движок "жив". После долгого сна хэндл/источник
+      // могут быть невалидны (MINIAUDIO сбросил устройство), но mInited=true.
+      // forceReinit() ниже сделает deinit+reinit для чистого старта.
+      debugPrint('[AudioService] Recovery: engine alive but paused — forcing reinit to clear stale handle');
+    } else {
+      debugPrint('[AudioService] Recovery: engine died — full recovery');
     }
 
     final track = _currentShuffledTracks[_currentTrackIndex];
@@ -3637,28 +3660,32 @@ class AudioPlayerService {
         track.url;
 
     final savedPosition = _audioPlayer.position ?? Duration.zero;
-    debugPrint('[AudioService] Recovery: reloading source for "${track.title}" at ${savedPosition.inSeconds}s');
+    debugPrint('[AudioService] Recovery: reloading "${track.title}" at ${savedPosition.inSeconds}s (wasPaused=$wasPaused)');
     try {
+      // Принудительный deinit перед reinit — гарантирует чистый старт
+      // даже если движок числился живым (после долгого сна)
+      _audioPlayer.forceReinit();
+
       await _audioPlayer.setSource(trackPath);
       await _audioPlayer.setVolume(_normalVolume);
 
-      if (!_isPausedByUser) {
+      if (!wasPaused) {
         debugPrint('[AudioService] Recovery: resuming playback');
         await _audioPlayer.play();
         _wasPlaying = true;
         if (savedPosition > Duration.zero) {
           await _audioPlayer.seek(savedPosition);
-          debugPrint('[AudioService] Recovery: seeked to saved position ${savedPosition.inSeconds}s');
+          debugPrint('[AudioService] Recovery: seeked to ${savedPosition.inSeconds}s');
         }
       } else {
-        // Хендл создаётся только в play() — запускаем паузованным, seek, затем пауза
+        // Создаём хэндл через play(), перематываем, ставим паузу
         await _audioPlayer.play();
         if (savedPosition > Duration.zero) {
           await _audioPlayer.seek(savedPosition);
-          debugPrint('[AudioService] Recovery: seeked to saved position ${savedPosition.inSeconds}s');
+          debugPrint('[AudioService] Recovery: seeked to ${savedPosition.inSeconds}s');
         }
         await _audioPlayer.pause();
-        debugPrint('[AudioService] Recovery: user had paused — staying paused');
+        debugPrint('[AudioService] Recovery: staying paused at ${savedPosition.inSeconds}s');
       }
     } catch (e) {
       debugPrint('[AudioService] Recovery failed: $e');
