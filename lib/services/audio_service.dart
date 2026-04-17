@@ -117,6 +117,8 @@ class AudioPlayerService {
   set _crossfadeJustCompleted(bool v) => _state.crossfadeJustCompleted = v;
   Timer? get _crossfadeGraceTimer => _state.crossfadeGraceTimer;
   set _crossfadeGraceTimer(Timer? v) => _state.crossfadeGraceTimer = v;
+  Timer? get _navigationWatchdogTimer => _state.navigationWatchdogTimer;
+  set _navigationWatchdogTimer(Timer? v) => _state.navigationWatchdogTimer = v;
   bool get _nextTrackPreloaded => _state.nextTrackPreloaded;
   set _nextTrackPreloaded(bool v) => _state.nextTrackPreloaded = v;
   bool get _nextTrackDownloading => _state.nextTrackDownloading;
@@ -1696,6 +1698,7 @@ class AudioPlayerService {
     }
 
     _isNavigating = true;
+    _startNavWatchdog(const Duration(seconds: 20)); // crossfade до 6с + запас
     // Отменяем completion guard timer — crossfade сам обработает переключение трека
     _completionGuardTimer?.cancel();
     _completionGuardTimer = null;
@@ -1781,6 +1784,8 @@ class AudioPlayerService {
       _nextTrackPreloaded = false;
       _nextTrackDownloading = false;
       _isNavigating = false;
+      _navigationWatchdogTimer?.cancel();
+      _navigationWatchdogTimer = null;
     }
   }
 
@@ -2650,6 +2655,7 @@ class AudioPlayerService {
 
     // Устанавливаем флаг навигации
     _isNavigating = true;
+    _startNavWatchdog();
     try {
       // ВАЖНО: Синхронизируем индекс трека перед переключением
       // Это особенно важно после восстановления интернета и обновления мега-плейлиста
@@ -2989,12 +2995,30 @@ class AudioPlayerService {
         '[AudioService] History AFTER next: $_playedTracksHistory (len ${_playedTracksHistory.length}), position=$_historyPosition, currentIndex=$_currentTrackIndex',
       );
       _isNavigating = false;
+      _navigationWatchdogTimer?.cancel();
+      _navigationWatchdogTimer = null;
     }
   }
 
   // Сброс флага навигации (алиас для обратной совместимости)
   void _finishPreviousNavigation() {
     _isNavigating = false;
+    _navigationWatchdogTimer?.cancel();
+    _navigationWatchdogTimer = null;
+  }
+
+  /// Watchdog: если _isNavigating завис дольше [timeout] — сбрасываем принудительно.
+  /// Страхует от незакрытых code path (exception до finally, race condition и т.д.)
+  void _startNavWatchdog([Duration timeout = const Duration(seconds: 15)]) {
+    _navigationWatchdogTimer?.cancel();
+    _navigationWatchdogTimer = Timer(timeout, () {
+      if (_isNavigating) {
+        debugPrint('[AudioService] ⚠️ Navigation watchdog: _isNavigating stuck for ${timeout.inSeconds}s — force reset');
+        _isNavigating = false;
+        _autoCrossfadeTriggered = false;
+        _navigationWatchdogTimer = null;
+      }
+    });
   }
 
   // Перезапуск текущего трека с начала
@@ -3090,6 +3114,7 @@ class AudioPlayerService {
     }
 
     _isNavigating = true;
+    _startNavWatchdog();
     try {
       // Используем !_isPausedByUser вместо _audioPlayer.playing:
       // при быстрых повторных нажатиях _audioPlayer.playing = false

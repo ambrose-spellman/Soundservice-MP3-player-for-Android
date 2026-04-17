@@ -35,6 +35,8 @@ class AudioServiceState {
   bool isNavigating = false;
   bool isRefiltering = false;
   bool isAddingToBlacklist = false;
+  // Watchdog: автоматически сбрасывает isNavigating если он завис > 15с
+  Timer? navigationWatchdogTimer;
 
   // ── Volume ──
   double normalVolume = 1.0;
