@@ -3113,6 +3113,28 @@ class AudioPlayerService {
       }
     }
 
+    // Защита от множественных одновременных вызовов (аналогично next())
+    if (_isNavigating) {
+      debugPrint(
+        '[AudioService] Previous navigation already in progress, will retry after current navigation',
+      );
+      int waitAttempts = 0;
+      const int maxWaitAttempts = 60; // 60 * 50мс = 3 секунды
+      while (_isNavigating && waitAttempts < maxWaitAttempts) {
+        await Future.delayed(const Duration(milliseconds: 50));
+        waitAttempts++;
+      }
+      if (_isNavigating) {
+        debugPrint(
+          '[AudioService] Previous navigation still in progress after ${waitAttempts * 50}ms, skipping re-entry',
+        );
+        return;
+      }
+      debugPrint(
+        '[AudioService] Navigation completed after waiting ${waitAttempts * 50}ms, continuing previous() call',
+      );
+    }
+
     _isNavigating = true;
     _startNavWatchdog();
     try {
@@ -3257,7 +3279,9 @@ class AudioPlayerService {
           if (_currentPlaylist != null && _currentShuffledTracks.isNotEmpty) {
             onPlaylistReady?.call();
           }
-          _finishPreviousNavigation();
+          // НЕ сбрасываем _isNavigating здесь — оставляем до конца загрузки аудио,
+          // иначе повторный вызов previous() успеет вклиниться до setSource() и
+          // два concurrent stop()/setSource() сломают SoLoud (race condition).
 
           // Отдаём управление event loop — Flutter рендерит фрейм с новым треком
           // (SoLoud stop/setSource — FFI, блокируют Dart isolate; без этого UI фриз на десктопе)

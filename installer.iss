@@ -72,7 +72,18 @@ Source: "vc_redist.x64.exe"; DestDir: "{app}"; DestName: "VC_redist.x64.exe"; Fl
 Type: filesandordirs; Name: "{app}"
 
 [UninstallRun]
-; Remove desktop shortcut created programmatically via PowerShell (createDesktopShortcut)
+; 1. Завершаем процесс плеера перед удалением файлов
+; Без этого Windows блокирует удаление exe и папка остаётся после удаления программы
+Filename: "taskkill.exe"; Parameters: "/f /im {#MyAppExeName}"; \
+  Flags: runhidden; RunOnceId: "KillSoundService"
+Filename: "taskkill.exe"; Parameters: "/f /im music_player_v3.exe"; \
+  Flags: runhidden; RunOnceId: "KillLegacyProcess"
+
+; 2. Пауза чтобы ОС освободила файловые дескрипторы после завершения процесса
+Filename: "cmd.exe"; Parameters: "/c ping -n 2 127.0.0.1 > nul"; \
+  Flags: runhidden; RunOnceId: "WaitForProcessExit"
+
+; 3. Remove desktop shortcut created programmatically via PowerShell (createDesktopShortcut)
 ; The [Icons] shortcut is removed automatically, but the PowerShell one may be at a different path
 Filename: "powershell.exe"; \
   Parameters: "-Command ""Remove-Item -Path '$env:USERPROFILE\Desktop\Sound Service.lnk' -ErrorAction SilentlyContinue"""; \
