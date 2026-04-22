@@ -177,10 +177,14 @@ class ScheduleService extends ChangeNotifier {
   // Отслеживание состояния интернета
   bool _isOnline = true;
   bool _wasDownloadingWhenOffline = false;
+  // Дебаунс на connectivity events — при флапе не реагируем на каждое событие
+  Timer? _connectivityDebounceTimer;
 
   // ========== МЕГА-ПЛЕЙЛИСТ ==========
   // Единый плейлист, содержащий треки из всех активных плейлистов
   List<Track> _megaPlaylistTracks = [];
+  // Мьютекс: предотвращает параллельные вызовы _updateMegaPlaylist при флапе интернета
+  bool _isUpdatingMegaPlaylist = false;
   // Отложенный новый мега-плейлист (устанавливается после завершения текущего трека)
   Playlist? _pendingNewPlaylist;
   List<Playlist>? _pendingNewActivePlaylists;
@@ -639,12 +643,21 @@ class ScheduleService extends ChangeNotifier {
 
   /// Обновляет мега-плейлист (добавляет новые треки, убирает старые)
   Future<void> _updateMegaPlaylist() async {
-
     // ВАЖНО: В офлайне НЕ обновляем мега-плейлист, чтобы не нарушить текущее воспроизведение
     // Мега-плейлист остается с текущими скачанными треками из кеша
     if (!_isOnline) {
       return;
     }
+
+    // Мьютекс: при флапе интернета несколько вызовов могут прийти параллельно.
+    // Каждый пересобирает _currentShuffledTracks и смещает _currentTrackIndex —
+    // это приводит к зависанию плеера. Пропускаем если уже идёт обновление.
+    if (_isUpdatingMegaPlaylist) {
+      debugPrint('[ScheduleService] _updateMegaPlaylist skipped — already updating');
+      return;
+    }
+    _isUpdatingMegaPlaylist = true;
+    try {
 
     final now = getNowSynced();
     final activePlaylists = getAllActivePlaylists(now);
@@ -1092,6 +1105,9 @@ class ScheduleService extends ChangeNotifier {
     // ВАЖНО: Уведомляем UI об обновлении мега-плейлиста
     // чтобы кнопка черного списка обновилась при изменении количества треков
     notifyListeners();
+    } finally {
+      _isUpdatingMegaPlaylist = false;
+    }
   }
 
   /// Сравнивает два списка треков
@@ -1380,6 +1396,11 @@ class ScheduleService extends ChangeNotifier {
     _connectivitySubscription = Connectivity().onConnectivityChanged.listen((
       List<ConnectivityResult> results,
     ) {
+      // Дебаунс 2с: при флапе интернета события приходят пачками (5-10 за секунду).
+      // Без дебаунса каждое offline→online запускает _updateMegaPlaylist в фоне,
+      // что конкурирует с воспроизведением. Обрабатываем только стабильное конечное состояние.
+      _connectivityDebounceTimer?.cancel();
+      _connectivityDebounceTimer = Timer(const Duration(seconds: 2), () {
       final wasOnline = _isOnline;
       _isOnline = !results.contains(ConnectivityResult.none);
 
@@ -1464,6 +1485,7 @@ class ScheduleService extends ChangeNotifier {
 
         _notificationController.add('internet_lost');
       }
+      }); // end debounce timer
     });
   }
 
@@ -3926,6 +3948,7 @@ class ScheduleService extends ChangeNotifier {
     _audioService.dispose();
     _playerStateSubscription?.cancel();
     _connectivitySubscription?.cancel();
+    _connectivityDebounceTimer?.cancel();
     super.dispose();
   }
 
@@ -4057,8 +4080,9 @@ class ScheduleService extends ChangeNotifier {
     _cacheStatusTimer?.cancel();
     _playlistCheckTimer?.cancel();
 
-    // Отменяем подписку на connectivity
+    // Отменяем подписку на connectivity и дебаунс таймер
     _connectivitySubscription?.cancel();
+    _connectivityDebounceTimer?.cancel();
 
     // ВАЖНО: Останавливаем аудиосервис АСИНХРОННО и ждем завершения
     debugPrint('[ScheduleService] Stopping audio service...');
