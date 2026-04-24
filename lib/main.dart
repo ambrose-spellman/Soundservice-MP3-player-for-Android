@@ -1,4 +1,5 @@
 ﻿import 'dart:io';
+import 'package:flutter/foundation.dart' as foundation;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -10,6 +11,7 @@ import 'screens/navigation_panel.dart';
 import 'widgets/splash_screen.dart';
 import 'widgets/onboarding_loading_screen.dart';
 import 'widgets/loading_skeleton.dart';
+import 'services/log_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -18,6 +20,21 @@ void main() async {
   if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
+  }
+
+  // Инициализируем лог-сервис до перехвата debugPrint
+  if (Platform.isWindows) {
+    await AppLogger.init();
+
+    // Перехватываем глобальный debugPrint — все сообщения из любого сервиса
+    // автоматически попадают в лог-файл. Пользователи могут прислать файл.
+    final origPrint = foundation.debugPrint;
+    foundation.debugPrint = (String? message, {int? wrapWidth}) {
+      if (message != null && message.isNotEmpty) {
+        AppLogger.log(message);
+      }
+      origPrint(message, wrapWidth: wrapWidth);
+    };
   }
 
   print('🚀 MAIN FUNCTION CALLED - APP STARTING');

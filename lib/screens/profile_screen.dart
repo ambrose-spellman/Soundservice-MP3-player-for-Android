@@ -1,8 +1,10 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../constants/colors.dart';
 import '../providers/app_provider.dart';
+import '../services/log_service.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 
 class ProfileScreen extends StatefulWidget {
@@ -70,6 +72,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 // Автозапуск (только Android — для ТВ-приставок)
                 if (Platform.isAndroid) ...[
                   _buildAndroidAutostartSection(provider),
+                  const SizedBox(height: 24),
+                ],
+
+                // Логи (только Windows)
+                if (Platform.isWindows) ...[
+                  _buildLogsSection(),
                   const SizedBox(height: 24),
                 ],
 
@@ -325,6 +333,124 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   await provider.disableAndroidAutostart();
                 }
               },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLogsSection() {
+    final logsPath = AppLogger.logsPath;
+    return Container(
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Row(
+              children: [
+                Icon(Icons.article_outlined, color: AppColors.textSecondary, size: 24),
+                SizedBox(width: 16),
+                Text(
+                  'Логи приложения',
+                  style: TextStyle(
+                    color: AppColors.textPrimary,
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Если плеер завис или ведёт себя странно — пришлите лог-файл в поддержку.',
+              style: const TextStyle(color: AppColors.textSecondary, fontSize: 13),
+            ),
+            const SizedBox(height: 12),
+            // Путь к папке
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: AppColors.primaryBackground,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      logsPath.isEmpty ? 'Логи не инициализированы' : logsPath,
+                      style: const TextStyle(
+                        color: AppColors.textSecondary,
+                        fontSize: 12,
+                        fontFamily: 'monospace',
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (logsPath.isNotEmpty)
+                    IconButton(
+                      icon: const Icon(Icons.copy, color: AppColors.textSecondary, size: 18),
+                      tooltip: 'Скопировать путь',
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: logsPath));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Путь скопирован в буфер'),
+                            duration: Duration(seconds: 2),
+                          ),
+                        );
+                      },
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    icon: const Icon(Icons.folder_open, size: 18),
+                    label: const Text('Открыть папку'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.textPrimary,
+                      side: const BorderSide(color: AppColors.textSecondary),
+                    ),
+                    onPressed: logsPath.isEmpty
+                        ? null
+                        : () async {
+                            try {
+                              AppLogger.flush();
+                              await Process.run('explorer', [logsPath]);
+                            } catch (_) {}
+                          },
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    icon: const Icon(Icons.save_alt, size: 18),
+                    label: const Text('Сохранить сейчас'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.textPrimary,
+                      side: const BorderSide(color: AppColors.textSecondary),
+                    ),
+                    onPressed: () {
+                      AppLogger.flush();
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Лог сохранён'),
+                          duration: Duration(seconds: 2),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
             ),
           ],
         ),
