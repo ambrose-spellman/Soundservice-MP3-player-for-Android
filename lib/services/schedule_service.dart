@@ -180,6 +180,11 @@ class ScheduleService extends ChangeNotifier {
   // Дебаунс на connectivity events — при флапе не реагируем на каждое событие
   Timer? _connectivityDebounceTimer;
 
+  // Качество соединения: если сервер отвечает дольше 5с — считаем "слабым"
+  // и пропускаем пересборку мегаплейлиста (играем из кеша).
+  static const Duration _connectionQualityTimeout = Duration(seconds: 5);
+  bool _connectionIsGoodEnough = true;
+
   // ========== МЕГА-ПЛЕЙЛИСТ ==========
   // Единый плейлист, содержащий треки из всех активных плейлистов
   List<Track> _megaPlaylistTracks = [];
@@ -656,6 +661,14 @@ class ScheduleService extends ChangeNotifier {
       debugPrint('[ScheduleService] _updateMegaPlaylist skipped — already updating');
       return;
     }
+
+    // Качество сети: если соединение слабое — не пересобираем мегаплейлист.
+    // Сервер может отвечать медленно или с ошибкой — лучше играть из кеша.
+    if (!_connectionIsGoodEnough) {
+      debugPrint('[ScheduleService] _updateMegaPlaylist skipped — connection too slow, playing from cache');
+      return;
+    }
+
     _isUpdatingMegaPlaylist = true;
     try {
 
@@ -1124,6 +1137,34 @@ class ScheduleService extends ChangeNotifier {
   bool _setsEqual<T>(Set<T> set1, Set<T> set2) {
     if (set1.length != set2.length) return false;
     return set1.containsAll(set2) && set2.containsAll(set1);
+  }
+
+  /// Проверяет качество соединения: делает HEAD-запрос к серверу с коротким таймаутом.
+  /// Если сервер не ответил за [_connectionQualityTimeout] — считаем соединение слабым.
+  /// Результат сохраняется в [_connectionIsGoodEnough] и возвращается.
+  /// При слабом соединении мегаплейлист не пересобирается — играем из кеша.
+  Future<bool> _checkConnectionQuality() async {
+    if (!_isOnline) {
+      _connectionIsGoodEnough = false;
+      return false;
+    }
+    try {
+      final sw = Stopwatch()..start();
+      await _apiService.getSettings().timeout(
+        _connectionQualityTimeout,
+        onTimeout: () => null,
+      );
+      sw.stop();
+      final good = sw.elapsed < _connectionQualityTimeout;
+      _connectionIsGoodEnough = good;
+      debugPrint(
+        '[ScheduleService] Connection quality: ${sw.elapsed.inMilliseconds}ms → ${good ? "good" : "slow (skip mega rebuild)"}',
+      );
+      return good;
+    } catch (_) {
+      _connectionIsGoodEnough = false;
+      return false;
+    }
   }
 
   /// Запускает периодическое обновление мега-плейлиста
@@ -1879,6 +1920,9 @@ class ScheduleService extends ChangeNotifier {
       return;
     }
 
+    // Проверяем качество соединения. getSettings() уже делает реальный запрос →
+    // используем его как ping. Если медленно — пропускаем обновление с сервера,
+    // играем из кеша. Это также покрывает проверку токена (401 → auto-logout).
     debugPrint('[ScheduleService] ===== PERIODIC PLAYLIST CHECK STARTED =====');
     debugPrint(
       '[ScheduleService] Current playlists count: ${_playlists.length}',
@@ -1886,13 +1930,22 @@ class ScheduleService extends ChangeNotifier {
     debugPrint('[ScheduleService] Auth code: ${_authCode!.substring(0, 3)}***');
 
     try {
-      // Проверяем валидность токена через endpoint, работающий ТОЛЬКО по X-Auth-Token (без ?code=).
-      // Если другое устройство вошло и сервер инвалидировал наш токен — получим 401 → auto-logout.
+      // Проверяем качество соединения И валидность токена одним запросом.
+      // Если сервер отвечает медленно — продолжаем с кешем, мегаплейлист не трогаем.
       try {
-        await _apiService.getSettings();
+        final connectionGood = await _checkConnectionQuality();
+        if (!connectionGood) {
+          debugPrint(
+            '[ScheduleService] Connection too slow — skipping server update, keeping cache',
+          );
+          if (_playlists.isNotEmpty) {
+            await _checkLocalScheduleOnly();
+          }
+          return;
+        }
       } on UnauthorizedException {
         debugPrint('[ScheduleService] Token invalidated (another device logged in?) — logging out');
-        rethrow; // пробрасываем UnauthorizedException наверх → auto-logout
+        rethrow;
       } catch (_) {
         // Сетевая ошибка — не критично, продолжаем
       }
@@ -1963,12 +2016,26 @@ class ScheduleService extends ChangeNotifier {
       return;
     }
 
-    // Появился активный плейлист, а плеер остановлен — запускаем
+    // Появился активный плейлист, а плеер остановлен — запускаем только если
+    // есть хотя бы 1 трек в кеше. Без кеша в офлайне запуск бессмысленен.
     if (active.isNotEmpty && !isPlaying && _currentActivePlaylist == null) {
-      debugPrint('[ScheduleService] (offline) New active playlist by schedule, starting playback');
-      await _switchToPlaylist(active.first);
-      notifyListeners();
+      final hasCached = await _hasAnyCachedTracksForPlaylist(active.first);
+      if (hasCached) {
+        debugPrint('[ScheduleService] (offline) New active playlist by schedule, starting playback from cache');
+        await _switchToPlaylist(active.first);
+        notifyListeners();
+      } else {
+        debugPrint('[ScheduleService] (offline) Active playlist found but no cached tracks — skipping autoplay');
+      }
     }
+  }
+
+  /// Возвращает true если у плейлиста есть хотя бы 1 трек в локальном кеше.
+  Future<bool> _hasAnyCachedTracksForPlaylist(Playlist playlist) async {
+    for (final track in playlist.tracks) {
+      if (await _cacheService.isTrackCached(track.id)) return true;
+    }
+    return false;
   }
 
   /// Обновление плейлистов с сервера (для периодической проверки)
@@ -2303,7 +2370,12 @@ class ScheduleService extends ChangeNotifier {
                 // Автоматически запускаем воспроизведение только если пользователь
                 // не поставил на паузу явно. Намерение паузы уважается при любом
                 // обновлении расписания с сервера.
-                if (!_audioService.playing &&
+                // ВАЖНО: playing=false бывает кратко во время кроссфейда/setSource/буферизации.
+                // Добавляем проверку currentTrack чтобы не запускать play() если трек уже идёт.
+                final isActuallyIdle = !_audioService.playing &&
+                    !_audioService.isCrossfading &&
+                    (_audioService.currentTrack == null || _audioService.isPausedByUser);
+                if (isActuallyIdle &&
                     !_audioService.isPausedByUser &&
                     _megaPlaylistTracks.length >= 2) {
                   debugPrint(

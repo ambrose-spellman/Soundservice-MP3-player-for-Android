@@ -275,12 +275,11 @@ class TrackSourceResolver {
 
     debugPrint('[AudioService] Обновляем список скачанных треков...');
 
-    if (_state.audioPlayer.playing || _state.wasPlaying) {
-      debugPrint(
-        '[AudioService] Skipping playlist refresh during playback to avoid track switching',
-      );
-      return;
-    }
+    // Во время воспроизведения НЕ пропускаем полностью — разрешаем ДОБАВЛЯТЬ новые треки.
+    // Запрет был нужен чтобы не перестраивать порядок (и не сбивать currentTrackIndex),
+    // но добавление новых треков в конец безопасно и полезно при слабом интернете:
+    // треки скачиваются постепенно и должны сразу попадать в ротацию.
+    final isPlaying = _state.audioPlayer.playing || _state.wasPlaying;
 
     List<Track> originalTracks;
     if (_state.onGetOriginalPlaylist != null) {
@@ -299,11 +298,17 @@ class TrackSourceResolver {
       }
     }
 
-    if (newDownloadedTracks.length > _state.currentPlaylist!.tracks.length) {
+    final existingTrackIds = _state.currentShuffledTracks.map((t) => t.id).toSet();
+    final newTracks = newDownloadedTracks
+        .where((track) => !existingTrackIds.contains(track.id))
+        .toList();
+
+    if (newTracks.isNotEmpty) {
       debugPrint(
-        '[AudioService] Найдены новые скачанные треки: ${newDownloadedTracks.length} vs ${_state.currentPlaylist!.tracks.length}',
+        '[AudioService] Найдены новые скачанные треки: ${newTracks.length} новых, всего=${newDownloadedTracks.length}',
       );
 
+      // Обновляем плейлист независимо от состояния воспроизведения
       final updatedPlaylist = Playlist(
         id: _state.currentPlaylist!.id,
         name: _state.currentPlaylist!.name,
@@ -314,25 +319,22 @@ class TrackSourceResolver {
         endDate: _state.currentPlaylist!.endDate,
         tracks: newDownloadedTracks,
       );
-
       _state.currentPlaylist = updatedPlaylist;
 
-      final existingTrackIds = _state.currentShuffledTracks.map((t) => t.id).toSet();
-      final newTracks = newDownloadedTracks
-          .where((track) => !existingTrackIds.contains(track.id))
-          .toList();
-
-      if (newTracks.isNotEmpty) {
-        _state.currentShuffledTracks.addAll(newTracks);
-        debugPrint(
-          '[AudioService] Добавлено ${newTracks.length} новых треков в существующий порядок',
-        );
-      }
-
+      // Добавляем новые треки в конец — безопасно при воспроизведении:
+      // не меняем порядок существующих треков, не сбиваем currentTrackIndex.
+      _state.currentShuffledTracks.addAll(newTracks);
       debugPrint(
-        '[AudioService] Плейлист обновлен с ${newDownloadedTracks.length} скачанными треками (порядок сохранен)',
+        '[AudioService] Добавлено ${newTracks.length} новых треков в конец (isPlaying=$isPlaying)',
       );
+    } else {
+      debugPrint('[AudioService] Новых скачанных треков нет');
     }
-    await syncWithPlayer();
+
+    // syncWithPlayer обновляет currentTrackIndex — только если не играем,
+    // чтобы не сбить индекс во время воспроизведения.
+    if (!isPlaying) {
+      await syncWithPlayer();
+    }
   }
 }
