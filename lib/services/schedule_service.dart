@@ -1667,15 +1667,28 @@ class ScheduleService extends ChangeNotifier {
       '[ScheduleService] Cleared old playlists and data for new account',
     );
 
+    // Cache-first: загружаем кеш мгновенно.
+    // Если кеш есть — стартуем немедленно, API обновится через плановый таймер.
+    // Если кеша нет (первый запуск) — ждём API с коротким таймаутом 10 сек.
+    await _loadPlaylistsFromCache();
+    final hasCache = _playlists.isNotEmpty;
+    debugPrint('[ScheduleService] Cache-first: hasCache=$hasCache (${_playlists.length} playlists)');
+
     try {
-      // Загружаем плейлисты из API
-      await _loadPlaylistsFromApi();
+      if (hasCache) {
+        // Кеш есть — плейлисты уже в _playlists. API обновится через _playlistCheckTimer.
+        debugPrint('[ScheduleService] Cache-first: using cached playlists, skipping blocking API call');
+      } else {
+        // Кеша нет — ждём API. Таймаут 10 сек вместо 30 сек (Dio default).
+        debugPrint('[ScheduleService] No cache: waiting for API (max 10s)');
+        await _loadPlaylistsFromApi().timeout(const Duration(seconds: 10));
+      }
 
       // ВАЖНО: Уведомляем о загрузке плейлистов СРАЗУ (для скрытия splash screen)
       // до всех других операций, которые могут занять время
       onPlaylistsLoaded?.call();
       debugPrint(
-        '[ScheduleService] Playlists loaded, callback executed for splash screen',
+        '[ScheduleService] Playlists ready, callback executed for splash screen',
       );
 
       // Запускаем таймеры (быстрая операция)
@@ -1683,10 +1696,13 @@ class ScheduleService extends ChangeNotifier {
       _startSyncTimer();
       _startPlaylistCheckTimer();
 
-      // Загружаем настройки воспроизведения (song_is_random) и сразу применяем
+      // Загружаем настройки воспроизведения (song_is_random) и сразу применяем.
+      // Таймаут 5 сек — некритичная настройка, при слабом интернете используем дефолт.
       if (_authCode != null) {
         try {
-          final setting = await _apiService.getSongIsRandomSetting(_authCode!);
+          final setting = await _apiService
+              .getSongIsRandomSetting(_authCode!)
+              .timeout(const Duration(seconds: 5), onTimeout: () => null);
           if (setting != null) {
             await _applySongRandomSetting(
               setting,
