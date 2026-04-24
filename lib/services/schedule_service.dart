@@ -2075,37 +2075,29 @@ class ScheduleService extends ChangeNotifier {
 
       // ОБРАБОТКА ПУСТЫХ ПЛЕЙЛИСТОВ
       if (newPlaylists.isEmpty) {
-        debugPrint(
-          '[ScheduleService] No playlists returned from server - this could be normal (user has no playlists) or due to invalid auth code',
-        );
-
-        // Проверяем, были ли плейлисты раньше
         final hadPlaylistsBefore = _playlists.isNotEmpty;
 
-        // Останавливаем воспроизведение
-        await _audioService.stop();
-
-        // Очищаем плейлисты
-        _playlists = [];
-        _currentActivePlaylist = null;
-
-        // Сохраняем пустой кеш
-        await _cacheService.cachePlaylists(_playlists);
-
-        // Если раньше были плейлисты, а теперь их нет - это подозрительно
-        // Но мы НЕ делаем автоматический logout, так как это может быть нормальная ситуация
         if (hadPlaylistsBefore) {
+          // Сервер вернул пустой список, но раньше плейлисты были.
+          // Это чаще всего временный глюк сервера (500, таймаут ответа, CDN сбой).
+          // НЕ останавливаем плеер и НЕ стираем кеш — продолжаем играть из кеша.
+          // При следующем тике (через 1 мин) сервер, скорее всего, вернёт нормальный ответ.
           debugPrint(
-            '[ScheduleService] Previously had playlists, now empty - this might indicate auth code invalidation, but we will not auto-logout to avoid false positives',
+            '[ScheduleService] Server returned empty playlists but we had ${_playlists.length} before — treating as server glitch, keeping cache and playback',
           );
-          // Просто уведомляем о том, что плейлисты стали пустыми
-          // Автоматический logout произойдет только при явной ошибке авторизации (401/403/404 или "Unauthorized" в ответе)
           _notificationController.add('playlists_empty');
-        } else {
-          // Уведомляем о том, что плейлисты пустые
-          _notificationController.add('playlists_empty');
+          return; // ранний выход без stop() и без сброса кеша
         }
 
+        // Плейлистов не было и сейчас нет — это нормальная ситуация (новый аккаунт).
+        debugPrint(
+          '[ScheduleService] No playlists returned from server and none cached — stopping',
+        );
+        await _audioService.stop();
+        _playlists = [];
+        _currentActivePlaylist = null;
+        await _cacheService.cachePlaylists(_playlists);
+        _notificationController.add('playlists_empty');
         notifyListeners();
         return;
       }
