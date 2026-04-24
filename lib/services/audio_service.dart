@@ -1139,6 +1139,16 @@ class AudioPlayerService {
     // ВАЖНО: Не обновляем треки во время воспроизведения, чтобы не прервать пользователя
     // Если плеер уже играет, пропускаем обновление или делаем его безопасно
     if (_audioPlayer.playing || _wasPlaying) {
+      // Во время навигации/кроссфейда пропускаем весь update целиком.
+      // Если обновить _currentShuffledTracks пока _isNavigating=true, индекс не
+      // синхронизируется (sync пропускается ниже) — индекс начинает «гулять»
+      // по новому списку. За 3 дня это приводит к непредсказуемому поведению.
+      // Следующий тик таймера (1 мин) применит обновление после завершения навигации.
+      if (_isNavigating) {
+        debugPrint('[AudioService] Skipping setShuffledTracks during navigation — will apply on next timer tick');
+        return;
+      }
+
       debugPrint(
         '[AudioService] Player is playing, updating tracks list safely without interrupting playback',
       );
@@ -1196,14 +1206,7 @@ class AudioPlayerService {
 
       _currentShuffledTracks = updatedTracks;
 
-      // ВАЖНО: Всегда синхронизируем индекс после обновления списка треков
-      // Это критично для корректного переключения после восстановления интернета
-      // НО: пропускаем sync во время навигации — just_audio ещё играет старый трек,
-      // sync "исправит" индекс на него и вызовет ложный Track changed в UI.
-      if (_isNavigating) {
-        debugPrint('[AudioService] Skipping index sync during navigation to avoid spurious track change');
-        return;
-      }
+      // Синхронизируем индекс: _isNavigating=false гарантирован проверкой выше.
       final sourceUri = _audioPlayer.currentSourceUri;
       final normalizedPlaying = sourceUri != null && sourceUri.isNotEmpty
           ? _normalizePath(sourceUri)
@@ -3657,6 +3660,8 @@ class AudioPlayerService {
 
     // Сбрасываем флаги которые могли застрять из-за прерывания сном.
     // (finally-блоки кроссфейда/навигации не успевают выполниться при sleep)
+    _navigationWatchdogTimer?.cancel(); // отменяем watchdog ДО сброса _isNavigating
+    _navigationWatchdogTimer = null;    // чтобы он не сработал после пробуждения
     _isNavigating = false;
     _crossfadeJustCompleted = false;
     _crossfadeGraceTimer?.cancel();
