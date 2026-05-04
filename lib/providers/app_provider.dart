@@ -804,10 +804,13 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
 
     // 2. Загружаем blacklist + NTP (параллельно с показом splash)
     await _loadBlacklistAndSyncTime();
+    debugPrint('[AppProvider] NTP+blacklist done, reading prefs...');
 
     // 4. Проверяем сохранённый код и токен
     final prefs = await SharedPreferences.getInstance();
+    debugPrint('[AppProvider] SharedPreferences ready');
     final savedCode = prefs.getString('auth_code');
+    debugPrint('[AppProvider] savedCode=${savedCode != null ? "present" : "null"}');
 
     // Загружаем сохранённые данные организации
     _pointName = prefs.getString('point_name');
@@ -830,6 +833,7 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       _scheduleService.apiService.setToken(savedToken);
       debugPrint('[AppProvider] Restored auth token from prefs');
     }
+    debugPrint('[AppProvider] Prefs read done, token=${savedToken != null ? "present" : "null"}');
 
     if (savedCode == null) {
       // Первый запуск без кода — показываем splash минимум 1.5с для брендинга

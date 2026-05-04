@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart' as foundation;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'providers/app_provider.dart';
 import 'constants/colors.dart';
@@ -37,7 +38,11 @@ void main() async {
     };
   }
 
-  print('🚀 MAIN FUNCTION CALLED - APP STARTING');
+  // Pre-warm SharedPreferences singleton — на Atom+eMMC первый вызов может
+  // занимать секунды (path_provider → SHGetKnownFolderPath → файл на eMMC).
+  // После этого вызова getInstance() в AppProvider возвращает кеш мгновенно.
+  await SharedPreferences.getInstance();
+
   runApp(const MusicPlayerApp());
 }
 
@@ -46,10 +51,8 @@ class MusicPlayerApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    print('🏗️ MusicPlayerApp BUILD CALLED');
     return ChangeNotifierProvider(
       create: (context) {
-        print('🏗️ Creating AppProvider...');
         return AppProvider()..initialize();
       },
       child: MaterialApp(
