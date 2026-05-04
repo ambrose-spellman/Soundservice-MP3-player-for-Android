@@ -228,18 +228,38 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     super.dispose();
   }
 
+  DateTime? _backgroundedAt;
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      _backgroundedAt = DateTime.now();
+    } else if (state == AppLifecycleState.resumed) {
       _onSystemResumed();
     }
   }
 
   void _onSystemResumed() {
-    debugPrint('[AppProvider] System resumed (wake/unlock) — recovering player');
     if (_currentScreen != AppScreen.player) return;
+
+    final backgroundSec = _backgroundedAt != null
+        ? DateTime.now().difference(_backgroundedAt!).inSeconds
+        : 999;
+    _backgroundedAt = null;
+
+    // Краткое открытие (< 15с) — уведомление, переключение приложений, etc.
+    // Пересборка движка не нужна, это только мешает воспроизведению.
+    if (backgroundSec < 15) {
+      debugPrint('[AppProvider] System resumed after ${backgroundSec}s — skipping engine recovery (brief)');
+      _scheduleService.syncNtpTime().catchError(
+        (e) => debugPrint('[AppProvider] NTP re-sync after resume failed: $e'),
+      );
+      return;
+    }
+
+    debugPrint('[AppProvider] System resumed after ${backgroundSec}s — recovering player');
     _scheduleService.audioService.recoverAfterSystemResume();
-    // Пересинхронизируем NTP в фоне
     _scheduleService.syncNtpTime().catchError(
       (e) => debugPrint('[AppProvider] NTP re-sync after resume failed: $e'),
     );
@@ -796,9 +816,6 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       await _loadAndroidAutostart();
     }
 
-    // 3. Показываем splash минимум 1.5 секунды для брендинга
-    await Future.delayed(const Duration(milliseconds: 1500));
-
     // 4. Проверяем сохранённый код и токен
     final prefs = await SharedPreferences.getInstance();
     final savedCode = prefs.getString('auth_code');
@@ -813,6 +830,11 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       _authManager.token = savedToken;
       _scheduleService.apiService.setToken(savedToken);
       debugPrint('[AppProvider] Restored auth token from prefs');
+    }
+
+    if (savedCode == null) {
+      // Первый запуск без кода — показываем splash минимум 1.5с для брендинга
+      await Future.delayed(const Duration(milliseconds: 1500));
     }
 
     if (savedCode != null) {
@@ -910,11 +932,15 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     try {
       debugPrint('[AppProvider] _initializeApp started (isSavedCode: $isSavedCode)');
 
-      // 1. Показать экран загрузки
-      _currentScreen = AppScreen.loading;
-      _currentLoadingStage = LoadingStage.checkingPlaylists;
-      _isInitialLoading = true;
-      notifyListeners();
+      // 1. Показать экран загрузки.
+      // При перезапуске с сохранённым кодом (isSavedCode=true) оставляем splash — загрузка
+      // из кеша занимает 1-2с, loading screen при этом выглядит как лишний шаг для пользователя.
+      if (!isSavedCode) {
+        _currentScreen = AppScreen.loading;
+        _currentLoadingStage = LoadingStage.checkingPlaylists;
+        _isInitialLoading = true;
+        notifyListeners();
+      }
 
       // 2. Инициализировать ScheduleService
       final success = await _scheduleService.initialize(
@@ -1529,12 +1555,17 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
   bool get autostartEnabled => _autostartEnabled;
 
   /// Проверяет, включён ли автозапуск (читает реестр напрямую).
+  // Таймаут для всех операций с реестром Windows.
+  // Process.runSync блокирует изолят — при медленном реестре (загрузка ПК, антивирус)
+  // приложение зависало на 30-60 секунд. Теперь используем async + timeout.
+  static const _regTimeout = Duration(seconds: 5);
+
   Future<bool> isAutostartEnabled() async {
     if (!Platform.isWindows) return false;
     try {
-      final result = Process.runSync('reg', [
+      final result = await Process.run('reg', [
         'query', _regRunKey, '/v', _regValueName,
-      ]);
+      ]).timeout(_regTimeout);
       return result.exitCode == 0;
     } catch (_) {
       return false;
@@ -1546,12 +1577,12 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (!Platform.isWindows) return false;
     try {
       final exePath = Platform.resolvedExecutable;
-      final result = Process.runSync('reg', [
+      final result = await Process.run('reg', [
         'add', _regRunKey,
         '/v', _regValueName,
         '/d', '"$exePath"',
         '/f',
-      ]);
+      ]).timeout(_regTimeout);
       debugPrint('[AppProvider] enableAutostart exit=${result.exitCode}');
       if (result.exitCode == 0) {
         _autostartEnabled = true;
@@ -1568,11 +1599,11 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
   Future<bool> disableAutostart() async {
     if (!Platform.isWindows) return false;
     try {
-      final result = Process.runSync('reg', [
+      final result = await Process.run('reg', [
         'delete', _regRunKey,
         '/v', _regValueName,
         '/f',
-      ]);
+      ]).timeout(_regTimeout);
       debugPrint('[AppProvider] disableAutostart exit=${result.exitCode}');
       if (result.exitCode == 0) {
         _autostartEnabled = false;
@@ -1590,9 +1621,9 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> fixAutostartPathIfNeeded() async {
     if (!Platform.isWindows) return;
     try {
-      final result = Process.runSync('reg', [
+      final result = await Process.run('reg', [
         'query', _regRunKey, '/v', _regValueName,
-      ]);
+      ]).timeout(_regTimeout);
       if (result.exitCode != 0) return; // автозапуск выключен — ничего не делаем
       final output = result.stdout.toString();
       final exePath = Platform.resolvedExecutable;
