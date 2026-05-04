@@ -805,17 +805,6 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     // 2. Загружаем blacklist + NTP (параллельно с показом splash)
     await _loadBlacklistAndSyncTime();
 
-    // Исправляем путь автозапуска если он устарел (старая версия / другое место установки)
-    unawaited(fixAutostartPathIfNeeded());
-
-    // Загружаем текущее состояние автозапуска в кэш
-    if (Platform.isWindows) {
-      _autostartEnabled = await isAutostartEnabled();
-    }
-    if (Platform.isAndroid) {
-      await _loadAndroidAutostart();
-    }
-
     // 4. Проверяем сохранённый код и токен
     final prefs = await SharedPreferences.getInstance();
     final savedCode = prefs.getString('auth_code');
@@ -823,6 +812,16 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     // Загружаем сохранённые данные организации
     _pointName = prefs.getString('point_name');
     _orgAddress = prefs.getString('org_address');
+
+    // Autostart: читаем кешированное значение из prefs — без вызова schtasks/reg при каждом старте.
+    // schtasks на слабом железе (Atom+eMMC) вызывает дедлок если запускается параллельно.
+    // Реальная проверка делается лениво при открытии настроек через refreshAutostartState().
+    if (Platform.isWindows) {
+      _autostartEnabled = prefs.getBool('autostart_enabled') ?? false;
+    }
+    if (Platform.isAndroid) {
+      await _loadAndroidAutostart();
+    }
 
     // Восстанавливаем токен и устанавливаем его в ApiService
     final savedToken = prefs.getString('auth_token');
@@ -1016,6 +1015,12 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       // 7. Автозапуск ПОСЛЕ смены экрана — плеер уже виден пользователю
       if (!_hasNoActivePlaylists && !_scheduleService.audioService.isPausedByUser) {
         await _autoStartPlayer();
+      }
+
+      // 8. Проверяем и мигрируем автозапуск в фоне — уже после показа плеера.
+      // Не блокирует старт, не конкурирует с другими schtasks-вызовами.
+      if (Platform.isWindows) {
+        unawaited(fixAutostartPathIfNeeded().then((_) => refreshAutostartState()));
       }
 
       debugPrint('[AppProvider] _initializeApp completed successfully');
@@ -1563,16 +1568,14 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// Проверяет, включён ли автозапуск (читает реестр напрямую).
   static const _regTimeout = Duration(seconds: 5);
 
-  /// Проверяет наличие задачи в Task Scheduler или старого ключа реестра.
+  /// Реальная проверка наличия задачи — вызывается лениво из Settings, не при старте.
   Future<bool> isAutostartEnabled() async {
     if (!Platform.isWindows) return false;
     try {
-      // Новый способ: Task Scheduler
       final task = await Process.run(
         'schtasks', ['/query', '/tn', _taskName],
       ).timeout(_regTimeout);
       if (task.exitCode == 0) return true;
-
       // Обратная совместимость: старый ключ реестра
       final reg = await Process.run(
         'reg', ['query', _regRunKey, '/v', _regValueName],
@@ -1583,38 +1586,46 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  /// Создаёт задачу Task Scheduler с задержкой $_startupDelaySec секунд.
-  /// Удаляет старый ключ реестра если он остался от предыдущих версий.
+  /// Обновляет _autostartEnabled через реальную проверку (для Settings-экрана).
+  Future<void> refreshAutostartState() async {
+    if (!Platform.isWindows) return;
+    final enabled = await isAutostartEnabled();
+    if (_autostartEnabled != enabled) {
+      _autostartEnabled = enabled;
+      // Синхронизируем кеш
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('autostart_enabled', enabled);
+      notifyListeners();
+    }
+  }
+
+  /// Создаёт задачу Task Scheduler через schtasks (не PowerShell — нет прав на некоторых машинах).
   Future<bool> enableAutostart() async {
     if (!Platform.isWindows) return false;
     try {
       final exePath = Platform.resolvedExecutable;
-      // Экранируем одиночные кавычки для PowerShell-строки
-      final ps = exePath.replaceAll("'", "''");
-      final cmd =
-          "\$a = New-ScheduledTaskAction -Execute '$ps'; "
-          "\$t = New-ScheduledTaskTrigger -AtLogOn; "
-          "\$t.Delay = 'PT${_startupDelaySec}S'; "
-          "\$s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 "
-              "-MultipleInstances IgnoreNew; "
-          "Register-ScheduledTask -TaskName '$_taskName' "
-              "-Action \$a -Trigger \$t -Settings \$s -Force | Out-Null";
+      final result = await Process.run('schtasks', [
+        '/create',
+        '/tn', _taskName,
+        '/tr', '"$exePath"',
+        '/sc', 'onlogon',
+        '/delay', '0000:${_startupDelaySec ~/ 60 == 0 ? '01' : (_startupDelaySec ~/ 60).toString().padLeft(2, '0')}',
+        '/f',
+      ]).timeout(const Duration(seconds: 10));
 
-      final result = await Process.run(
-        'powershell', ['-NonInteractive', '-NoProfile', '-Command', cmd],
-      ).timeout(const Duration(seconds: 15));
-
-      debugPrint('[AppProvider] enableAutostart (TaskScheduler) exit=${result.exitCode}');
+      debugPrint('[AppProvider] enableAutostart exit=${result.exitCode}');
       if (result.stderr.toString().trim().isNotEmpty) {
         debugPrint('[AppProvider] enableAutostart stderr: ${result.stderr}');
       }
 
       if (result.exitCode == 0) {
-        // Удаляем старый ключ реестра (миграция со старой версии)
+        // Удаляем старый ключ реестра если остался
         await Process.run(
           'reg', ['delete', _regRunKey, '/v', _regValueName, '/f'],
         ).timeout(_regTimeout).catchError((_) => ProcessResult(0, 1, '', ''));
         _autostartEnabled = true;
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool('autostart_enabled', true);
         notifyListeners();
       }
       return result.exitCode == 0;
@@ -1632,12 +1643,11 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       final result = await Process.run(
         'schtasks', ['/delete', '/tn', _taskName, '/f'],
       ).timeout(_regTimeout);
-      debugPrint('[AppProvider] disableAutostart (TaskScheduler) exit=${result.exitCode}');
+      debugPrint('[AppProvider] disableAutostart exit=${result.exitCode}');
       success = result.exitCode == 0;
     } catch (e) {
       debugPrint('[AppProvider] disableAutostart error: $e');
     }
-    // Зачищаем старый ключ реестра в любом случае
     try {
       await Process.run(
         'reg', ['delete', _regRunKey, '/v', _regValueName, '/f'],
@@ -1645,39 +1655,34 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     } catch (_) {}
     if (success) {
       _autostartEnabled = false;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('autostart_enabled', false);
       notifyListeners();
     }
     return success;
   }
 
-  /// Если путь exe изменился (новая версия / перемещение) — обновляет задачу.
-  /// Если найден только старый ключ реестра — мигрирует на Task Scheduler.
+  /// Больше не вызывается при старте — только из Settings после инициализации.
   Future<void> fixAutostartPathIfNeeded() async {
     if (!Platform.isWindows) return;
     try {
       final exePath = Platform.resolvedExecutable;
-
-      // Проверяем Task Scheduler
       final taskQuery = await Process.run(
         'schtasks', ['/query', '/tn', _taskName, '/fo', 'LIST', '/v'],
       ).timeout(_regTimeout);
-
       if (taskQuery.exitCode == 0) {
-        // Задача существует — проверяем путь
         if (!taskQuery.stdout.toString().contains(exePath)) {
-          debugPrint('[AppProvider] Task Scheduler path outdated, updating...');
+          debugPrint('[AppProvider] Task path outdated, updating...');
           await enableAutostart();
         }
         return;
       }
-
-      // Задачи нет — проверяем старый ключ реестра и мигрируем
+      // Нет задачи — проверяем старый реестр и мигрируем
       final regQuery = await Process.run(
         'reg', ['query', _regRunKey, '/v', _regValueName],
       ).timeout(_regTimeout);
-
       if (regQuery.exitCode == 0) {
-        debugPrint('[AppProvider] Migrating autostart: registry → Task Scheduler (60s delay)');
+        debugPrint('[AppProvider] Migrating autostart: registry → Task Scheduler');
         await enableAutostart();
       }
     } catch (_) {}
