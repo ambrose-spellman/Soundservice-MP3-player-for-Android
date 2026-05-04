@@ -96,7 +96,7 @@ class PlayerScreen extends StatelessWidget {
               ),
               body: PlaylistDownloadingWidget(
                 playlistName: downloadingPlaylist.name,
-                downloadedCount: downloaded,
+                downloadedCount: downloaded.clamp(0, required),
                 requiredCount: required,
               ),
             );

@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import '../providers/app_provider.dart';
 import '../constants/colors.dart';
 import '../widgets/loading_skeleton.dart';
+import '../widgets/save_log_button.dart';
 
 class AuthScreen extends StatefulWidget {
   const AuthScreen({super.key});
@@ -69,8 +70,10 @@ class _AuthScreenState extends State<AuthScreen> {
           child: Scaffold(
             backgroundColor: Colors.transparent,
             resizeToAvoidBottomInset: true,
-            body: SafeArea(
-              child: LayoutBuilder(
+            body: Stack(
+              children: [
+                SafeArea(
+                  child: LayoutBuilder(
                 builder: (context, constraints) {
                   final keyboardHeight = MediaQuery.of(context).viewInsets.bottom;
                   
@@ -286,7 +289,14 @@ class _AuthScreenState extends State<AuthScreen> {
                     ),
                   );
                 },
+                ),
               ),
+                const Positioned(
+                  top: 8,
+                  right: 8,
+                  child: SaveLogButton(),
+                ),
+              ],
             ),
           ),
         );

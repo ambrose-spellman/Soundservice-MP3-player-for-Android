@@ -73,8 +73,6 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
   _blacklistLimitCheckTimer; // Таймер для проверки разблокировки лимита черного списка
 
   AppProvider() {
-    debugPrint('[AppProvider] 🏗️ AppProvider CONSTRUCTOR CALLED');
-
     // Инициализируем ScheduleService
     _scheduleService = ScheduleService();
     _loadingState = LoadingStateManager(_scheduleService, notifyListeners);
@@ -292,13 +290,6 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     final currentCanAdd = currentTracksCount > 15;
     final blacklistButtonStateChanged = previousCanAdd != currentCanAdd;
 
-    debugPrint(
-      '[AppProvider] Schedule changed: hasActivePlaylists=$hasActivePlaylists, hasEnoughTracks=$hasEnoughTracks (${currentTracksCount} tracks), hasActiveNow=$hasActiveNow',
-    );
-    debugPrint(
-      '[AppProvider] Tracks count changed: $tracksCountChanged, blacklist button state changed: $blacklistButtonStateChanged (was: $_lastMegaPlaylistTracksCount, now: $currentTracksCount)',
-    );
-
     // Сохраняем новое количество треков
     _lastMegaPlaylistTracksCount = currentTracksCount;
 
@@ -349,9 +340,6 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     } else if (hasActivePlaylists && !hasEnoughTracks) {
       // Если есть активные плейлисты, но еще нет треков - не сбрасываем флаг
       // чтобы не показывать схлопнутый плеер
-      debugPrint(
-        '[AppProvider] Active playlists detected but not enough tracks (${megaPlaylistTracks.length} < 2), keeping hasNoActivePlaylists flag',
-      );
       // Оставляем _hasNoActivePlaylists как есть (не меняем)
     }
 
@@ -1106,6 +1094,12 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     for (int attempt = 0; attempt < maxAttempts; attempt++) {
+      // Если сброшен извне (onPlaylistReadyWithTwoTracks, hideDownloadingTracksStageIfReady) — выходим
+      if (!_isLoadingFirstTracks) {
+        debugPrint('[AppProvider] _waitForFirstTracks: флаг сброшен на итерации $attempt, выходим досрочно');
+        return;
+      }
+
       // Обновляем целевое значение — оно может измениться после замера скорости
       final target = _scheduleService.minTracksBeforePlay;
       _firstTracksTotal = target;
@@ -1120,10 +1114,6 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
 
       await Future.delayed(const Duration(milliseconds: pollIntervalMs));
-
-      if (attempt > 0 && attempt % 25 == 0) {
-        debugPrint('[AppProvider] Downloading first tracks... $_firstTracksDownloaded/$target (${attempt * pollIntervalMs}ms)');
-      }
     }
 
     debugPrint('[AppProvider] First tracks download timeout after 10 minutes');
@@ -1132,6 +1122,13 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// Подсчитывает количество скачанных треков для текущего/активных плейлистов.
   int _countDownloadedTracks() {
     final target = _scheduleService.minTracksBeforePlay;
+
+    // Мега-плейлист — наиболее точный источник: построен только из реально
+    // закешированных файлов. Если он уже заполнен (даже пока крутится
+    // _waitForFirstTracks), используем его длину напрямую.
+    final megaTracks = _scheduleService.megaPlaylistTracks;
+    if (megaTracks.isNotEmpty) return megaTracks.length;
+
     // id == -1 это виртуальный мега-плейлист — счётчик скачивания для него не ведётся,
     // поэтому для него используем активные плейлисты (как для случая без текущего плейлиста)
     if (_currentPlaylist != null && _currentPlaylist!.id != -1) {
@@ -1161,7 +1158,6 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       if (track != null &&
           (state.processingState == ProcessingState.ready ||
               state.processingState == ProcessingState.completed)) {
-        debugPrint('[AppProvider] Track initialized: ${track.title}');
         return;
       }
       await Future.delayed(const Duration(milliseconds: pollIntervalMs));
@@ -1226,7 +1222,6 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   // Выбор и настройка плейлиста (теперь используем мега-плейлист)
   Future<void> _selectAndSetupPlaylist() async {
-    debugPrint('[AppProvider] ===== SETTING UP MEGA PLAYLIST =====');
 
     if (_playlists.isNotEmpty) {
       // Сбрасываем флаги
@@ -1356,10 +1351,6 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
           // ВАЖНО: НЕ запускаем плеер здесь - это будет сделано в onPlaylistReadyWithTwoTracks
           // после того, как первые треки будут загружены и трек инициализирован в плеере
           debugPrint(
-            '[AppProvider] Playlist set, waiting for first tracks to download and initialize',
-          );
-
-          debugPrint(
             '[AppProvider] Mega playlist setup completed with ${megaPlaylistTracks.length} tracks',
           );
 
@@ -1424,6 +1415,8 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
               );
 
               // Переходим к финальному этапу
+              _isLoadingFirstTracks = false;
+              _firstTracksDownloaded = _firstTracksTotal;
               _currentLoadingStage = LoadingStage.ready;
               notifyListeners();
               await Future.delayed(const Duration(milliseconds: 500));
