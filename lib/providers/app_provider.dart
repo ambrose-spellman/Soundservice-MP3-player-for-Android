@@ -1545,8 +1545,14 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  // ===== АВТОЗАПУСК (только Windows, через реестр) =====
+  // ===== АВТОЗАПУСК (только Windows, через Task Scheduler с задержкой) =====
 
+  // Task Scheduler: задержка 60с даёт Windows время полностью загрузиться.
+  // На слабом железе (Atom, eMMC) без задержки реестр/аудио ещё не готовы.
+  static const _taskName = 'SoundService';
+  static const _startupDelaySec = 60; // ISO 8601: PT60S
+
+  // Обратная совместимость: старый ключ реестра (для миграции старых установок)
   static const _regRunKey =
       r'HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run';
   static const _regValueName = 'Sound Service';
@@ -1555,36 +1561,59 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
   bool get autostartEnabled => _autostartEnabled;
 
   /// Проверяет, включён ли автозапуск (читает реестр напрямую).
-  // Таймаут для всех операций с реестром Windows.
-  // Process.runSync блокирует изолят — при медленном реестре (загрузка ПК, антивирус)
-  // приложение зависало на 30-60 секунд. Теперь используем async + timeout.
   static const _regTimeout = Duration(seconds: 5);
 
+  /// Проверяет наличие задачи в Task Scheduler или старого ключа реестра.
   Future<bool> isAutostartEnabled() async {
     if (!Platform.isWindows) return false;
     try {
-      final result = await Process.run('reg', [
-        'query', _regRunKey, '/v', _regValueName,
-      ]).timeout(_regTimeout);
-      return result.exitCode == 0;
+      // Новый способ: Task Scheduler
+      final task = await Process.run(
+        'schtasks', ['/query', '/tn', _taskName],
+      ).timeout(_regTimeout);
+      if (task.exitCode == 0) return true;
+
+      // Обратная совместимость: старый ключ реестра
+      final reg = await Process.run(
+        'reg', ['query', _regRunKey, '/v', _regValueName],
+      ).timeout(_regTimeout);
+      return reg.exitCode == 0;
     } catch (_) {
       return false;
     }
   }
 
-  /// Включить автозапуск — записать текущий путь exe в реестр.
+  /// Создаёт задачу Task Scheduler с задержкой $_startupDelaySec секунд.
+  /// Удаляет старый ключ реестра если он остался от предыдущих версий.
   Future<bool> enableAutostart() async {
     if (!Platform.isWindows) return false;
     try {
       final exePath = Platform.resolvedExecutable;
-      final result = await Process.run('reg', [
-        'add', _regRunKey,
-        '/v', _regValueName,
-        '/d', '"$exePath"',
-        '/f',
-      ]).timeout(_regTimeout);
-      debugPrint('[AppProvider] enableAutostart exit=${result.exitCode}');
+      // Экранируем одиночные кавычки для PowerShell-строки
+      final ps = exePath.replaceAll("'", "''");
+      final cmd =
+          "\$a = New-ScheduledTaskAction -Execute '$ps'; "
+          "\$t = New-ScheduledTaskTrigger -AtLogOn; "
+          "\$t.Delay = 'PT${_startupDelaySec}S'; "
+          "\$s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 "
+              "-MultipleInstances IgnoreNew; "
+          "Register-ScheduledTask -TaskName '$_taskName' "
+              "-Action \$a -Trigger \$t -Settings \$s -Force | Out-Null";
+
+      final result = await Process.run(
+        'powershell', ['-NonInteractive', '-NoProfile', '-Command', cmd],
+      ).timeout(const Duration(seconds: 15));
+
+      debugPrint('[AppProvider] enableAutostart (TaskScheduler) exit=${result.exitCode}');
+      if (result.stderr.toString().trim().isNotEmpty) {
+        debugPrint('[AppProvider] enableAutostart stderr: ${result.stderr}');
+      }
+
       if (result.exitCode == 0) {
+        // Удаляем старый ключ реестра (миграция со старой версии)
+        await Process.run(
+          'reg', ['delete', _regRunKey, '/v', _regValueName, '/f'],
+        ).timeout(_regTimeout).catchError((_) => ProcessResult(0, 1, '', ''));
         _autostartEnabled = true;
         notifyListeners();
       }
@@ -1595,41 +1624,60 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  /// Выключить автозапуск — удалить ключ из реестра.
+  /// Удаляет задачу Task Scheduler и старый ключ реестра.
   Future<bool> disableAutostart() async {
     if (!Platform.isWindows) return false;
+    bool success = false;
     try {
-      final result = await Process.run('reg', [
-        'delete', _regRunKey,
-        '/v', _regValueName,
-        '/f',
-      ]).timeout(_regTimeout);
-      debugPrint('[AppProvider] disableAutostart exit=${result.exitCode}');
-      if (result.exitCode == 0) {
-        _autostartEnabled = false;
-        notifyListeners();
-      }
-      return result.exitCode == 0;
+      final result = await Process.run(
+        'schtasks', ['/delete', '/tn', _taskName, '/f'],
+      ).timeout(_regTimeout);
+      debugPrint('[AppProvider] disableAutostart (TaskScheduler) exit=${result.exitCode}');
+      success = result.exitCode == 0;
     } catch (e) {
       debugPrint('[AppProvider] disableAutostart error: $e');
-      return false;
     }
+    // Зачищаем старый ключ реестра в любом случае
+    try {
+      await Process.run(
+        'reg', ['delete', _regRunKey, '/v', _regValueName, '/f'],
+      ).timeout(_regTimeout);
+    } catch (_) {}
+    if (success) {
+      _autostartEnabled = false;
+      notifyListeners();
+    }
+    return success;
   }
 
-  /// Если в реестре остался старый путь (другая версия / другое место установки)
-  /// — обновить на текущий путь exe.
+  /// Если путь exe изменился (новая версия / перемещение) — обновляет задачу.
+  /// Если найден только старый ключ реестра — мигрирует на Task Scheduler.
   Future<void> fixAutostartPathIfNeeded() async {
     if (!Platform.isWindows) return;
     try {
-      final result = await Process.run('reg', [
-        'query', _regRunKey, '/v', _regValueName,
-      ]).timeout(_regTimeout);
-      if (result.exitCode != 0) return; // автозапуск выключен — ничего не делаем
-      final output = result.stdout.toString();
       final exePath = Platform.resolvedExecutable;
-      // Если путь в реестре не совпадает с текущим exe — обновляем
-      if (!output.contains(exePath)) {
-        debugPrint('[AppProvider] Autostart path outdated, updating registry...');
+
+      // Проверяем Task Scheduler
+      final taskQuery = await Process.run(
+        'schtasks', ['/query', '/tn', _taskName, '/fo', 'LIST', '/v'],
+      ).timeout(_regTimeout);
+
+      if (taskQuery.exitCode == 0) {
+        // Задача существует — проверяем путь
+        if (!taskQuery.stdout.toString().contains(exePath)) {
+          debugPrint('[AppProvider] Task Scheduler path outdated, updating...');
+          await enableAutostart();
+        }
+        return;
+      }
+
+      // Задачи нет — проверяем старый ключ реестра и мигрируем
+      final regQuery = await Process.run(
+        'reg', ['query', _regRunKey, '/v', _regValueName],
+      ).timeout(_regTimeout);
+
+      if (regQuery.exitCode == 0) {
+        debugPrint('[AppProvider] Migrating autostart: registry → Task Scheduler (60s delay)');
         await enableAutostart();
       }
     } catch (_) {}
