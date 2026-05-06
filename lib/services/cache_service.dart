@@ -1027,7 +1027,7 @@ class CacheService {
   Future<void> evictInactiveTracksIfOverLimit(
     Set<int> activeTrackIds, {
     int maxBytes = defaultCacheLimitBytes,
-    int olderThanDays = 10,
+    int olderThanDays = 30,
     Directory? cacheDir,
   }) async {
     try {

@@ -420,7 +420,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             ),
             const SizedBox(height: 8),
             Text(
-              'Неактивные плейлисты автоматически удаляются при превышении 20 GB.',
+              'Треки удалённых плейлистов автоматически удаляются при превышении 20 GB (старше 30 дней).',
               style: TextStyle(color: AppColors.textSecondary, fontSize: 12),
             ),
           ],
