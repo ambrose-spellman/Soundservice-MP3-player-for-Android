@@ -979,7 +979,7 @@ class CacheService {
 
   // ─── Cache maintenance ────────────────────────────────────────────────
 
-  static const int defaultCacheLimitBytes = 15 * 1024 * 1024 * 1024; // 15 GB
+  static const int defaultCacheLimitBytes = 20 * 1024 * 1024 * 1024; // 20 GB
 
   /// Считает суммарный размер всех кешированных файлов (track_cache + audio_cache).
   /// [cacheDir] — переопределяет базовую директорию (используется в тестах).

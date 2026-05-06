@@ -354,7 +354,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   Widget _buildCacheSection(AppProvider provider) {
     final bytes = provider.cacheSizeBytes;
-    const limitBytes = 15 * 1024 * 1024 * 1024; // 15 GB
+    const limitBytes = 20 * 1024 * 1024 * 1024; // 20 GB
     final fraction = (bytes / limitBytes).clamp(0.0, 1.0);
 
     String sizeLabel;
@@ -368,7 +368,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       sizeLabel = '${(bytes / 1024 / 1024 / 1024).toStringAsFixed(2)} GB';
     }
 
-    const limitLabel = '15 GB';
+    const limitLabel = '20 GB';
     final isNearLimit = fraction > 0.8;
 
     return Container(
@@ -420,7 +420,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             ),
             const SizedBox(height: 8),
             Text(
-              'Неактивные плейлисты автоматически удаляются при превышении 15 GB.',
+              'Неактивные плейлисты автоматически удаляются при превышении 20 GB.',
               style: TextStyle(color: AppColors.textSecondary, fontSize: 12),
             ),
           ],
