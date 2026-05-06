@@ -979,7 +979,7 @@ class CacheService {
 
   // ─── Cache maintenance ────────────────────────────────────────────────
 
-  static const int defaultCacheLimitBytes = 5 * 1024 * 1024 * 1024; // 5 GB
+  static const int defaultCacheLimitBytes = 15 * 1024 * 1024 * 1024; // 15 GB
 
   /// Считает суммарный размер всех кешированных файлов (track_cache + audio_cache).
   Future<int> getCacheSizeBytes() async {
@@ -1013,56 +1013,71 @@ class CacheService {
     }
   }
 
-  /// Удаляет самые старые треки из track_cache пока размер не опустится ниже [maxBytes].
-  /// Треки сортируются по дате последнего изменения файла — самые старые удаляются первыми.
-  Future<void> enforceCacheLimit(int maxBytes) async {
+  /// Удаляет треки неактивных плейлистов если кеш превысил [maxBytes].
+  ///
+  /// Трек удаляется только если выполнены ОБА условия:
+  /// 1. Его ID отсутствует в [activeTrackIds] — значит он не принадлежит
+  ///    ни одному текущему плейлисту (плейлист был удалён/заменён на сервере).
+  /// 2. Файл старше [olderThanDays] дней — даём буфер на случай недавнего обновления.
+  ///
+  /// Вызывается только после завершения фоновой загрузки треков.
+  Future<void> evictInactiveTracksIfOverLimit(
+    Set<int> activeTrackIds, {
+    int maxBytes = defaultCacheLimitBytes,
+    int olderThanDays = 10,
+  }) async {
     try {
+      final total = await getCacheSizeBytes();
+      if (total <= maxBytes) return;
+
+      final limitMb = (maxBytes / 1024 / 1024).toStringAsFixed(0);
+      final totalMb = (total / 1024 / 1024).toStringAsFixed(0);
+      foundation.debugPrint(
+        '[CacheService] Cache ${totalMb} MB > limit ${limitMb} MB — '
+        'evicting inactive playlist tracks (older than $olderThanDays days)...',
+      );
+
       final dir = await getAppCacheDirectory();
       final trackCacheDir = Directory(join(dir.path, 'track_cache'));
       if (!await trackCacheDir.exists()) return;
 
-      final entries = <_CacheDirEntry>[];
+      final cutoff = DateTime.now().subtract(Duration(days: olderThanDays));
+      int evicted = 0;
+      int evictedBytes = 0;
+
       await for (final entity in trackCacheDir.list()) {
         if (entity is! Directory) continue;
-        int size = 0;
-        DateTime? lastMod;
-        await for (final f in entity.list()) {
-          if (f is File) {
-            try {
-              size += await f.length();
-              final stat = await f.stat();
-              if (lastMod == null || stat.modified.isAfter(lastMod)) {
-                lastMod = stat.modified;
-              }
-            } catch (_) {}
-          }
+        final trackId = int.tryParse(
+          entity.path.split(Platform.pathSeparator).last,
+        );
+        if (trackId == null) continue;
+        if (activeTrackIds.contains(trackId)) continue; // В активном плейлисте — пропускаем
+
+        final audioFile = File(join(entity.path, 'audio.mp3'));
+        if (!await audioFile.exists()) {
+          try { await entity.delete(recursive: true); } catch (_) {}
+          continue;
         }
-        entries.add(_CacheDirEntry(entity.path, size, lastMod ?? DateTime(2000)));
-      }
 
-      final total = entries.fold(0, (sum, e) => sum + e.size);
-      if (total <= maxBytes) return;
+        final stat = await audioFile.stat();
+        if (stat.modified.isAfter(cutoff)) continue; // Свежий файл — пропускаем
 
-      foundation.debugPrint(
-        '[CacheService] Cache ${(total / 1024 / 1024).toStringAsFixed(0)} MB '
-        '> limit ${(maxBytes / 1024 / 1024).toStringAsFixed(0)} MB, evicting...',
-      );
-
-      entries.sort((a, b) => a.lastMod.compareTo(b.lastMod));
-
-      int current = total;
-      for (final entry in entries) {
-        if (current <= maxBytes) break;
         try {
-          await Directory(entry.path).delete(recursive: true);
-          current -= entry.size;
+          final size = await audioFile.length();
+          await entity.delete(recursive: true);
+          evicted++;
+          evictedBytes += size;
         } catch (_) {}
       }
+
+      final afterMb = ((total - evictedBytes) / 1024 / 1024).toStringAsFixed(0);
       foundation.debugPrint(
-        '[CacheService] After eviction: ${(current / 1024 / 1024).toStringAsFixed(0)} MB',
+        '[CacheService] Evicted $evicted inactive tracks '
+        '(${(evictedBytes / 1024 / 1024).toStringAsFixed(0)} MB). '
+        'Cache now ~${afterMb} MB',
       );
     } catch (e) {
-      foundation.debugPrint('[CacheService] enforceCacheLimit error: $e');
+      foundation.debugPrint('[CacheService] evictInactiveTracksIfOverLimit error: $e');
     }
   }
 

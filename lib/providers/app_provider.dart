@@ -1028,15 +1028,8 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
         unawaited(fixAutostartPathIfNeeded().then((_) => refreshAutostartState()));
       }
 
-      // 9. Обслуживание кеша в фоне: удаляем старую структуру audio_cache
-      // и принудительно соблюдаем лимит 5 GB (защита от переполнения диска).
-      unawaited(
-        _scheduleService.cacheService.cleanOldAudioCache().then((_) =>
-          _scheduleService.cacheService.enforceCacheLimit(
-            CacheService.defaultCacheLimitBytes,
-          )
-        ),
-      );
+      // 9. Удаляем устаревшую папку audio_cache (старая структура, одноразово).
+      unawaited(_scheduleService.cacheService.cleanOldAudioCache());
 
       debugPrint('[AppProvider] _initializeApp completed successfully');
       return true;

@@ -1706,9 +1706,9 @@ class ScheduleService extends ChangeNotifier {
                 );
               }
             })
-            .catchError(
-              (e) => debugPrint('[ScheduleService] Error loading song_is_random: $e'),
-            );
+            .catchError((e) {
+              debugPrint('[ScheduleService] Error loading song_is_random: $e');
+            });
       }
 
       // Создаем мега-плейлист БЕЗ предзагрузки (для быстрого старта UI)
@@ -1730,12 +1730,10 @@ class ScheduleService extends ChangeNotifier {
       preloadAllPlaylists()
           .then((_) {
             debugPrint('[ScheduleService] Background preload completed');
-            // После завершения предзагрузки обновляем мега-плейлист
-            _createMegaPlaylist().then((_) {
-              // ВАЖНО: НЕ обновляем треки через setShuffledTracks в фоне после инициализации,
-              // так как плейлист уже установлен в AppProvider через setPlaylist
-              // Треки будут обновлены автоматически через refreshDownloadedTracks когда нужно
-            });
+            _createMegaPlaylist().then((_) {});
+            // После загрузки треков проверяем лимит кеша.
+            // Удаляем треки, которых нет ни в одном текущем плейлисте и старше 10 дней.
+            _evictInactiveTracksIfOverLimit();
           })
           .catchError((e) {
             debugPrint('[ScheduleService] Error in background preload: $e');
@@ -4949,4 +4947,21 @@ class ScheduleService extends ChangeNotifier {
 
   // Убираем метод clearCacheAndSync - он больше не нужен
   // Future<void> clearCacheAndSync() async { ... }
+
+  /// Вызывается после завершения фоновой загрузки треков.
+  /// Собирает ID всех треков из текущих плейлистов и передаёт в CacheService
+  /// для удаления "сирот" (треков удалённых плейлистов) старше 10 дней.
+  void _evictInactiveTracksIfOverLimit() {
+    final activeTrackIds = <int>{};
+    for (final playlist in _playlists) {
+      for (final track in playlist.tracks) {
+        activeTrackIds.add(track.id);
+      }
+    }
+    _cacheService
+        .evictInactiveTracksIfOverLimit(activeTrackIds)
+        .catchError(
+          (e) => debugPrint('[ScheduleService] evict error: $e'),
+        );
+  }
 }
