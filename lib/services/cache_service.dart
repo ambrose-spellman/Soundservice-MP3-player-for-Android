@@ -977,6 +977,95 @@ class CacheService {
     debugPrint('[CacheService] Background download stopped');
   }
 
+  // ─── Cache maintenance ────────────────────────────────────────────────
+
+  static const int defaultCacheLimitBytes = 5 * 1024 * 1024 * 1024; // 5 GB
+
+  /// Считает суммарный размер всех кешированных файлов (track_cache + audio_cache).
+  Future<int> getCacheSizeBytes() async {
+    int total = 0;
+    try {
+      final dir = await getAppCacheDirectory();
+      for (final sub in ['track_cache', 'audio_cache']) {
+        final subDir = Directory(join(dir.path, sub));
+        if (!await subDir.exists()) continue;
+        await for (final entity in subDir.list(recursive: true)) {
+          if (entity is File) {
+            try { total += await entity.length(); } catch (_) {}
+          }
+        }
+      }
+    } catch (_) {}
+    return total;
+  }
+
+  /// Удаляет устаревшую папку audio_cache (старая структура, больше не используется).
+  Future<void> cleanOldAudioCache() async {
+    try {
+      final dir = await getAppCacheDirectory();
+      final old = Directory(join(dir.path, 'audio_cache'));
+      if (await old.exists()) {
+        await old.delete(recursive: true);
+        foundation.debugPrint('[CacheService] Deleted old audio_cache (legacy)');
+      }
+    } catch (e) {
+      foundation.debugPrint('[CacheService] cleanOldAudioCache error: $e');
+    }
+  }
+
+  /// Удаляет самые старые треки из track_cache пока размер не опустится ниже [maxBytes].
+  /// Треки сортируются по дате последнего изменения файла — самые старые удаляются первыми.
+  Future<void> enforceCacheLimit(int maxBytes) async {
+    try {
+      final dir = await getAppCacheDirectory();
+      final trackCacheDir = Directory(join(dir.path, 'track_cache'));
+      if (!await trackCacheDir.exists()) return;
+
+      final entries = <_CacheDirEntry>[];
+      await for (final entity in trackCacheDir.list()) {
+        if (entity is! Directory) continue;
+        int size = 0;
+        DateTime? lastMod;
+        await for (final f in entity.list()) {
+          if (f is File) {
+            try {
+              size += await f.length();
+              final stat = await f.stat();
+              if (lastMod == null || stat.modified.isAfter(lastMod)) {
+                lastMod = stat.modified;
+              }
+            } catch (_) {}
+          }
+        }
+        entries.add(_CacheDirEntry(entity.path, size, lastMod ?? DateTime(2000)));
+      }
+
+      final total = entries.fold(0, (sum, e) => sum + e.size);
+      if (total <= maxBytes) return;
+
+      foundation.debugPrint(
+        '[CacheService] Cache ${(total / 1024 / 1024).toStringAsFixed(0)} MB '
+        '> limit ${(maxBytes / 1024 / 1024).toStringAsFixed(0)} MB, evicting...',
+      );
+
+      entries.sort((a, b) => a.lastMod.compareTo(b.lastMod));
+
+      int current = total;
+      for (final entry in entries) {
+        if (current <= maxBytes) break;
+        try {
+          await Directory(entry.path).delete(recursive: true);
+          current -= entry.size;
+        } catch (_) {}
+      }
+      foundation.debugPrint(
+        '[CacheService] After eviction: ${(current / 1024 / 1024).toStringAsFixed(0)} MB',
+      );
+    } catch (e) {
+      foundation.debugPrint('[CacheService] enforceCacheLimit error: $e');
+    }
+  }
+
   // Очистка ресурсов
   void dispose() {
     _downloadStatusController.close();
@@ -1000,4 +1089,11 @@ class _DownloadTask {
     this.coverUrl,
     this.duration,
   });
+}
+
+class _CacheDirEntry {
+  final String path;
+  final int size;
+  final DateTime lastMod;
+  _CacheDirEntry(this.path, this.size, this.lastMod);
 }

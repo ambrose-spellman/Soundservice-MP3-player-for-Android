@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../services/schedule_service.dart' hide debugPrint;
 import '../services/blacklist_service.dart';
+import '../services/cache_service.dart' hide debugPrint;
 import '../services/commercial_service.dart';
 import '../models/playlist.dart';
 import '../models/loading_stage.dart';
@@ -1027,6 +1028,16 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
         unawaited(fixAutostartPathIfNeeded().then((_) => refreshAutostartState()));
       }
 
+      // 9. Обслуживание кеша в фоне: удаляем старую структуру audio_cache
+      // и принудительно соблюдаем лимит 5 GB (защита от переполнения диска).
+      unawaited(
+        _scheduleService.cacheService.cleanOldAudioCache().then((_) =>
+          _scheduleService.cacheService.enforceCacheLimit(
+            CacheService.defaultCacheLimitBytes,
+          )
+        ),
+      );
+
       debugPrint('[AppProvider] _initializeApp completed successfully');
       return true;
     } catch (e) {
@@ -1567,6 +1578,18 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
   static const _regValueName = 'Sound Service';
 
   bool _autostartEnabled = false;
+
+  // ── Cache size ──────────────────────────────────────────────────────────
+  int _cacheSizeBytes = 0;
+  int get cacheSizeBytes => _cacheSizeBytes;
+
+  Future<void> refreshCacheSize() async {
+    final size = await _scheduleService.cacheService.getCacheSizeBytes();
+    if (size != _cacheSizeBytes) {
+      _cacheSizeBytes = size;
+      notifyListeners();
+    }
+  }
   bool get autostartEnabled => _autostartEnabled;
 
   /// Проверяет, включён ли автозапуск (читает реестр напрямую).

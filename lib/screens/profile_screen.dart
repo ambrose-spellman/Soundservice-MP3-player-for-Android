@@ -18,6 +18,14 @@ class ProfileScreen extends StatefulWidget {
 class _ProfileScreenState extends State<ProfileScreen> {
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      context.read<AppProvider>().refreshCacheSize();
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppColors.primaryBackground,
@@ -80,6 +88,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   _buildLogsSection(),
                   const SizedBox(height: 24),
                 ],
+
+                // Кеш
+                _buildCacheSection(provider),
+                const SizedBox(height: 24),
 
                 // Информация о приложении
                 _buildAppInfo(),
@@ -333,6 +345,83 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   await provider.disableAndroidAutostart();
                 }
               },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCacheSection(AppProvider provider) {
+    final bytes = provider.cacheSizeBytes;
+    const limitBytes = 5 * 1024 * 1024 * 1024; // 5 GB
+    final fraction = (bytes / limitBytes).clamp(0.0, 1.0);
+
+    String sizeLabel;
+    if (bytes == 0) {
+      sizeLabel = 'вычисляется...';
+    } else if (bytes < 1024 * 1024) {
+      sizeLabel = '${(bytes / 1024).toStringAsFixed(0)} KB';
+    } else if (bytes < 1024 * 1024 * 1024) {
+      sizeLabel = '${(bytes / 1024 / 1024).toStringAsFixed(1)} MB';
+    } else {
+      sizeLabel = '${(bytes / 1024 / 1024 / 1024).toStringAsFixed(2)} GB';
+    }
+
+    const limitLabel = '5 GB';
+    final isNearLimit = fraction > 0.8;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Icons.storage_outlined,
+                  color: isNearLimit ? Colors.orangeAccent : AppColors.textSecondary,
+                  size: 24,
+                ),
+                const SizedBox(width: 16),
+                Text(
+                  'Кеш треков',
+                  style: TextStyle(
+                    color: AppColors.textPrimary,
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const Spacer(),
+                Text(
+                  '$sizeLabel / $limitLabel',
+                  style: TextStyle(
+                    color: isNearLimit ? Colors.orangeAccent : AppColors.textSecondary,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                value: fraction,
+                backgroundColor: AppColors.primaryBackground,
+                color: isNearLimit ? Colors.orangeAccent : AppColors.accent,
+                minHeight: 6,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Треки удаляются автоматически при превышении лимита 5 GB.',
+              style: TextStyle(color: AppColors.textSecondary, fontSize: 12),
             ),
           ],
         ),
