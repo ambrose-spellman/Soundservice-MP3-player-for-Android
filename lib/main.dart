@@ -13,6 +13,7 @@ import 'widgets/splash_screen.dart';
 import 'widgets/onboarding_loading_screen.dart';
 import 'widgets/loading_skeleton.dart';
 import 'services/log_service.dart';
+import 'services/cache_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -38,10 +39,17 @@ void main() async {
     };
   }
 
-  // Pre-warm SharedPreferences singleton — на Atom+eMMC первый вызов может
-  // занимать секунды (path_provider → SHGetKnownFolderPath → файл на eMMC).
-  // После этого вызова getInstance() в AppProvider возвращает кеш мгновенно.
+  // Pre-warm SharedPreferences — на FORESEE SSD / eMMC первый вызов может
+  // занимать секунды (path_provider → SHGetKnownFolderPath → файл на диске).
   await SharedPreferences.getInstance();
+
+  // Pre-warm SQLite — openDatabase() на FORESEE SSD занимает 2-5с при первом
+  // обращении. Открываем заранее чтобы в ScheduleService.initialize() был кеш.
+  if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+    try {
+      await CacheService().database;
+    } catch (_) {}
+  }
 
   runApp(const MusicPlayerApp());
 }

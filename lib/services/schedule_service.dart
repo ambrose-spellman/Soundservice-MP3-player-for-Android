@@ -1533,14 +1533,10 @@ class ScheduleService extends ChangeNotifier {
   /// Установка CommercialService для интеграции рекламы
   void setCommercialService(CommercialService commercialService) {
     _commercialService = commercialService;
-    debugPrint('[ScheduleService] CommercialService установлен');
 
     // ВАЖНО: Передаем функцию получения синхронизированного времени (NTP)
     // чтобы реклама использовала правильное время вместо локального времени телефона
     _commercialService?.getNowSynced = getNowSynced;
-    debugPrint(
-      '[ScheduleService] getNowSynced callback установлен для CommercialService',
-    );
 
     // Настраиваем callback для воспроизведения рекламы
     _commercialService
@@ -1559,7 +1555,6 @@ class ScheduleService extends ChangeNotifier {
       _notificationController.add('unauthorized');
     };
 
-    debugPrint('[ScheduleService] Callbacks для рекламы настроены успешно');
   }
 
   /// Инициализация рекламы после готовности плеера
@@ -1696,26 +1691,24 @@ class ScheduleService extends ChangeNotifier {
       _startSyncTimer();
       _startPlaylistCheckTimer();
 
-      // Загружаем настройки воспроизведения (song_is_random) и сразу применяем.
-      // Таймаут 5 сек — некритичная настройка, при слабом интернете используем дефолт.
+      // Загружаем song_is_random в фоне — некритичная настройка, не должна
+      // блокировать инициализацию. На кiosk-машинах сеть может не быть готова
+      // сразу при старте, и каждый await здесь = задержка на сплеш-скрине.
       if (_authCode != null) {
-        try {
-          final setting = await _apiService
-              .getSongIsRandomSetting(_authCode!)
-              .timeout(const Duration(seconds: 5), onTimeout: () => null);
-          if (setting != null) {
-            await _applySongRandomSetting(
-              setting,
-              source: 'initialize',
+        final codeForBg = _authCode!;
+        _apiService
+            .getSongIsRandomSetting(codeForBg)
+            .timeout(const Duration(seconds: 10), onTimeout: () => null)
+            .then((setting) {
+              if (setting != null) {
+                _applySongRandomSetting(setting, source: 'initialize').catchError(
+                  (e) => debugPrint('[ScheduleService] Error applying song_is_random: $e'),
+                );
+              }
+            })
+            .catchError(
+              (e) => debugPrint('[ScheduleService] Error loading song_is_random: $e'),
             );
-          } else {
-            debugPrint(
-              '[ScheduleService] song_is_random not provided, using default: $_songIsRandom',
-            );
-          }
-        } catch (e) {
-          debugPrint('[ScheduleService] Error loading song_is_random: $e');
-        }
       }
 
       // Создаем мега-плейлист БЕЗ предзагрузки (для быстрого старта UI)
@@ -1811,45 +1804,12 @@ class ScheduleService extends ChangeNotifier {
     if (_authCode == null) return;
 
     try {
-      debugPrint(
-        '[ScheduleService] ===== LOAD PLAYLISTS FROM API STARTED =====',
-      );
-      debugPrint(
-        '[ScheduleService] Auth code: ${_authCode!.substring(0, 3)}***',
-      );
-      debugPrint('[ScheduleService] Check auth: $_checkAuth');
-
-      final startTime = DateTime.now();
       _playlists = await _apiService.getPlaylists(
         _authCode!,
         checkAuth: _checkAuth,
       );
-      final duration = DateTime.now().difference(startTime);
 
-
-      // Логируем детали каждого плейлиста
-      for (int i = 0; i < _playlists.length; i++) {
-        final playlist = _playlists[i];
-        debugPrint(
-          '[ScheduleService] Playlist $i: ${playlist.name} (ID: ${playlist.id})',
-        );
-        debugPrint('[ScheduleService] - Tracks: ${playlist.tracks.length}');
-        debugPrint(
-          '[ScheduleService] - Schedule: ${playlist.startTime} - ${playlist.endTime}',
-        );
-      }
-
-      debugPrint('[ScheduleService] Caching playlists...');
       await _cacheService.cachePlaylists(_playlists);
-      debugPrint('[ScheduleService] Playlists cached successfully');
-      debugPrint(
-        '[ScheduleService] ===== LOAD PLAYLISTS FROM API COMPLETED =====',
-      );
-
-      // В онлайн режиме не проверяем кеш - прогрессивная загрузка начнется автоматически
-      debugPrint(
-        '[ScheduleService] Online mode - skipping cache check for all playlists',
-      );
 
       debugPrint(
         '[ScheduleService] Loaded ${_playlists.length} playlists from API',
@@ -1884,10 +1844,12 @@ class ScheduleService extends ChangeNotifier {
 
   // Загрузка плейлистов из кэша
   Future<void> _loadPlaylistsFromCache() async {
-    debugPrint('[ScheduleService] Loading playlists from cache...');
+    debugPrint('[ScheduleService] Loading playlists from cache (SQLite)...');
+    final t0 = DateTime.now();
     _playlists = await _cacheService.getCachedPlaylists();
+    final ms = DateTime.now().difference(t0).inMilliseconds;
     debugPrint(
-      '[ScheduleService] Loaded ${_playlists.length} playlists from cache',
+      '[ScheduleService] Loaded ${_playlists.length} playlists from cache in ${ms}ms',
     );
   }
 
@@ -1939,12 +1901,6 @@ class ScheduleService extends ChangeNotifier {
     // Проверяем качество соединения. getSettings() уже делает реальный запрос →
     // используем его как ping. Если медленно — пропускаем обновление с сервера,
     // играем из кеша. Это также покрывает проверку токена (401 → auto-logout).
-    debugPrint('[ScheduleService] ===== PERIODIC PLAYLIST CHECK STARTED =====');
-    debugPrint(
-      '[ScheduleService] Current playlists count: ${_playlists.length}',
-    );
-    debugPrint('[ScheduleService] Auth code: ${_authCode!.substring(0, 3)}***');
-
     try {
       // Проверяем качество соединения И валидность токена одним запросом.
       // Если сервер отвечает медленно — продолжаем с кешем, мегаплейлист не трогаем.
@@ -3852,96 +3808,7 @@ class ScheduleService extends ChangeNotifier {
   // Получение всех активных плейлистов для текущего времени
   List<Playlist> getAllActivePlaylists([DateTime? time]) {
     final now = time ?? getNowSynced();
-    debugPrint('[ScheduleService] ===== CHECKING ACTIVE PLAYLISTS =====');
-    debugPrint(
-      '[ScheduleService] Current time: ${now.toString()} (${now.weekday}, ${now.hour}:${now.minute.toString().padLeft(2, '0')})',
-    );
-    debugPrint('[ScheduleService] Total playlists: ${_playlists.length}');
-
-    final activePlaylists = <Playlist>[];
-
-    for (final playlist in _playlists) {
-      // debugPrint(
-      //   '[ScheduleService] Checking playlist: ${playlist.name} (ID: ${playlist.id})',
-      // );
-      // debugPrint(
-      //   '[ScheduleService] - Start time: ${playlist.startTime}, End time: ${playlist.endTime}',
-      // );
-      // debugPrint(
-      //   '[ScheduleService] - Start date: ${playlist.startDate}, End date: ${playlist.endDate}',
-      // );
-      // debugPrint('[ScheduleService] - Days: ${playlist.days}');
-      // debugPrint(
-      //   '[ScheduleService] - Current weekday (API format): ${now.weekday - 1}',
-      // );
-
-      // Детальное логирование для отладки
-      final currentMinutes = now.hour * 60 + now.minute;
-      final startMinutes = _timeToMinutesForCheck(playlist.startTime);
-      final endMinutes = _timeToMinutesForCheck(playlist.endTime);
-
-      final isActive = playlist.isActiveAt(now);
-      if (isActive) {
-        activePlaylists.add(playlist);
-        debugPrint(
-          '[ScheduleService] ✓ ${playlist.name} is ACTIVE: time=$currentMinutes (${now.hour}:${now.minute.toString().padLeft(2, '0')}), start=$startMinutes (${playlist.startTime}), end=$endMinutes (${playlist.endTime})',
-        );
-      } else {
-        // Детальная проверка причин
-        int currentMinutes = now.hour * 60 + now.minute;
-        int startMinutes = _timeToMinutesForCheck(playlist.startTime);
-        int endMinutes = _timeToMinutesForCheck(playlist.endTime);
-        bool timeMatch;
-        if (endMinutes > startMinutes) {
-          timeMatch =
-              currentMinutes >= startMinutes && currentMinutes < endMinutes;
-        } else {
-          timeMatch =
-              currentMinutes >= startMinutes || currentMinutes < endMinutes;
-        }
-
-        DateTime? startDate;
-        DateTime? endDate;
-        bool dateMatch = true;
-        try {
-          startDate = _parseDateForCheck(playlist.startDate);
-          endDate = _parseDateForCheck(playlist.endDate);
-          // ВАЖНО: end date включает ВЕСЬ день
-          endDate = DateTime(endDate.year, endDate.month, endDate.day, 23, 59, 59);
-          if (endDate.isBefore(startDate)) {
-            final temp = startDate;
-            startDate = endDate;
-            endDate = temp;
-          }
-          dateMatch = !now.isBefore(startDate) && !now.isAfter(endDate);
-        } catch (e) {
-          debugPrint('[ScheduleService] Error parsing dates: $e');
-        }
-
-        int weekdayApi = now.weekday - 1; // Mon=0..Sun=6
-        bool dayMatch = playlist.days.contains(weekdayApi);
-
-        debugPrint('[ScheduleService] ✗ ${playlist.name} is NOT ACTIVE:');
-        debugPrint(
-          '[ScheduleService]   - Time match: $timeMatch (current: $currentMinutes, start: $startMinutes, end: $endMinutes)',
-        );
-        debugPrint(
-          '[ScheduleService]   - Date match: $dateMatch (start: ${startDate?.toString() ?? "N/A"}, end: ${endDate?.toString() ?? "N/A"})',
-        );
-      }
-    }
-
-    debugPrint(
-      '[ScheduleService] Found ${activePlaylists.length} active playlists',
-    );
-    for (final playlist in activePlaylists) {
-      debugPrint('[ScheduleService] - Active: ${playlist.name}');
-    }
-    debugPrint(
-      '[ScheduleService] ===== ACTIVE PLAYLISTS CHECK COMPLETED =====',
-    );
-
-    return activePlaylists;
+    return _playlists.where((p) => p.isActiveAt(now)).toList();
   }
 
   // Вспомогательные методы для проверки
@@ -4306,9 +4173,6 @@ class ScheduleService extends ChangeNotifier {
       serverTimeUtc.hour, serverTimeUtc.minute, serverTimeUtc.second,
       serverTimeUtc.millisecond,
     );
-    debugPrint(
-      '[ScheduleService] Using NTP synced time: local=$localTime, localUtc=$localUtc, delta=$_serverTimeDelta, syncedServer=$serverTime',
-    );
     return serverTime;
   }
 
@@ -4502,15 +4366,10 @@ class ScheduleService extends ChangeNotifier {
       return;
     }
 
-    debugPrint(
-      '[ScheduleService] startProgressiveDownload called for ${playlist.name}',
-    );
+    debugPrint('[ScheduleService] Starting progressive download for active playlist ${playlist.name}');
 
     // Сбрасываем флаг готовности плейлиста при начале новой загрузки
     _playlistReadyToPlay[playlist.id] = false;
-    debugPrint(
-      '[ScheduleService] Reset playlist readiness flag for ${playlist.name}',
-    );
 
     // Проверяем интернет перед началом загрузки
     final connectivityResult = await Connectivity().checkConnectivity();
@@ -4521,10 +4380,6 @@ class ScheduleService extends ChangeNotifier {
       _notificationController.add('internet_lost');
       return;
     }
-
-    debugPrint(
-      '[ScheduleService] Начинаем прогрессивную загрузку для ${playlist.name}',
-    );
 
     // ВАЖНО: Проверяем кеш перед началом скачивания
     await _updatePlaylistDownloadProgress(playlist.id);
@@ -4578,8 +4433,6 @@ class ScheduleService extends ChangeNotifier {
 
     // Если плейлист еще не готов, скачиваем первые 2 трека
     final downloadedCount = _playlistDownloadedCount[playlist.id] ?? 0;
-    debugPrint('[ScheduleService] Current downloaded count: $downloadedCount');
-
     if (downloadedCount < _minTracksBeforePlay) {
       // Скачиваем треки до порога _minTracksBeforePlay.
       // После первого скачивания обновляем порог по измеренной скорости.
@@ -5084,7 +4937,6 @@ class ScheduleService extends ChangeNotifier {
   Future<void> buildMegaPlaylistFromCache({
     Duration timeout = const Duration(seconds: 20),
   }) async {
-    debugPrint('[ScheduleService] buildMegaPlaylistFromCache: waiting for mega playlist...');
     final deadline = DateTime.now().add(timeout);
     // Ждём пока фоновый _createMegaPlaylist() (запущен в initialize()) не заполнит список
     while (_megaPlaylistTracks.isEmpty && DateTime.now().isBefore(deadline)) {
