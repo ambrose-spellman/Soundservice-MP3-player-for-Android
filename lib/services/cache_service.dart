@@ -982,10 +982,11 @@ class CacheService {
   static const int defaultCacheLimitBytes = 15 * 1024 * 1024 * 1024; // 15 GB
 
   /// Считает суммарный размер всех кешированных файлов (track_cache + audio_cache).
-  Future<int> getCacheSizeBytes() async {
+  /// [cacheDir] — переопределяет базовую директорию (используется в тестах).
+  Future<int> getCacheSizeBytes({Directory? cacheDir}) async {
     int total = 0;
     try {
-      final dir = await getAppCacheDirectory();
+      final dir = cacheDir ?? await getAppCacheDirectory();
       for (final sub in ['track_cache', 'audio_cache']) {
         final subDir = Directory(join(dir.path, sub));
         if (!await subDir.exists()) continue;
@@ -1000,9 +1001,10 @@ class CacheService {
   }
 
   /// Удаляет устаревшую папку audio_cache (старая структура, больше не используется).
-  Future<void> cleanOldAudioCache() async {
+  /// [cacheDir] — переопределяет базовую директорию (используется в тестах).
+  Future<void> cleanOldAudioCache({Directory? cacheDir}) async {
     try {
-      final dir = await getAppCacheDirectory();
+      final dir = cacheDir ?? await getAppCacheDirectory();
       final old = Directory(join(dir.path, 'audio_cache'));
       if (await old.exists()) {
         await old.delete(recursive: true);
@@ -1021,13 +1023,15 @@ class CacheService {
   /// 2. Файл старше [olderThanDays] дней — даём буфер на случай недавнего обновления.
   ///
   /// Вызывается только после завершения фоновой загрузки треков.
+  /// [cacheDir] — переопределяет базовую директорию (используется в тестах).
   Future<void> evictInactiveTracksIfOverLimit(
     Set<int> activeTrackIds, {
     int maxBytes = defaultCacheLimitBytes,
     int olderThanDays = 10,
+    Directory? cacheDir,
   }) async {
     try {
-      final total = await getCacheSizeBytes();
+      final total = await getCacheSizeBytes(cacheDir: cacheDir);
       if (total <= maxBytes) return;
 
       final limitMb = (maxBytes / 1024 / 1024).toStringAsFixed(0);
@@ -1037,15 +1041,18 @@ class CacheService {
         'evicting inactive playlist tracks (older than $olderThanDays days)...',
       );
 
-      final dir = await getAppCacheDirectory();
+      final dir = cacheDir ?? await getAppCacheDirectory();
       final trackCacheDir = Directory(join(dir.path, 'track_cache'));
       if (!await trackCacheDir.exists()) return;
 
       final cutoff = DateTime.now().subtract(Duration(days: olderThanDays));
       int evicted = 0;
       int evictedBytes = 0;
+      int currentSize = total;
 
-      await for (final entity in trackCacheDir.list()) {
+      final entries = await trackCacheDir.list().toList();
+      for (final entity in entries) {
+        if (currentSize <= maxBytes) break; // Limit satisfied — stop evicting
         if (entity is! Directory) continue;
         final trackId = int.tryParse(
           entity.path.split(Platform.pathSeparator).last,
@@ -1067,6 +1074,7 @@ class CacheService {
           await entity.delete(recursive: true);
           evicted++;
           evictedBytes += size;
+          currentSize -= size;
         } catch (_) {}
       }
 
