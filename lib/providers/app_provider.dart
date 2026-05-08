@@ -1132,6 +1132,14 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
 
+    // Если мега-плейлист уже построен из кеша (fallback после таймаута API/сети),
+    // не задерживаем сплеш — начинаем с тем что есть, остальное докачается в фоне
+    final cachedMegaTracks = _scheduleService.megaPlaylistTracks;
+    if (cachedMegaTracks.isNotEmpty) {
+      debugPrint('[AppProvider] _waitForFirstTracks: кеш готов (${cachedMegaTracks.length} треков), пропускаем ожидание сети');
+      return;
+    }
+
     for (int attempt = 0; attempt < maxAttempts; attempt++) {
       // Если сброшен извне (onPlaylistReadyWithTwoTracks, hideDownloadingTracksStageIfReady) — выходим
       if (!_isLoadingFirstTracks) {
