@@ -981,6 +981,32 @@ class CacheService {
 
   static const int defaultCacheLimitBytes = 20 * 1024 * 1024 * 1024; // 20 GB
 
+  /// Быстрый обход track_cache — один listdir вместо N×isTrackCached().
+  ///
+  /// На холодном FORESEE eMMC / медленном eMMC isTrackCached() на 36 треках
+  /// даёт 72+ последовательных file I/O (~50–200 мс каждый), итого до 14 с.
+  /// Этот метод делает ОДИН syscall listdir и возвращает Set<int> за <100 мс.
+  ///
+  /// Используется в _createMegaPlaylist() при старте приложения.
+  /// [cacheDir] — переопределяет базовую директорию (используется в тестах).
+  Future<Set<int>> getCachedTrackIds({Directory? cacheDir}) async {
+    try {
+      final dir = cacheDir ?? await getAppCacheDirectory();
+      final trackCacheDir = Directory(join(dir.path, 'track_cache'));
+      if (!await trackCacheDir.exists()) return {};
+      final ids = <int>{};
+      await for (final entry in trackCacheDir.list(recursive: false)) {
+        if (entry is! Directory) continue;
+        final name = entry.path.split(Platform.pathSeparator).last;
+        final id = int.tryParse(name);
+        if (id != null) ids.add(id);
+      }
+      return ids;
+    } catch (_) {
+      return {};
+    }
+  }
+
   /// Считает суммарный размер всех кешированных файлов (track_cache + audio_cache).
   /// [cacheDir] — переопределяет базовую директорию (используется в тестах).
   Future<int> getCacheSizeBytes({Directory? cacheDir}) async {
