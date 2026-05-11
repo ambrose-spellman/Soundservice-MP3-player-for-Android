@@ -181,14 +181,29 @@ class CommercialPlaybackManager {
         _state.pendingTrackId = null;
 
         try {
-          String audioSource;
+          String? audioSource;
           final localPath = _trackResolver.getLocalPathForTrack(trackToResume);
           if (localPath != null) {
             audioSource = localPath;
           } else if (trackToResume.localPath != null) {
             audioSource = trackToResume.localPath!;
           } else {
-            audioSource = trackToResume.url;
+            // In-memory cache miss — check disk cache before falling back.
+            // Never stream from track.url: SoLoud loadUrl causes hum when the
+            // HTTP buffer underruns (dropped connection, slow network).
+            final cachedPath = await _state.cacheService
+                ?.getTrackLocalPath(trackToResume.id);
+            if (cachedPath != null) {
+              audioSource = cachedPath;
+              _state.localPathsCache[trackToResume.id] = cachedPath;
+            }
+          }
+          if (audioSource == null) {
+            debugPrint('[AudioService] Cannot resume after commercial — track not cached, skipping URL fallback');
+            _state.isResumingAfterCommercial = false;
+            _state.resumeStartTime = null;
+            _state.savedMusicVolume = null;
+            return;
           }
           debugPrint('[AudioService] Resuming with: $audioSource');
 
