@@ -60,12 +60,7 @@ class Playlist {
       timeMatch = currentMinutes >= startMinutes || currentMinutes < endMinutes;
     }
 
-    debugPrint('[isActiveAt] $name: time=${time.hour}:${time.minute.toString().padLeft(2,'0')} '
-      'cur=$currentMinutes start=$startMinutes end=$endMinutes '
-      'midnight=$isMidnightCrossing singleDay=$isSingleDay timeMatch=$timeMatch');
-
     if (!timeMatch) {
-      debugPrint('[isActiveAt] $name: FAIL — time out of range');
       return false;
     }
 
@@ -86,25 +81,15 @@ class Playlist {
 
     final bool beforeStart = dateToCheck.isBefore(start);
     final bool afterEnd = dateToCheck.isAfter(end);
-    debugPrint('[isActiveAt] $name: dateToCheck=$dateToCheck start=$start end=$end '
-      'beforeStart=$beforeStart afterEnd=$afterEnd');
-
     if (beforeStart || afterEnd) {
-      debugPrint('[isActiveAt] $name: FAIL — date out of range');
       return false;
     }
 
     if (days.isEmpty) {
-      debugPrint('[isActiveAt] $name: days empty → never active → false');
       return false;
     }
     int weekdayApi = dateToCheck.weekday - 1;
     bool dayMatch = days.contains(weekdayApi);
-    debugPrint('[isActiveAt] $name: weekday=${dateToCheck.weekday} api=$weekdayApi days=$days dayMatch=$dayMatch');
-
-    if (!dayMatch) {
-      debugPrint('[isActiveAt] $name: FAIL — day not in schedule');
-    }
     return dayMatch;
   }
 

@@ -125,7 +125,6 @@ class ApiService {
         } else {
           return null;
         }
-        debugPrint('[ApiService] settings keys: ${data.keys.toList()}');
         return data;
       }
       return null;

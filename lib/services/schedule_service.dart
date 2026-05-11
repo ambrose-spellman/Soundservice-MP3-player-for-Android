@@ -4206,10 +4206,15 @@ class ScheduleService extends ChangeNotifier {
       return;
     }
 
-    // ВАЖНО: Загружаем первые 2 трека для ВСЕХ плейлистов (не только активных)
-    // чтобы при переключении плейлиста по расписанию там уже были треки
+    // Приоритет: сначала активные плейлисты (2 трека), затем неактивные.
+    // Это гарантирует что мега-плейлист заполнится как можно раньше.
+    final now = getNowSynced();
+    final sortedPlaylists = [
+      ..._playlists.where((p) => p.isActiveAt(now)),
+      ..._playlists.where((p) => !p.isActiveAt(now)),
+    ];
     // ВАЖНО: НЕ устанавливаем _isDownloading, чтобы не блокировать последовательное скачивание
-    for (final playlist in _playlists) {
+    for (final playlist in sortedPlaylists) {
       // ВАЖНО: Проверяем интернет перед каждой итерацией цикла
       if (!_isOnline) {
         debugPrint(

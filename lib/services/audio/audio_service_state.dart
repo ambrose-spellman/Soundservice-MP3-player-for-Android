@@ -95,6 +95,10 @@ class AudioServiceState {
   // ── Refresh timer ──
   Timer? refreshTracksTimer;
 
+  // ── Silent freeze detection ──
+  // Время начала тихого зависания (playing=false, не пауза пользователя)
+  DateTime? silentFreezeStartTime;
+
   // ── Services ──
   BlacklistService? blacklistService;
   CacheService? cacheService;

@@ -44,7 +44,6 @@ class AuthManager {
       );
       performLogout();
     };
-    debugPrint('[AppProvider] Unauthorized handler configured');
   }
 
   /// Автоматический logout при получении 401/403/404

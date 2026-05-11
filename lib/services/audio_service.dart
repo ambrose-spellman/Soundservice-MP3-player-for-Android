@@ -1572,7 +1572,17 @@ class AudioPlayerService {
     final audioSource = await _resolveTrackAudioSource(nextTrack);
     if (audioSource == null) {
       _nextTrackPreloaded = false;
-      debugPrint('[AudioService] Pre-load: next track not available');
+      // Трек не в кеше — запускаем фоновую загрузку заранее (~30 с до конца текущего),
+      // чтобы к переключению трек уже лежал на диске и _setCurrentTrack не ждал скачивания.
+      if (_cacheService != null && !_nextTrackDownloading) {
+        _nextTrackDownloading = true;
+        debugPrint('[AudioService] Pre-load: track not cached, starting background download: ${nextTrack.title}');
+        _cacheService!.downloadSingleTrack(nextTrack).then((_) {
+          debugPrint('[AudioService] Pre-load: background download finished: ${nextTrack.title}');
+        }).catchError((e) {
+          debugPrint('[AudioService] Pre-load: background download failed: $e');
+        });
+      }
       return;
     }
 
@@ -1582,26 +1592,6 @@ class AudioPlayerService {
     if (currentUri != null && audioSource == currentUri) {
       _nextTrackPreloaded = false;
       debugPrint('[AudioService] Pre-load: same file as current (${nextTrack.title}) — skipping');
-      return;
-    }
-
-    final isUrl = audioSource.startsWith('http://') || audioSource.startsWith('https://');
-
-    if (isUrl) {
-      // Трек не в кеше — запускаем фоновую загрузку чтобы к моменту crossfade он был готов.
-      // loadUrl() слишком медленный для больших файлов (30+ МБ) и надёжно не работает.
-      if (_cacheService != null && !_nextTrackDownloading) {
-        _nextTrackDownloading = true;
-        debugPrint('[AudioService] Pre-load: track not cached, starting background download: ${nextTrack.title}');
-        _cacheService!.downloadSingleTrack(nextTrack).then((_) {
-          debugPrint('[AudioService] Pre-load: background download finished: ${nextTrack.title}');
-        }).catchError((e) {
-          debugPrint('[AudioService] Pre-load: background download failed: $e');
-        });
-      } else {
-        debugPrint('[AudioService] Pre-load: track not cached, no cacheService — will use URL at crossfade');
-      }
-      _nextTrackPreloaded = false;
       return;
     }
 

@@ -155,13 +155,14 @@ class TrackSourceResolver {
       } catch (_) {}
     }
 
-    if (track.url.isNotEmpty) {
-      debugPrint(
-        '[AudioService] _resolveTrackAudioSource: using URL fallback for track ${track.id}',
-      );
-      return track.url;
-    }
-
+    // Never fall back to track.url here — this method is used for crossfade
+    // preload. Streaming from HTTP causes ~55 s of audio then hum/noise when
+    // the connection degrades. If the file is not cached locally, return null
+    // so the caller falls back to the normal _setCurrentTrack() path (which
+    // downloads the file before playing it).
+    debugPrint(
+      '[AudioService] resolveTrackAudioSource: no local file for track ${track.id} (${track.title}) — skipping URL fallback',
+    );
     return null;
   }
 
