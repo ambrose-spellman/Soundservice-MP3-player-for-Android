@@ -230,11 +230,12 @@ class CacheService {
         );
 
         final newAudioPath = join(trackDir, 'audio.mp3');
-        final newAudioFile = File(newAudioPath);
+        final tempAudioPath = join(trackDir, 'audio.mp3.tmp');
+        final tempAudioFile = File(tempAudioPath);
 
-        // Удаляем частично скачанный файл, если он есть
-        if (await newAudioFile.exists()) {
-          await newAudioFile.delete();
+        // Удаляем временный файл от предыдущей неудачной попытки
+        if (await tempAudioFile.exists()) {
+          await tempAudioFile.delete();
         }
 
         // Скачиваем файл с увеличенными таймаутами
@@ -249,7 +250,7 @@ class CacheService {
         int? expectedSize;
         await dio.download(
           url,
-          newAudioPath,
+          tempAudioPath,
           onReceiveProgress: (received, total) {
             if (total != -1) {
               expectedSize =
@@ -262,8 +263,8 @@ class CacheService {
         );
 
         // Проверяем, что файл скачался корректно
-        if (await newAudioFile.exists()) {
-          final fileSize = await newAudioFile.length();
+        if (await tempAudioFile.exists()) {
+          final fileSize = await tempAudioFile.length();
 
           // Проверка 1: Файл не пустой
           if (fileSize == 0) {
@@ -288,7 +289,8 @@ class CacheService {
             throw Exception('Файл слишком маленький: $fileSize байт');
           }
 
-          // Все проверки пройдены - файл скачан корректно
+          // Все проверки пройдены — атомарно переименовываем temp → final
+          await tempAudioFile.rename(newAudioPath);
           debugPrint(
             '[CacheService] Трек $trackId успешно скачан в новую структуру (размер: $fileSize байт)',
           );
@@ -321,11 +323,11 @@ class CacheService {
           '[CacheService] Ошибка попытки $attempt скачивания трека $trackId: $e',
         );
 
-        // Удаляем поврежденный файл
-        final newAudioPath = join(trackDir, 'audio.mp3');
-        final newAudioFile = File(newAudioPath);
-        if (await newAudioFile.exists()) {
-          await newAudioFile.delete();
+        // Удаляем временный файл (если остался после неудачной попытки)
+        final tmpPath = join(trackDir, 'audio.mp3.tmp');
+        final tmpFile = File(tmpPath);
+        if (await tmpFile.exists()) {
+          await tmpFile.delete();
         }
 
         if (attempt == maxRetries) {
@@ -421,6 +423,10 @@ class CacheService {
     String? coverUrl,
     required int duration,
   }) async {
+    if (_downloadingTracks[trackId] == true) {
+      debugPrint('[CacheService] Track $trackId already downloading, skipping duplicate');
+      return null;
+    }
     try {
       final dir = await getAppCacheDirectory();
       final trackDir = join(dir.path, 'track_cache', '$trackId');
@@ -430,71 +436,91 @@ class CacheService {
       await trackDirFile.create(recursive: true);
 
       final audioPath = join(trackDir, 'audio.mp3');
+      final tempAudioPath = join(trackDir, 'audio.mp3.tmp');
       final coverPath = coverUrl != null ? join(trackDir, 'cover.jpg') : null;
       final metadataPath = join(trackDir, 'metadata.json');
 
       // Скачиваем аудио с валидацией
       final audioFile = File(audioPath);
-      int? expectedSize; // Ожидаемый размер файла из Content-Length
+      int? expectedSize;
 
       if (!await audioFile.exists()) {
-        debugPrint('[CacheService] Скачиваем аудио для трека $trackId');
-        final dio = Dio();
-        dio.options.connectTimeout = const Duration(seconds: 45);
-        dio.options.receiveTimeout = const Duration(seconds: 120);
-        dio.options.sendTimeout = const Duration(seconds: 45);
+        _downloadingTracks[trackId] = true;
+        _downloadStatusController.add(Map.from(_downloadingTracks));
+        try {
+          debugPrint('[CacheService] Скачиваем аудио для трека $trackId');
+          final dio = Dio();
+          dio.options.connectTimeout = const Duration(seconds: 45);
+          dio.options.receiveTimeout = const Duration(seconds: 120);
+          dio.options.sendTimeout = const Duration(seconds: 45);
 
-        final downloadStartMs = DateTime.now().millisecondsSinceEpoch;
+          final downloadStartMs = DateTime.now().millisecondsSinceEpoch;
+          final tempFile = File(tempAudioPath);
+          if (await tempFile.exists()) await tempFile.delete();
 
-        await dio.download(
-          audioUrl,
-          audioPath,
-          onReceiveProgress: (received, total) {
-            if (total != -1) {
-              expectedSize = total;
-            }
-          },
-        );
-
-        // ВАЛИДАЦИЯ: Проверяем размер скачанного файла
-        if (await audioFile.exists()) {
-          final fileSize = await audioFile.length();
-
-          // Измеряем скорость скачивания
-          final elapsedMs = DateTime.now().millisecondsSinceEpoch - downloadStartMs;
-          if (elapsedMs > 0 && fileSize > 0) {
-            _lastDownloadSpeedBytesPerSecond = (fileSize * 1000 ~/ elapsedMs);
-            debugPrint(
-              '[CacheService] Скорость скачивания: ${(_lastDownloadSpeedBytesPerSecond / 1024).toStringAsFixed(1)} KB/s (трек $trackId, ${fileSize ~/ 1024} KB за ${elapsedMs}ms)',
-            );
-          }
-
-          if (fileSize == 0) {
-            throw Exception('Аудио файл пустой (размер 0 байт)');
-          }
-
-          if (expectedSize != null && fileSize != expectedSize) {
-            debugPrint(
-              '[CacheService] ВНИМАНИЕ: Размер аудио ($fileSize байт) не совпадает с ожидаемым ($expectedSize байт)',
-            );
-            throw Exception(
-              'Аудио скачалось не полностью: получено $fileSize из $expectedSize байт',
-            );
-          }
-
-          if (fileSize < 10240) {
-            debugPrint(
-              '[CacheService] ВНИМАНИЕ: Аудио файл слишком маленький ($fileSize байт)',
-            );
-            throw Exception('Аудио файл слишком маленький: $fileSize байт');
-          }
-
-          debugPrint(
-            '[CacheService] Аудио скачано и проверено: $audioPath (размер: $fileSize байт)',
+          await dio.download(
+            audioUrl,
+            tempAudioPath,
+            onReceiveProgress: (received, total) {
+              if (total != -1) {
+                expectedSize = total;
+              }
+            },
           );
-        } else {
-          throw Exception('Аудио файл не был создан');
+
+          // ВАЛИДАЦИЯ: Проверяем размер скачанного файла
+          if (await tempFile.exists()) {
+            final fileSize = await tempFile.length();
+
+            // Измеряем скорость скачивания
+            final elapsedMs = DateTime.now().millisecondsSinceEpoch - downloadStartMs;
+            if (elapsedMs > 0 && fileSize > 0) {
+              _lastDownloadSpeedBytesPerSecond = (fileSize * 1000 ~/ elapsedMs);
+              debugPrint(
+                '[CacheService] Скорость скачивания: ${(_lastDownloadSpeedBytesPerSecond / 1024).toStringAsFixed(1)} KB/s (трек $trackId, ${fileSize ~/ 1024} KB за ${elapsedMs}ms)',
+              );
+            }
+
+            if (fileSize == 0) {
+              throw Exception('Аудио файл пустой (размер 0 байт)');
+            }
+
+            if (expectedSize != null && fileSize != expectedSize) {
+              debugPrint(
+                '[CacheService] ВНИМАНИЕ: Размер аудио ($fileSize байт) не совпадает с ожидаемым ($expectedSize байт)',
+              );
+              throw Exception(
+                'Аудио скачалось не полностью: получено $fileSize из $expectedSize байт',
+              );
+            }
+
+            if (fileSize < 10240) {
+              debugPrint(
+                '[CacheService] ВНИМАНИЕ: Аудио файл слишком маленький ($fileSize байт)',
+              );
+              throw Exception('Аудио файл слишком маленький: $fileSize байт');
+            }
+
+            // Атомарно переименовываем temp → final
+            await tempFile.rename(audioPath);
+            expectedSize = fileSize;
+            debugPrint(
+              '[CacheService] Аудио скачано и проверено: $audioPath (размер: $fileSize байт)',
+            );
+          } else {
+            throw Exception('Аудио файл не был создан');
+          }
+        } catch (e) {
+          try {
+            final tempFile = File(tempAudioPath);
+            if (await tempFile.exists()) await tempFile.delete();
+          } catch (_) {}
+          _downloadingTracks.remove(trackId);
+          _downloadStatusController.add(Map.from(_downloadingTracks));
+          rethrow;
         }
+        _downloadingTracks.remove(trackId);
+        _downloadStatusController.add(Map.from(_downloadingTracks));
       } else {
         // Файл уже существует - получаем его размер для метаданных
         expectedSize = await audioFile.length();

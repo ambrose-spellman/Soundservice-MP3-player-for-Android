@@ -16,6 +16,7 @@ class CommercialService extends ChangeNotifier {
   final ApiService _apiService = ApiService();
   List<Commercial> _commercials = [];
   Timer? _checkTimer;
+  bool _isDownloadingCommercials = false;
   String? _authCode; // Сохраняем код авторизации для запросов
 
   // Очередь рекламных слотов для обработки пересекающихся времен
@@ -451,6 +452,12 @@ class CommercialService extends ChangeNotifier {
 
   /// Скачивание всех рекламных треков в фоне
   Future<void> _downloadAllCommercials() async {
+    if (_isDownloadingCommercials) {
+      debugPrint('[CommercialService] Already downloading commercials, skipping duplicate call');
+      return;
+    }
+    _isDownloadingCommercials = true;
+    try {
     for (Commercial commercial in _commercials) {
       for (CommercialTrack track in commercial.tracks) {
         await _downloadCommercialTrack(track);
@@ -468,6 +475,9 @@ class CommercialService extends ChangeNotifier {
       '[CommercialService] Starting timer after downloading commercials',
     );
     _startPeriodicCheckTimer();
+    } finally {
+      _isDownloadingCommercials = false;
+    }
   }
 
   /// Скачивание одного рекламного трека
@@ -492,25 +502,32 @@ class CommercialService extends ChangeNotifier {
       }
 
       final localPath = join(commercialDir.path, '${track.id}.mp3');
+      final tempPath = join(commercialDir.path, '${track.id}.mp3.tmp');
 
       debugPrint(
         '[CommercialService] Downloading commercial track ${track.id}...',
       );
 
+      final tempFile = File(tempPath);
+      if (await tempFile.exists()) await tempFile.delete();
+
       final dio = Dio();
       await dio.download(
         track.url,
-        localPath,
+        tempPath,
         onReceiveProgress: (received, total) {
           if (total != -1) {
             // Убираем показ прогресса скачивания рекламы
-            // final progress = (received / total * 100).toStringAsFixed(0);
-            // debugPrint(
-            //   '[CommercialService] Commercial ${track.id}: $progress%',
-            // );
           }
         },
       );
+
+      // Атомарно переименовываем temp → final
+      if (await tempFile.exists() && await tempFile.length() > 0) {
+        await tempFile.rename(localPath);
+      } else {
+        throw Exception('Commercial track ${track.id}: temp file missing or empty');
+      }
 
       debugPrint(
         '[CommercialService] Commercial track ${track.id} downloaded successfully',
