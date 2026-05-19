@@ -2,11 +2,10 @@
 enum AppScreen {
   splash,   // Брендинг (1.5с), всегда показывается первым
   auth,     // Ввод кода (если нет сохранённого или код невалиден)
-  loading,  // Прогресс загрузки (плейлисты + первые треки)
-  player,   // Основной плеер
+  player,   // Основной плеер (показывает PlaylistDownloadingWidget при isLoadingFirstTracks=true)
 }
 
-/// Этапы загрузки при старте (онбординг) — используется внутри AppScreen.loading
+/// Этапы загрузки при старте — отображается через PlaylistDownloadingWidget внутри плеера
 enum LoadingStage {
   none, // Нет загрузки
   checkingPlaylists, // "Смотрим какие плейлисты активны"

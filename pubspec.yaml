@@ -41,7 +41,7 @@ dependencies:
     path: flutter_soloud_fork
   # Сеть и данные
   dio: 5.9.0
-  connectivity_plus: 7.0.0
+  connectivity_plus: 6.0.5
   
   # Время и планирование
   cron: 0.6.2

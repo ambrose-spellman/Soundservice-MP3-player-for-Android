@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'package:just_audio/just_audio.dart' show ProcessingState;
 import '../../models/playlist.dart';
-import '../blacklist_service.dart';
 import '../cache_service.dart' hide debugPrint;
 import '../api_service.dart';
 import 'controllers/soloud_crossfade_controller.dart';
@@ -100,7 +99,6 @@ class AudioServiceState {
   DateTime? silentFreezeStartTime;
 
   // ── Services ──
-  BlacklistService? blacklistService;
   CacheService? cacheService;
   ApiService? apiService;
   String? authCode;
@@ -108,7 +106,6 @@ class AudioServiceState {
   // ── Callbacks ──
   Function(int)? onTrackStarted;
   Function()? onTrackCompleted;
-  Function(Playlist?)? onAllTracksBlacklisted;
   Function()? onTrackChanged;
   Function()? onTrackSwitched;
   Function()? onPlaylistChanged;

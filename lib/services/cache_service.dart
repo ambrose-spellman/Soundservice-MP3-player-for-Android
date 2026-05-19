@@ -36,9 +36,21 @@ class CacheService {
   final List<_DownloadTask> _backgroundDownloadQueue = [];
   bool _isBackgroundDownloading = false;
 
+  // Токен отмены для всех in-flight Dio загрузок.
+  // Вызывается в cancelAllDownloads() перед clearCache() чтобы освободить
+  // file handles — без этого Directory.delete(recursive:true) падает на Windows
+  // потому что OS блокирует файл открытый процессом Dio.
+  CancelToken _downloadCancelToken = CancelToken();
+
   // Измерение скорости последнего скачивания (байт/сек)
   int _lastDownloadSpeedBytesPerSecond = 0;
   int get downloadSpeedBytesPerSecond => _lastDownloadSpeedBytesPerSecond;
+
+  // Прогресс скачивания текущего трека в байтах (для UI прогресс-бара)
+  int _currentTrackDownloadReceived = 0;
+  int _currentTrackDownloadTotal = 0;
+  int get currentTrackDownloadReceived => _currentTrackDownloadReceived;
+  int get currentTrackDownloadTotal => _currentTrackDownloadTotal;
 
   Future<Database> get database async {
     if (_database != null) return _database!;
@@ -121,6 +133,17 @@ class CacheService {
       debugPrint('[CacheService] Error loading cached playlists: $e');
       return [];
     }
+  }
+
+  /// Отменяет все in-flight Dio загрузки и сбрасывает токен.
+  /// Вызывать ДО clearCache() при logout — иначе Windows блокирует директорию.
+  void cancelAllDownloads() {
+    _downloadCancelToken.cancel('logout');
+    _downloadCancelToken = CancelToken();
+    _downloadingTracks.clear();
+    _currentTrackDownloadReceived = 0;
+    _currentTrackDownloadTotal = 0;
+    debugPrint('[CacheService] All downloads cancelled');
   }
 
   Future<void> clearCache() async {
@@ -251,6 +274,7 @@ class CacheService {
         await dio.download(
           url,
           tempAudioPath,
+          cancelToken: _downloadCancelToken,
           onReceiveProgress: (received, total) {
             if (total != -1) {
               expectedSize =
@@ -386,7 +410,7 @@ class CacheService {
 
       // Скачиваем файл
       final dio = Dio();
-      await dio.download(url, coverPath);
+      await dio.download(url, coverPath, cancelToken: _downloadCancelToken);
 
       // Обновляем метаданные трека
       if (cachedTrack != null) {
@@ -458,15 +482,24 @@ class CacheService {
           final tempFile = File(tempAudioPath);
           if (await tempFile.exists()) await tempFile.delete();
 
+          _currentTrackDownloadReceived = 0;
+          _currentTrackDownloadTotal = 0;
+
           await dio.download(
             audioUrl,
             tempAudioPath,
+            cancelToken: _downloadCancelToken,
             onReceiveProgress: (received, total) {
+              _currentTrackDownloadReceived = received;
               if (total != -1) {
                 expectedSize = total;
+                _currentTrackDownloadTotal = total;
               }
             },
           );
+
+          _currentTrackDownloadReceived = 0;
+          _currentTrackDownloadTotal = 0;
 
           // ВАЛИДАЦИЯ: Проверяем размер скачанного файла
           if (await tempFile.exists()) {
@@ -533,7 +566,7 @@ class CacheService {
         if (!await coverFile.exists()) {
           debugPrint('[CacheService] Скачиваем обложку для трека $trackId');
           final dio = Dio();
-          await dio.download(coverUrl, coverPath);
+          await dio.download(coverUrl, coverPath, cancelToken: _downloadCancelToken);
           debugPrint('[CacheService] Обложка скачана: $coverPath');
         }
         finalCoverPath = coverPath;
@@ -763,42 +796,6 @@ class CacheService {
     }
   }
 
-  // Получение всех локальных файлов для отладки
-  Future<List<String>> getAllLocalFiles() async {
-    try {
-      final directory = await getAppCacheDirectory();
-      final possibleDirs = [
-        join(directory.path, 'tracks'),
-        join(directory.path, 'audio_cache'),
-        join(directory.path, 'app_flutter', 'audio_cache'),
-      ];
-
-      List<String> allFiles = [];
-
-      for (final dirPath in possibleDirs) {
-        final tracksDir = Directory(dirPath);
-        if (await tracksDir.exists()) {
-          final files = await tracksDir.list().toList();
-          for (final file in files) {
-            if (file is File && file.path.endsWith('.mp3')) {
-              allFiles.add(file.path);
-            }
-          }
-        }
-      }
-
-      debugPrint('[CacheService] Found ${allFiles.length} local audio files:');
-      for (final file in allFiles) {
-        debugPrint('[CacheService] - $file');
-      }
-
-      return allFiles;
-    } catch (e) {
-      debugPrint('[CacheService] Error getting all local files: $e');
-      return [];
-    }
-  }
-
   // Проверка, скачивается ли трек в данный момент
   bool isTrackDownloading(int trackId) {
     return _downloadingTracks[trackId] ?? false;
@@ -917,29 +914,6 @@ class CacheService {
     debugPrint('[CacheService] Прогрессивная загрузка завершена');
   }
 
-  // Проверка недоскаченных треков плейлиста (без автоматической загрузки)
-  Future<List<Track>> getMissingTracks(Playlist playlist) async {
-    debugPrint(
-      '[CacheService] Проверяем недоскаченные треки в плейлисте ${playlist.name}...',
-    );
-
-    List<Track> missingTracks = [];
-    for (final track in playlist.tracks) {
-      final isCached = await isTrackCached(track.id);
-      if (!isCached) {
-        debugPrint(
-          '[CacheService] Трек ${track.title} (ID: ${track.id}) недоскачен',
-        );
-        missingTracks.add(track);
-      }
-    }
-
-    debugPrint(
-      '[CacheService] Найдено ${missingTracks.length} недоскаченных треков',
-    );
-    return missingTracks;
-  }
-
   // Загрузка одного трека по требованию (для прогрессивной загрузки)
   Future<CachedTrack?> downloadSingleTrack(Track track) async {
     debugPrint(
@@ -972,18 +946,6 @@ class CacheService {
         '[CacheService] Ошибка загрузки трека ${track.id} по требованию: $e',
       );
       return null;
-    }
-  }
-
-  // Очистка кэша плейлистов (при смене аккаунта)
-  Future<void> clearPlaylistsCache() async {
-    try {
-      final db = await database;
-      await db.delete(_tableName);
-      debugPrint('[CacheService] Cleared all cached playlists from database');
-    } catch (e) {
-      debugPrint('[CacheService] Error clearing playlists cache: $e');
-      rethrow;
     }
   }
 
@@ -1033,6 +995,41 @@ class CacheService {
     }
   }
 
+  /// Возвращает Map trackId → путь к audio.mp3 для полностью скачанных треков.
+  ///
+  /// В отличие от getCachedTrackIds(), проверяет что audio.mp3 реально существует
+  /// (не только директория). Это исключает треки в процессе скачивания (у них
+  /// есть директория track_cache/<id>/ но только .tmp файл, без audio.mp3).
+  ///
+  /// Используется в _buildMegaPlaylist() чтобы:
+  /// 1. Включать только треки с готовым аудиофайлом (не in-progress загрузки)
+  /// 2. Устанавливать localPath на каждом треке, чтобы AudioService сразу
+  ///    находил файл без дополнительного getTrackLocalPath() вызова.
+  ///
+  /// [cacheDir] — переопределяет базовую директорию (используется в тестах).
+  Future<Map<int, String>> getCachedTrackIdToPath({Directory? cacheDir}) async {
+    try {
+      final dir = cacheDir ?? await getAppCacheDirectory();
+      final trackCacheDir = Directory(join(dir.path, 'track_cache'));
+      if (!await trackCacheDir.exists()) return {};
+      final result = <int, String>{};
+      await for (final entry in trackCacheDir.list(recursive: false)) {
+        if (entry is! Directory) continue;
+        final name = entry.path.split(Platform.pathSeparator).last;
+        final id = int.tryParse(name);
+        if (id != null) {
+          final audioPath = join(entry.path, 'audio.mp3');
+          if (await File(audioPath).exists()) {
+            result[id] = audioPath;
+          }
+        }
+      }
+      return result;
+    } catch (_) {
+      return {};
+    }
+  }
+
   /// Считает суммарный размер всех кешированных файлов (track_cache + audio_cache).
   /// [cacheDir] — переопределяет базовую директорию (используется в тестах).
   Future<int> getCacheSizeBytes({Directory? cacheDir}) async {
@@ -1050,21 +1047,6 @@ class CacheService {
       }
     } catch (_) {}
     return total;
-  }
-
-  /// Удаляет устаревшую папку audio_cache (старая структура, больше не используется).
-  /// [cacheDir] — переопределяет базовую директорию (используется в тестах).
-  Future<void> cleanOldAudioCache({Directory? cacheDir}) async {
-    try {
-      final dir = cacheDir ?? await getAppCacheDirectory();
-      final old = Directory(join(dir.path, 'audio_cache'));
-      if (await old.exists()) {
-        await old.delete(recursive: true);
-        foundation.debugPrint('[CacheService] Deleted old audio_cache (legacy)');
-      }
-    } catch (e) {
-      foundation.debugPrint('[CacheService] cleanOldAudioCache error: $e');
-    }
   }
 
   /// Удаляет треки неактивных плейлистов если кеш превысил [maxBytes].

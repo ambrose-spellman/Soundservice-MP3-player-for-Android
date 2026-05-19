@@ -55,6 +55,108 @@ class PlayerScreen extends StatelessWidget {
           );
         }
 
+        // Первый запуск: треки ещё не скачаны, плейлист активен — показываем
+        // экран загрузки треков пока isLoadingFirstTracks = true.
+        if (provider.isLoadingFirstTracks) {
+          final downloaded = provider.firstTracksDownloaded;
+          final required = provider.firstTracksTotal;
+          final cache = provider.scheduleService.cacheService;
+          final playlistName =
+              provider.scheduleService.currentActivePlaylist?.name ??
+              provider.currentPlaylist?.name ??
+              'Плейлист';
+          return Scaffold(
+            backgroundColor: Colors.black,
+            appBar: AppBar(
+              backgroundColor: Colors.black,
+              elevation: 0,
+              leading: Padding(
+                padding: const EdgeInsets.all(8.0),
+                child: Image.asset(
+                  'assets/icon/app_icon.png',
+                  width: 32,
+                  height: 32,
+                ),
+              ),
+              title: const Text(
+                'Sound Service',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              centerTitle: true,
+              actions: _buildAppBarActions(context, provider),
+            ),
+            body: PlaylistDownloadingWidget(
+              playlistName: playlistName,
+              downloadedCount: downloaded.clamp(0, required),
+              requiredCount: required,
+              bytesReceived: cache.currentTrackDownloadReceived,
+              bytesTotal: cache.currentTrackDownloadTotal,
+            ),
+          );
+        }
+
+        // Нет интернета при старте и нет кешированных треков
+        if (provider.isOfflineNoTracks) {
+          return Scaffold(
+            backgroundColor: Colors.black,
+            appBar: AppBar(
+              backgroundColor: Colors.black,
+              elevation: 0,
+              leading: Padding(
+                padding: const EdgeInsets.all(8.0),
+                child: Image.asset('assets/icon/app_icon.png', width: 32, height: 32),
+              ),
+              title: const Text(
+                'Sound Service',
+                style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+              ),
+              centerTitle: true,
+              actions: _buildAppBarActions(context, provider),
+            ),
+            body: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(32.0),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.wifi_off, size: 72, color: Colors.grey[600]),
+                    const SizedBox(height: 24),
+                    const Text(
+                      'Нет подключения к интернету',
+                      style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600, color: Colors.white),
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      'Треки ещё не загружены. Подключитесь к интернету и нажмите «Повторить».',
+                      style: TextStyle(fontSize: 14, color: Colors.grey[400]),
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 32),
+                    provider.isRetryingSetup
+                        ? const CircularProgressIndicator(color: Color(0xFF4CAF50))
+                        : ElevatedButton.icon(
+                            onPressed: () => provider.retryPlayerSetup(),
+                            icon: const Icon(Icons.refresh),
+                            label: const Text('Повторить'),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF4CAF50),
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 14),
+                              textStyle: const TextStyle(fontSize: 16),
+                            ),
+                          ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        }
+
         // Показываем прогресс скачивания, если плейлист по расписанию ещё качается
         if (provider.hasNoActivePlaylists) {
           final now = provider.scheduleService.getNowSynced();
@@ -70,6 +172,7 @@ class PlayerScreen extends StatelessWidget {
           if (downloadingPlaylist != null) {
             final downloaded = provider.scheduleService.getPlaylistDownloadedCount(downloadingPlaylist.id);
             final required = provider.scheduleService.minTracksBeforePlay;
+            final cache = provider.scheduleService.cacheService;
             return Scaffold(
               backgroundColor: Colors.black,
               appBar: AppBar(
@@ -98,6 +201,8 @@ class PlayerScreen extends StatelessWidget {
                 playlistName: downloadingPlaylist.name,
                 downloadedCount: downloaded.clamp(0, required),
                 requiredCount: required,
+                bytesReceived: cache.currentTrackDownloadReceived,
+                bytesTotal: cache.currentTrackDownloadTotal,
               ),
             );
           }
@@ -642,16 +747,9 @@ class PlayerScreen extends StatelessWidget {
           _addToBlacklist(context);
         } else {
           final tracksCount = provider.megaPlaylistTracksCount;
-          final limitMessage = provider.blacklistLimitMessage;
-          String message;
-          if (limitMessage != null) {
-            message = limitMessage;
-          } else if (tracksCount <= 15) {
-            message =
-                'Недостаточно треков: для добавления в черный список необходимо больше 15 скачанных треков. Сейчас доступно $tracksCount.';
-          } else {
-            message = 'Кнопка недоступна';
-          }
+          final message = tracksCount <= 15
+              ? 'Недостаточно треков: для добавления в черный список необходимо больше 15 скачанных треков. Сейчас доступно $tracksCount.'
+              : 'Кнопка недоступна';
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(message),
@@ -679,8 +777,6 @@ class PlayerScreen extends StatelessWidget {
           : AppColors.textSecondary.withValues(alpha: 0.5),
       tooltip: provider.isAddingToBlacklist
           ? 'Добавление в черный список...'
-          : provider.blacklistLimitMessage != null
-          ? provider.blacklistLimitMessage!
           : !provider.canAddToBlacklist
           ? 'Недостаточно треков (минимум 16 для добавления в черный список)'
           : 'Добавить в черный список',
@@ -934,10 +1030,8 @@ class PlayerScreen extends StatelessWidget {
       context: context,
       builder: (context) => LogoutDialog(
         onLogout: () {
-          // Логика выхода
           final provider = Provider.of<AppProvider>(context, listen: false);
           provider.logout();
-          Navigator.of(context).pushReplacementNamed('/auth');
         },
       ),
     );

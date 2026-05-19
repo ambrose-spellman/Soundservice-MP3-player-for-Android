@@ -1,4 +1,5 @@
-﻿import 'dart:io';
+﻿import 'dart:async';
+import 'dart:io';
 import 'package:flutter/foundation.dart' as foundation;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -10,7 +11,6 @@ import 'constants/colors.dart';
 import 'screens/auth_screen.dart';
 import 'screens/navigation_panel.dart';
 import 'widgets/splash_screen.dart';
-import 'widgets/onboarding_loading_screen.dart';
 import 'widgets/loading_skeleton.dart';
 import 'services/log_service.dart';
 import 'services/cache_service.dart';
@@ -41,14 +41,35 @@ void main() async {
 
   // Pre-warm SharedPreferences — на FORESEE SSD / eMMC первый вызов может
   // занимать секунды (path_provider → SHGetKnownFolderPath → файл на диске).
-  await SharedPreferences.getInstance();
+  // На Celeron N4020 + медленный eMMC + Windows 10 LTSC 1809 чтение файла может
+  // занимать 30–60 с. Храним результат и передаём в AppProvider, чтобы вторичный
+  // вызов getInstance() не блокировал initialize() (тот же pending Completer).
+  AppLogger.log('[main] SharedPreferences pre-warm start');
+  SharedPreferences? prewarmedPrefs;
+  try {
+    prewarmedPrefs = await SharedPreferences.getInstance().timeout(
+      const Duration(seconds: 60), // 6× больше: покрывает медленные eMMC
+    );
+    AppLogger.log('[main] SharedPreferences pre-warm done');
+  } catch (e) {
+    AppLogger.log('[main] SharedPreferences pre-warm timeout/error: $e');
+  }
+  // Передаём предзагруженный экземпляр в AppProvider, чтобы он не вызывал
+  // getInstance() повторно и не ждал того же зависшего Completer.
+  if (prewarmedPrefs != null) {
+    AppProvider.setPrewarmedPrefs(prewarmedPrefs);
+  }
 
   // Pre-warm SQLite — openDatabase() на FORESEE SSD занимает 2-5с при первом
   // обращении. Открываем заранее чтобы в ScheduleService.initialize() был кеш.
   if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+    AppLogger.log('[main] SQLite pre-warm start');
     try {
-      await CacheService().database;
+      await CacheService().database.timeout(
+        const Duration(seconds: 10),
+      );
     } catch (_) {}
+    AppLogger.log('[main] SQLite pre-warm done');
   }
 
   runApp(const MusicPlayerApp());
@@ -103,8 +124,6 @@ class AppRouter extends StatelessWidget {
             return const SplashScreen();
           case AppScreen.auth:
             return const AuthScreen();
-          case AppScreen.loading:
-            return const OnboardingLoadingScreen();
           case AppScreen.player:
             return const NavigationPanel();
         }

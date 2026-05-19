@@ -129,11 +129,6 @@ class TrackSourceResolver {
 
   /// Разрешает аудио-источник для трека (локальный файл или URL)
   Future<String?> resolveTrackAudioSource(Track track) async {
-    if (_state.blacklistService != null &&
-        _state.blacklistService!.isTrackBlacklisted(track.id)) {
-      return null;
-    }
-
     final localPath = getLocalPathForTrack(track);
     if (localPath != null) {
       final file = File(localPath);
@@ -173,8 +168,6 @@ class TrackSourceResolver {
     debugPrint(
       '[AudioService] Updating local paths for playlist: ${_state.currentPlaylist!.name}',
     );
-
-    await _state.cacheService!.getAllLocalFiles();
 
     int foundFiles = 0;
     for (final track in _state.currentPlaylist!.tracks) {

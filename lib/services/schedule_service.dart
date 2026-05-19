@@ -46,6 +46,7 @@ class ScheduleService extends ChangeNotifier {
   Timer? _syncTimer;
   Timer? _cacheStatusTimer;
   Timer? _playlistCheckTimer; // Таймер проверки плейлистов каждые 3 минуты
+  Timer? _downloadProgressTimer; // Периодическое обновление UI во время скачивания
   String? _authCode;
   int? _lastSentCurrentSongId;
   StreamSubscription<ja.PlayerState>? _playerStateSubscription;
@@ -122,8 +123,14 @@ class ScheduleService extends ChangeNotifier {
 
   // Новая логика прогрессивной загрузки
   bool _isDownloading = false;
+  bool _isPreloading = false; // preloadAllPlaylists() активен
   Playlist? _currentDownloadingPlaylist;
   bool _isDownloadPaused = false;
+
+  // Плейлисты, для которых уже запущено скачивание. Предотвращает повторный
+  // запуск preload каждую минуту когда треки из нового плейлиста ещё не попали
+  // в мега-плейлист (prevActivePlaylistIds выводится из текущих треков).
+  final Set<int> _downloadTriggeredPlaylistIds = {};
 
   // Минимальное количество треков в кеше перед стартом воспроизведения.
   // По умолчанию 5 (безопасное значение). После замера скорости первого
@@ -203,6 +210,7 @@ class ScheduleService extends ChangeNotifier {
 
   // Геттеры для новой логики
   bool get isDownloading => _isDownloading;
+  bool get isPreloading => _isPreloading;
   Playlist? get currentDownloadingPlaylist => _currentDownloadingPlaylist;
   bool get isDownloadPaused => _isDownloadPaused;
 
@@ -443,10 +451,13 @@ class ScheduleService extends ChangeNotifier {
 
   // Принудительная проверка кеша для всех плейлистов
   Future<void> refreshAllPlaylistsCacheStatus() async {
+    // One listdir instead of N×loadCachedTrack() — accurate and fast
+    final cachedIds = (await _cacheService.getCachedTrackIdToPath()).keys.toSet();
     for (final playlist in _playlists) {
-      await _updatePlaylistDownloadProgress(playlist.id);
+      _playlistDownloadedCount[playlist.id] =
+          playlist.tracks.where((t) => cachedIds.contains(t.id)).length;
     }
-    notifyListeners(); // Уведомляем UI об обновлении
+    notifyListeners();
   }
 
   int getPlaylistTotalCount(int playlistId) {
@@ -483,14 +494,18 @@ class ScheduleService extends ChangeNotifier {
     }
 
     // Собираем скачанные треки по плейлистам.
-    // Используем быстрый обход директории вместо isTrackCached() на каждый трек:
-    // один listdir вместо N×(чтение metadata.json + проверка размера файла).
-    // На холодном FORESEE eMMC это даёт ускорение с 5–20 с до <100 мс.
-    final cachedIds = await _cacheService.getCachedTrackIds();
+    // getCachedTrackIdToPath(): один listdir + File.exists() для audio.mp3 —
+    // быстро и фильтрует in-progress .tmp загрузки. Также возвращает пути,
+    // поэтому треки в мега-плейлисте сразу получают localPath (AudioService
+    // не делает дополнительных I/O для поиска файла при воспроизведении).
+    final cachedIdToPath = await _cacheService.getCachedTrackIdToPath();
     final perPlaylistTracks = <int, List<Track>>{}; // playlistId -> tracks
     for (final playlist in activePlaylists) {
       final downloadedTracks = playlist.tracks
-          .where((t) => cachedIds.contains(t.id))
+          .where((t) => cachedIdToPath.containsKey(t.id))
+          .map((t) => t.localPath != null
+              ? t
+              : t.copyWith(localPath: cachedIdToPath[t.id]))
           .toList();
       // ВАЖНО: Перемешиваем треки внутри плейлиста только в режиме random
       // В режиме round-robin сохраняем порядок для равномерного чередования
@@ -930,12 +945,27 @@ class ScheduleService extends ChangeNotifier {
 
       // ВАЖНО: Начинаем скачивание для новых активных плейлистов
       // чтобы их треки были доступны для воспроизведения
-      final newActivePlaylistIds = currentActivePlaylistIds.difference(prevActivePlaylistIds);
+
+      // Очищаем ID деактивированных плейлистов чтобы при повторной активации
+      // скачивание запустилось снова.
+      final deactivatedIds = prevActivePlaylistIds.difference(currentActivePlaylistIds);
+      _downloadTriggeredPlaylistIds.removeAll(deactivatedIds);
+
+      // prevActivePlaylistIds выводится из треков в мега-плейлисте, а не из
+      // расписания. Пока треки нового плейлиста не скачаны, его ID отсутствует
+      // в prevActivePlaylistIds и каждый вызов _updateMegaPlaylist() видит его
+      // как «новый» — это приводит к повторному запуску скачивания каждую минуту.
+      // _downloadTriggeredPlaylistIds запоминает, для каких плейлистов скачивание
+      // уже было запущено, и предотвращает дублирование.
+      final newActivePlaylistIds = currentActivePlaylistIds
+          .difference(prevActivePlaylistIds)
+          .difference(_downloadTriggeredPlaylistIds);
+
       if (newActivePlaylistIds.isNotEmpty) {
         debugPrint(
           '[ScheduleService] New active playlists detected in mega playlist update: $newActivePlaylistIds, starting download',
         );
-        
+
         for (final playlistId in newActivePlaylistIds) {
           final newPlaylist = activePlaylists.firstWhere(
             (p) => p.id == playlistId,
@@ -950,8 +980,9 @@ class ScheduleService extends ChangeNotifier {
               tracks: [],
             ),
           );
-          
+
           if (newPlaylist.id != -1) {
+            _downloadTriggeredPlaylistIds.add(playlistId);
             debugPrint(
               '[ScheduleService] Starting download for newly activated playlist: ${newPlaylist.name}',
             );
@@ -4038,6 +4069,10 @@ class ScheduleService extends ChangeNotifier {
     // ВАЖНО: Останавливаем аудиосервис АСИНХРОННО и ждем завершения
     debugPrint('[ScheduleService] Stopping audio service...');
     await audioService.stop();
+    // Принудительно освобождаем SoLoud engine + все file handles.
+    // На Windows открытый аудиофайл заблокирован OS пока движок жив —
+    // без releaseEngineHandles() Directory.delete(recursive:true) падает тихо.
+    audioService.releaseEngineHandles();
     // Очищаем все треки из аудиосервиса при logout
     audioService.clearAllTracks();
     debugPrint(
@@ -4053,6 +4088,11 @@ class ScheduleService extends ChangeNotifier {
 
     // Очищаем кеш треков при logout
     try {
+      debugPrint('[ScheduleService] Cancelling in-flight downloads...');
+      // Отменяем все активные Dio загрузки — освобождаем file handles.
+      // Без этого на Windows Directory.delete(recursive:true) молча падает
+      // потому что OS блокирует файл (.tmp) открытым процессом Dio.
+      _cacheService.cancelAllDownloads();
       debugPrint('[ScheduleService] Clearing cache during logout...');
       await _cacheService.clearCache();
       debugPrint('[ScheduleService] Cache cleared successfully');
@@ -4206,6 +4246,8 @@ class ScheduleService extends ChangeNotifier {
       return;
     }
 
+    _isPreloading = true;
+    try {
     // Приоритет: сначала активные плейлисты (2 трека), затем неактивные.
     // Это гарантирует что мега-плейлист заполнится как можно раньше.
     final now = getNowSynced();
@@ -4215,6 +4257,10 @@ class ScheduleService extends ChangeNotifier {
     ];
     // ВАЖНО: НЕ устанавливаем _isDownloading, чтобы не блокировать последовательное скачивание
     for (final playlist in sortedPlaylists) {
+      if (_isDisposed || _isDownloadPaused) {
+        debugPrint('[ScheduleService] Preload loop aborted (disposed=$_isDisposed, paused=$_isDownloadPaused)');
+        break;
+      }
       // ВАЖНО: Проверяем интернет перед каждой итерацией цикла
       if (!_isOnline) {
         debugPrint(
@@ -4249,7 +4295,14 @@ class ScheduleService extends ChangeNotifier {
       '[ScheduleService] Reset download flags after preload completion',
     );
 
-    // Обновляем мега-плейлист после предзагрузки
+    } finally {
+      // Сначала сбрасываем флаг, затем обновляем мега-плейлист — чтобы
+      // _notifyCompletors в AppProvider увидел isPreloading=false и мог
+      // завершить event-driven ожидание (Completer) если треки готовы.
+      _isPreloading = false;
+    }
+
+    // Обновляем мега-плейлист после предзагрузки (вызывает notifyListeners)
     try {
       await _updateMegaPlaylist();
       debugPrint(
@@ -4260,10 +4313,19 @@ class ScheduleService extends ChangeNotifier {
         '[ScheduleService] Error updating mega playlist after preload: $e',
       );
     }
+
+    // Гарантируем уведомление даже если _updateMegaPlaylist не вызвал notifyListeners
+    // (например когда мега-плейлист не изменился). Это нужно чтобы AppProvider
+    // _notifyCompletors() получил шанс проверить "preload done + no tracks → offline".
+    notifyListeners();
   }
 
   // Предварительная загрузка первых 2 треков конкретного плейлиста (для ВСЕХ плейлистов)
   Future<void> _preloadPlaylistFirstTracksForAll(Playlist playlist) async {
+    if (_isDisposed || _isDownloadPaused) {
+      debugPrint('[ScheduleService] _preloadPlaylistFirstTracksForAll aborted (disposed=$_isDisposed)');
+      return;
+    }
     if (playlist.tracks.isEmpty) {
       debugPrint('[ScheduleService] Playlist ${playlist.name} has no tracks');
       return;
@@ -4298,6 +4360,10 @@ class ScheduleService extends ChangeNotifier {
 
     while (downloadedCount < needToDownload &&
         trackIndex < shuffledTracks.length) {
+      if (_isDisposed || _isDownloadPaused) {
+        debugPrint('[ScheduleService] Track download loop interrupted (disposed=$_isDisposed)');
+        return;
+      }
       // ВАЖНО: Проверяем интернет перед каждой итерацией скачивания
       if (!_isOnline) {
         debugPrint(
@@ -4440,6 +4506,16 @@ class ScheduleService extends ChangeNotifier {
 
     notifyListeners();
 
+    // Периодически обновляем UI (каждые 250 мс) чтобы прогресс-бар скачивания
+    // отображал реальное число байт, даже пока trk ещё не скачан полностью
+    _downloadProgressTimer?.cancel();
+    _downloadProgressTimer = Timer.periodic(
+      const Duration(milliseconds: 250),
+      (_) {
+        if (!_isDisposed) notifyListeners();
+      },
+    );
+
     // Если плейлист еще не готов, скачиваем первые 2 трека
     final downloadedCount = _playlistDownloadedCount[playlist.id] ?? 0;
     if (downloadedCount < _minTracksBeforePlay) {
@@ -4460,7 +4536,11 @@ class ScheduleService extends ChangeNotifier {
           if (nowDownloaded >= _minTracksBeforePlay) break;
         }
       }
+      _downloadProgressTimer?.cancel();
+      _downloadProgressTimer = null;
     } else {
+      _downloadProgressTimer?.cancel();
+      _downloadProgressTimer = null;
       debugPrint(
         '[ScheduleService] Playlist already has enough tracks to start ($_minTracksBeforePlay)',
       );

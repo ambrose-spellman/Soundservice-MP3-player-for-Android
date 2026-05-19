@@ -63,8 +63,6 @@ class AudioPlayerService {
   Map<int, String> get _localPathsCache => _state.localPathsCache;
 
   // ── State delegates: services ──
-  BlacklistService? get _blacklistService => _state.blacklistService;
-  set _blacklistService(BlacklistService? v) => _state.blacklistService = v;
   CacheService? get _cacheService => _state.cacheService;
   set _cacheService(CacheService? v) => _state.cacheService = v;
   ApiService? get _apiService => _state.apiService;
@@ -129,8 +127,6 @@ class AudioPlayerService {
   set onTrackStarted(Function(int)? v) => _state.onTrackStarted = v;
   Function()? get onTrackCompleted => _state.onTrackCompleted;
   set onTrackCompleted(Function()? v) => _state.onTrackCompleted = v;
-  Function(Playlist?)? get onAllTracksBlacklisted => _state.onAllTracksBlacklisted;
-  set onAllTracksBlacklisted(Function(Playlist?)? v) => _state.onAllTracksBlacklisted = v;
   Function()? get onTrackChanged => _state.onTrackChanged;
   set onTrackChanged(Function()? v) => _state.onTrackChanged = v;
   Function()? get onTrackSwitched => _state.onTrackSwitched;
@@ -845,11 +841,6 @@ class AudioPlayerService {
     );
   }
 
-  // Установка сервиса черного списка
-  void setBlacklistService(BlacklistService blacklistService) {
-    _blacklistService = blacklistService;
-  }
-
   // Установка сервиса кеша
   void setCacheService(CacheService cacheService) {
     _cacheService = cacheService;
@@ -1214,6 +1205,20 @@ class AudioPlayerService {
       debugPrint(
         '[AudioService] Final synced index: $_currentTrackIndex/${_currentShuffledTracks.length}',
       );
+
+      // Если источник не загружен, но воспроизведение должно было идти —
+      // первый трек только что докачался в фоне, запускаем немедленно.
+      if (_wasPlaying &&
+          (_audioPlayer.currentSourceUri == null ||
+              _audioPlayer.currentSourceUri!.isEmpty) &&
+          _currentShuffledTracks.isNotEmpty) {
+        debugPrint(
+          '[AudioService] No source loaded but wasPlaying=true — recovering playback immediately',
+        );
+        unawaited(
+          _setCurrentTrack(_currentTrackIndex, 0, false, true, false),
+        );
+      }
       return;
     }
 
@@ -1363,10 +1368,22 @@ class AudioPlayerService {
   Future<void> _filterDownloadedTracks() =>
       _trackResolver.filterDownloadedTracks();
 
-  Future<void> refreshDownloadedTracks() =>
-      _trackResolver.refreshDownloadedTracks(
-        syncWithPlayer: syncCurrentTrackWithPlayer,
+  Future<void> refreshDownloadedTracks() async {
+    await _trackResolver.refreshDownloadedTracks(
+      syncWithPlayer: syncCurrentTrackWithPlayer,
+    );
+    // После добавления новых треков: если источник не загружен но плеер должен играть,
+    // восстанавливаем воспроизведение немедленно.
+    if (_wasPlaying &&
+        (_audioPlayer.currentSourceUri == null ||
+            _audioPlayer.currentSourceUri!.isEmpty) &&
+        _currentShuffledTracks.isNotEmpty) {
+      debugPrint(
+        '[AudioService] refreshDownloadedTracks: no source but wasPlaying=true — recovering',
       );
+      await _setCurrentTrack(_currentTrackIndex, 0, false, true, false);
+    }
+  }
 
   // Запуск таймера для обновления скачанных треков
   void _startRefreshTracksTimer() {
@@ -1513,22 +1530,10 @@ class AudioPlayerService {
     // Получаем все треки плейлиста
     List<Track> availableTracks = _currentPlaylist!.tracks.toList();
 
-    // Фильтруем заблокированные треки
-    if (_blacklistService != null) {
-      availableTracks = availableTracks
-          .where((track) => !_blacklistService!.isTrackBlacklisted(track.id))
-          .toList();
-    }
-
     if (availableTracks.isEmpty) {
-      debugPrint(
-        '[AudioService] No available tracks after blacklist filtering',
-      );
+      debugPrint('[AudioService] No available tracks');
       _currentShuffledTracks = [];
       _currentTrackIndex = 0;
-
-      // Уведомляем о том, что все треки заблокированы
-      onAllTracksBlacklisted?.call(_currentPlaylist);
       return;
     }
 
@@ -1776,29 +1781,6 @@ class AudioPlayerService {
     debugPrint(
       '[AudioService] Setting current track: ${track.title} (ID: ${track.id})',
     );
-
-    // Проверяем, не заблокирован ли трек
-    if (_blacklistService != null &&
-        _blacklistService!.isTrackBlacklisted(track.id)) {
-      debugPrint(
-        '[AudioService] Track ${track.title} is blacklisted, skipping (attempt $skipAttempts)',
-      );
-
-      // Предотвращаем бесконечную рекурсию
-      if (skipAttempts >= _currentShuffledTracks.length) {
-        debugPrint('[AudioService] All tracks are blacklisted, stopping');
-        await _audioPlayer.stop();
-        onAllTracksBlacklisted?.call(_currentPlaylist);
-        return;
-      }
-
-      if (_currentShuffledTracks.length > 1) {
-        final nextIndex = (index + 1) % _currentShuffledTracks.length;
-        _currentTrackIndex = nextIndex;
-        await _setCurrentTrack(nextIndex, skipAttempts + 1, false, true, false);
-      }
-      return;
-    }
 
     String? audioSource;
     final localPath = _getLocalPathForTrack(track);
@@ -2167,145 +2149,8 @@ class AudioPlayerService {
     }
   }
 
-  // Перефильтрация текущего плейлиста (при изменении черного списка)
-  void refilterCurrentPlaylist() async {
-    if (_currentPlaylist == null) return;
-
-    // Защита от множественных вызовов
-    if (_isRefiltering) {
-      debugPrint(
-        '[AudioService] Refiltering already in progress, skipping duplicate call',
-      );
-      return;
-    }
-
-    _isRefiltering = true;
-
-    try {
-      debugPrint(
-        '[AudioService] Refiltering current playlist due to blacklist changes',
-      );
-
-      // Сохраняем текущий трек для синхронизации
-      final currentPlayingTrack = currentTrack;
-      final wasPlaying = _audioPlayer.playing;
-
-      // Если это мега-плейлист (ID = -1), нужно добавить обратно треки из черного списка в конец
-      if (_currentPlaylist!.id == -1) {
-        debugPrint(
-          '[AudioService] Mega playlist detected, adding back unblacklisted tracks to end',
-        );
-
-        // Получаем оригинальные треки через callback или из текущего плейлиста
-        List<Track> originalTracks;
-        if (onGetOriginalPlaylist != null) {
-          final originalPlaylist = onGetOriginalPlaylist!(_currentPlaylist!.id);
-          originalTracks = originalPlaylist?.tracks ?? _currentPlaylist!.tracks;
-        } else {
-          originalTracks = _currentPlaylist!.tracks;
-        }
-
-        // Находим треки, которые были в черном списке, но теперь удалены из него
-        final existingTrackIds = _currentShuffledTracks
-            .map((t) => t.id)
-            .toSet();
-        final tracksToAdd = <Track>[];
-
-        for (final track in originalTracks) {
-          // Если трек был заблокирован, но теперь разблокирован, добавляем его в конец
-          if (existingTrackIds.contains(track.id)) {
-            // Трек уже есть в списке, пропускаем
-            continue;
-          }
-
-          // Проверяем, не заблокирован ли трек сейчас
-          if (_blacklistService != null &&
-              _blacklistService!.isTrackBlacklisted(track.id)) {
-            // Трек все еще заблокирован, пропускаем
-            continue;
-          }
-
-          // Трек разблокирован и не был в списке - добавляем в конец
-          tracksToAdd.add(track);
-          debugPrint(
-            '[AudioService] Track ${track.title} (ID: ${track.id}) unblacklisted, will add to end',
-          );
-        }
-
-        if (tracksToAdd.isNotEmpty) {
-          // Добавляем новые треки в конец (аналогично refreshDownloadedTracks)
-          _currentShuffledTracks.addAll(tracksToAdd);
-          debugPrint(
-            '[AudioService] Added ${tracksToAdd.length} unblacklisted tracks to end of playlist (total: ${_currentShuffledTracks.length})',
-          );
-        }
-
-        // Удаляем треки, которые теперь заблокированы (но сохраняем текущий трек если он играет)
-        final tracksToRemove = <Track>[];
-        for (final track in _currentShuffledTracks) {
-          if (_blacklistService != null &&
-              _blacklistService!.isTrackBlacklisted(track.id)) {
-            // Если это не текущий играющий трек, помечаем для удаления
-            if (currentPlayingTrack?.id != track.id || !wasPlaying) {
-              tracksToRemove.add(track);
-            }
-          }
-        }
-
-        if (tracksToRemove.isNotEmpty) {
-          _currentShuffledTracks.removeWhere((t) => tracksToRemove.contains(t));
-          debugPrint(
-            '[AudioService] Removed ${tracksToRemove.length} newly blacklisted tracks from playlist (total: ${_currentShuffledTracks.length})',
-          );
-        }
-
-        // Синхронизируем индекс с текущим воспроизведением
-        await syncCurrentTrackWithPlayer();
-
-        // Проверяем, что текущий трек не заблокирован
-        if (currentPlayingTrack != null &&
-            _blacklistService != null &&
-            _blacklistService!.isTrackBlacklisted(currentPlayingTrack.id) &&
-            wasPlaying) {
-          debugPrint(
-            '[AudioService] Current playing track is now blacklisted, moving to next (wasPlaying: $wasPlaying)',
-          );
-          // ВАЖНО: Сохраняем состояние воспроизведения перед вызовом next()
-          // чтобы следующий трек автоматически запустился
-          _wasPlaying = wasPlaying;
-          await next(true); // Используем quick mode для быстрого переключения
-        }
-      } else {
-        // Для обычных плейлистов используем старую логику (полное перемешивание)
-        debugPrint(
-          '[AudioService] Regular playlist detected, using full reshuffle',
-        );
-        _shuffleTracks();
-
-        // Если текущий трек заблокирован, переходим к следующему
-        if (_currentShuffledTracks.isNotEmpty &&
-            _currentTrackIndex < _currentShuffledTracks.length) {
-          final currentTrack = _currentShuffledTracks[_currentTrackIndex];
-          if (_blacklistService != null &&
-              _blacklistService!.isTrackBlacklisted(currentTrack.id)) {
-            debugPrint(
-              '[AudioService] Current track is now blacklisted, moving to next (wasPlaying: $wasPlaying)',
-            );
-            // ВАЖНО: Сохраняем состояние воспроизведения перед вызовом next()
-            // чтобы следующий трек автоматически запустился
-            _wasPlaying = wasPlaying;
-            await next(true); // Используем quick mode для быстрого переключения
-          }
-        }
-      }
-    } catch (e, stackTrace) {
-      debugPrint('[AudioService] Error in refilterCurrentPlaylist: $e');
-      debugPrint('[AudioService] Stack trace: $stackTrace');
-    } finally {
-      _isRefiltering = false;
-      debugPrint('[AudioService] Refiltering completed');
-    }
-  }
+  // Перефильтрация текущего плейлиста (черный список удален, метод-заглушка)
+  void refilterCurrentPlaylist() {}
 
   // Воспроизведение (универсальный метод)
   Future<void> play([bool useQuickMode = false]) async {
@@ -2435,6 +2280,14 @@ class AudioPlayerService {
     } catch (e) {
       debugPrint('[AudioService] Error stopping playback: $e');
     }
+  }
+
+  /// Принудительно освобождает SoLoud engine и все file handles.
+  /// Вызывается при logout ПЕРЕД clearCache() — иначе на Windows
+  /// Directory.delete() падает потому что открытый аудиофайл заблокирован.
+  /// После следующего login forceReinit внутри setPlaylist() поднимет движок снова.
+  void releaseEngineHandles() {
+    _audioPlayer.forceReinit();
   }
 
   // Очистка всех треков и состояния (используется при logout)
@@ -3308,25 +3161,6 @@ class AudioPlayerService {
       return;
     }
 
-    if (_blacklistService == null) {
-      debugPrint(
-        '[AudioService] Blacklist service is null, skipping blacklist operation',
-      );
-      return;
-    }
-
-    // ВАЖНО: Проверяем лимит ПЕРЕД началом операции, чтобы не ставить трек на паузу
-    if (_blacklistService!.isBlockedByLimit()) {
-      debugPrint(
-        '[AudioService] Blacklist limit exceeded, cannot add track to blacklist',
-      );
-      final errorMessage = _blacklistService!.getLimitErrorMessage();
-      throw BlacklistLimitExceededException(
-        errorMessage ?? 'Достигнут лимит добавлений в черный список',
-        _blacklistService!.getUnblockTime(),
-      );
-    }
-
     // Устанавливаем флаг только после всех проверок
     _isAddingToBlacklist = true;
 
@@ -3338,21 +3172,16 @@ class AudioPlayerService {
       bool serverBanSuccess = false;
       if (_apiService != null && _authCode != null) {
         try {
-          await _apiService!.banSong(track.id, _authCode!);
+          await _apiService!.banSong(track.id, _authCode!).timeout(
+            const Duration(seconds: 8),
+            onTimeout: () => throw Exception('Тайм-аут запроса на сервер (нет соединения)'),
+          );
           serverBanSuccess = true;
         } catch (e) {
           throw Exception('Не удалось добавить трек в черный список на сервере: $e');
         }
       } else {
         throw Exception('Не настроен ApiService или authCode для отправки запроса на сервер');
-      }
-
-      // Только после успешного ответа от сервера (201) добавляем трек в локальный черный список
-      if (serverBanSuccess) {
-      _blacklistService!.addToBlacklistFast(track.id);
-      _blacklistService!.addToBlacklist(track.id).catchError((e) {
-        _blacklistService!.removeFromBlacklist(track.id);
-      });
       }
 
       final currentTrackNow = currentTrack;
@@ -3369,7 +3198,6 @@ class AudioPlayerService {
 
       if (_currentShuffledTracks.isEmpty) {
         await _audioPlayer.stop();
-        onAllTracksBlacklisted?.call(_currentPlaylist);
         return;
       }
 
@@ -3435,9 +3263,7 @@ class AudioPlayerService {
       }
     } catch (e) {
       debugPrint('[AudioService] Error adding to blacklist: $e');
-      try {
-        await _audioPlayer.stop();
-      } catch (_) {}
+      rethrow;
     } finally {
       _isAddingToBlacklist = false;
     }
@@ -3578,12 +3404,12 @@ class AudioPlayerService {
       if (!_audioPlayer.playing && _wasPlaying && !_isPausedByUser) {
         debugPrint('[AudioService] Silent freeze recovery: play() failed, doing full reinit');
         _isNavigating = false;
-        await recoverAfterSystemResume();
+        await recoverAfterSystemResume(forceFullReinit: true);
       }
     } catch (e) {
       debugPrint('[AudioService] Silent freeze recovery error: $e — doing full reinit');
       _isNavigating = false;
-      try { await recoverAfterSystemResume(); } catch (_) {}
+      try { await recoverAfterSystemResume(forceFullReinit: true); } catch (_) {}
     } finally {
       _isNavigating = false;
     }
@@ -3592,8 +3418,12 @@ class AudioPlayerService {
   /// Восстановление после пробуждения ПК из сна / разлогина Windows.
   /// SoLoud C++ движок может быть уничтожен ОС — сбрасываем флаг инита,
   /// перезагружаем источник и возобновляем воспроизведение если нужно.
-  Future<void> recoverAfterSystemResume() async {
-    debugPrint('[AudioService] recoverAfterSystemResume called');
+  ///
+  /// [forceFullReinit] — принудительный reinit даже если движок сообщает что жив.
+  /// Используется из _forceRecoverFromSilentFreeze: если play() не помог,
+  /// значит MINIAUDIO backend сломан несмотря на mInited=true.
+  Future<void> recoverAfterSystemResume({bool forceFullReinit = false}) async {
+    debugPrint('[AudioService] recoverAfterSystemResume called (forceFullReinit=$forceFullReinit)');
 
     // Сбрасываем флаги которые могли застрять из-за прерывания сном.
     // (finally-блоки кроссфейда/навигации не успевают выполниться при sleep)
@@ -3630,14 +3460,18 @@ class AudioPlayerService {
     final engineDied = _audioPlayer.resetInitializationFlag();
     final wasPaused = _isPausedByUser;
 
-    if (!engineDied && !wasPaused) {
+    if (!engineDied && !wasPaused && !forceFullReinit) {
       // Плеер играл и движок числится живым — stuck detector обнаружит
       // заморозку (если MINIAUDIO сломан) и сам сделает recovery через ~3с.
       debugPrint('[AudioService] Recovery: engine alive, playing — stuck detector will handle if needed');
       return;
     }
 
-    if (!engineDied && wasPaused) {
+    if (!engineDied && !wasPaused && forceFullReinit) {
+      // play() не помог (stuck detector уже пробовал) — MINIAUDIO сломан несмотря
+      // на mInited=true. Форсируем полный reinit.
+      debugPrint('[AudioService] Recovery: engine reports alive but play() failed — forcing reinit (MINIAUDIO likely broken)');
+    } else if (!engineDied && wasPaused) {
       // Плеер был на паузе и движок "жив". После долгого сна хэндл/источник
       // могут быть невалидны (MINIAUDIO сбросил устройство), но mInited=true.
       // forceReinit() ниже сделает deinit+reinit для чистого старта.

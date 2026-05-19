@@ -4,19 +4,35 @@ class PlaylistDownloadingWidget extends StatelessWidget {
   final String playlistName;
   final int downloadedCount;
   final int requiredCount;
+  final int bytesReceived;
+  final int bytesTotal;
 
   const PlaylistDownloadingWidget({
     super.key,
     required this.playlistName,
     required this.downloadedCount,
     required this.requiredCount,
+    this.bytesReceived = 0,
+    this.bytesTotal = 0,
   });
 
   @override
   Widget build(BuildContext context) {
-    final progress = requiredCount > 0
-        ? (downloadedCount / requiredCount).clamp(0.0, 1.0)
-        : 0.0;
+    // Fractional track progress: completed tracks + fraction of the current one
+    final double progress;
+    if (requiredCount <= 0) {
+      progress = 0.0;
+    } else if (bytesTotal > 0) {
+      progress = ((downloadedCount + bytesReceived / bytesTotal) / requiredCount)
+          .clamp(0.0, 1.0);
+    } else {
+      progress = (downloadedCount / requiredCount).clamp(0.0, 1.0);
+    }
+
+    final bool isDownloadingTrack = bytesTotal > 0;
+    final String progressText = isDownloadingTrack
+        ? 'Скачан $downloadedCount из $requiredCount  •  ${_mbStr(bytesReceived)} / ${_mbStr(bytesTotal)}'
+        : 'Скачано $downloadedCount из $requiredCount треков';
 
     return Scaffold(
       backgroundColor: Colors.black,
@@ -60,7 +76,7 @@ class PlaylistDownloadingWidget extends StatelessWidget {
               ),
               const SizedBox(height: 12),
               Text(
-                'Скачано $downloadedCount из $requiredCount треков',
+                progressText,
                 style: TextStyle(
                   fontSize: 15,
                   color: Colors.grey[400],
@@ -92,5 +108,13 @@ class PlaylistDownloadingWidget extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  static String _mbStr(int bytes) {
+    if (bytes <= 0) return '0 МБ';
+    final mb = bytes / (1024 * 1024);
+    return mb >= 1
+        ? '${mb.toStringAsFixed(1)} МБ'
+        : '${(bytes / 1024).toStringAsFixed(0)} КБ';
   }
 }
