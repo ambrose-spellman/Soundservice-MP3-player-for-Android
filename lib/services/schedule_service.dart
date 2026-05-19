@@ -1494,6 +1494,22 @@ class ScheduleService extends ChangeNotifier {
         // Используем unawaited для асинхронных операций
         Future.microtask(() async {
           try {
+            // Пересинхронизируем NTP сразу — системное время могло быть неверным
+            // (ПК загрузился без сети) и только что исправилось OS.
+            // Если дельта изменилась > 30 сек — расписание пересчитается автоматически.
+            await _resyncNtpAndCheckSchedule();
+
+            // Повторная синхронизация через 15 сек: Windows NTP иногда срабатывает
+            // через несколько секунд ПОСЛЕ появления интернета, а не одновременно.
+            // Второй вызов ловит этот "поздний" прыжок системных часов.
+            Future.delayed(const Duration(seconds: 15), () {
+              if (!_isDisposed && _isOnline) {
+                _resyncNtpAndCheckSchedule().catchError((e) {
+                  debugPrint('[ScheduleService] Delayed NTP re-sync error: $e');
+                });
+              }
+            });
+
             // Если была загрузка когда отключился интернет, возобновляем
             if (_wasDownloadingWhenOffline) {
               _wasDownloadingWhenOffline = false;
@@ -4188,6 +4204,40 @@ class ScheduleService extends ChangeNotifier {
     } catch (e) {
       debugPrint('[NTP] Error syncing time: $e');
       _serverTimeDelta = null;
+    }
+  }
+
+  /// Пересинхронизирует NTP и, если время изменилось значительно (>30 сек),
+  /// пересчитывает расписание и размораживает плеер.
+  ///
+  /// Вызывается при восстановлении интернета — Windows NTP может исправить
+  /// системное время через несколько секунд после появления соединения,
+  /// что делает _serverTimeDelta устаревшим и вызывает заморозку плеера.
+  Future<void> _resyncNtpAndCheckSchedule() async {
+    if (_isDisposed) return;
+    final oldDelta = _serverTimeDelta;
+    await syncNtpTime();
+    final newDelta = _serverTimeDelta;
+    if (newDelta == null) return;
+
+    final oldMs = oldDelta?.inMilliseconds ?? 0;
+    final newMs = newDelta.inMilliseconds;
+    final driftMs = (newMs - oldMs).abs();
+
+    if (driftMs > 30000) {
+      debugPrint(
+        '[ScheduleService] System clock corrected by ${driftMs ~/ 1000}s — '
+        'refreshing schedule (old Δ=${oldMs ~/ 1000}s, new Δ=${newMs ~/ 1000}s)',
+      );
+      // Пересчитываем активный плейлист с правильным временем
+      final now = getNowSynced();
+      _currentActivePlaylist = getAllActivePlaylists(now).firstOrNull;
+      // Пересобираем мега-плейлист → вызывает notifyListeners() →
+      // AppProvider._onScheduleServiceChanged() разморозит плеер если
+      // появились активные плейлисты.
+      await _updateMegaPlaylist();
+    } else {
+      debugPrint('[ScheduleService] NTP re-sync: drift=${driftMs}ms — no schedule change needed');
     }
   }
 
