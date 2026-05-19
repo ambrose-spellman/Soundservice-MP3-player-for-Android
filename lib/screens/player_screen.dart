@@ -13,6 +13,7 @@ import '../screens/player/empty_playlists_widget.dart';
 import '../screens/player/no_active_playlists_widget.dart';
 import '../screens/player/playlist_downloading_widget.dart';
 import '../screens/playlists_screen.dart';
+import '../widgets/update_banner.dart';
 
 class PlayerScreen extends StatelessWidget {
   final VoidCallback? onOpenMenu;
@@ -296,7 +297,7 @@ class PlayerScreen extends StatelessWidget {
 
         // Обычный интерфейс плеера
         final isDesktop = Platform.isWindows;
-        return Scaffold(
+        final scaffold = Scaffold(
           backgroundColor: AppColors.primaryBackground,
           appBar: isDesktop
               ? AppBar(
@@ -335,6 +336,20 @@ class PlayerScreen extends StatelessWidget {
           body: isDesktop
               ? _buildDesktopBody(context, provider, audioService, isPlaylistSwitching)
               : _buildMobileBody(context, provider, audioService, isPlaylistSwitching),
+        );
+
+        // Floating update banner внизу экрана поверх плеера
+        if (!provider.hasUpdate) return scaffold;
+        return Stack(
+          children: [
+            scaffold,
+            const Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: UpdateBanner(),
+            ),
+          ],
         );
       },
     );

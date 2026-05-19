@@ -1,10 +1,12 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import '../services/schedule_service.dart' hide debugPrint;
 import '../services/blacklist_service.dart' show BlacklistNotEnoughTracksException;
 import '../services/cache_service.dart' hide debugPrint;
 import '../services/commercial_service.dart';
+import '../services/update_service.dart';
 import '../models/playlist.dart';
 import '../models/loading_stage.dart';
 export '../models/loading_stage.dart';
@@ -54,6 +56,62 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
   bool _isAddingToBlacklist = false;
   bool _isOfflineNoTracks = false;
   bool _isRetryingSetup = false;
+
+  // ── Обновление приложения ──
+  final UpdateService _updateService = UpdateService();
+  UpdateInfo? _pendingUpdate;
+  bool _updateDismissed = false;
+  bool _isUpdating = false;
+  double _updateProgress = 0.0;
+  String? _appVersion;
+
+  bool get hasUpdate => _pendingUpdate != null && !_updateDismissed;
+  UpdateInfo? get pendingUpdate => _pendingUpdate;
+  bool get isUpdating => _isUpdating;
+  double get updateProgress => _updateProgress;
+  String get appVersion => _appVersion ?? '...';
+
+  void dismissUpdate() {
+    _updateDismissed = true;
+    notifyListeners();
+  }
+
+  Future<void> startUpdate() async {
+    if (_pendingUpdate == null || _isUpdating) return;
+    _isUpdating = true;
+    _updateProgress = 0.0;
+    notifyListeners();
+    try {
+      await _updateService.downloadAndInstall(
+        _pendingUpdate!,
+        onProgress: (p) {
+          _updateProgress = p;
+          notifyListeners();
+        },
+      );
+    } catch (e) {
+      debugPrint('[AppProvider] startUpdate error: $e');
+      _isUpdating = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _checkForUpdate() async {
+    try {
+      final info = await PackageInfo.fromPlatform();
+      _appVersion = info.version;
+      notifyListeners();
+      final update = await _updateService.checkForUpdate(info.version);
+      if (update != null) {
+        _pendingUpdate = update;
+        _updateDismissed = false;
+        notifyListeners();
+        debugPrint('[AppProvider] Update available: v${update.version}');
+      }
+    } catch (e) {
+      debugPrint('[AppProvider] _checkForUpdate error: $e');
+    }
+  }
 
   // Completers для event-driven ожидания (без polling-циклов)
   Completer<void>? _tracksReadyCompleter;
@@ -945,6 +1003,9 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       // Обновляем счётчики скачанных треков по фактическому состоянию диска,
       // чтобы экран плейлистов сразу показывал настоящие данные.
       unawaited(_scheduleService.refreshAllPlaylistsCacheStatus());
+
+      // Проверяем обновления в фоне — не блокируем запуск
+      unawaited(_checkForUpdate());
 
       debugPrint('[AppProvider] ===== INIT DONE =====');
       return true;

@@ -61,6 +61,8 @@ dependencies:
   provider: ^6.1.5+1
   volume_controller: ^3.4.0
   ntp: ^2.0.0
+  package_info_plus: ^8.0.0
+  open_file_plus: ^3.0.1
 dev_dependencies:
   flutter_test:
     sdk: flutter
