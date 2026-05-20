@@ -13,7 +13,7 @@ $Root      = $PSScriptRoot
 $Pubspec   = Join-Path $Root 'pubspec.yaml'
 $IssFile   = Join-Path $Root 'installer.iss'
 $IsccPath  = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
-$GhToken   = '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'
+$GhToken   = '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'
 $RepoOwner = 'ambrose-spellman'
 $RepoName  = 'Soundservice-MP3-player-for-Android'
 

@@ -21,7 +21,7 @@ class UpdateInfo {
   });
 }
 
-const _ghToken = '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';
+const _ghToken = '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';
 
 class UpdateService {
   final Dio _dio = Dio(BaseOptions(
