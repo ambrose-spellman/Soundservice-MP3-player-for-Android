@@ -9,19 +9,18 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$Root     = $PSScriptRoot
-$Pubspec  = Join-Path $Root 'pubspec.yaml'
-$IssFile  = Join-Path $Root 'installer.iss'
-$IsccPath = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+$Root      = $PSScriptRoot
+$Pubspec   = Join-Path $Root 'pubspec.yaml'
+$IssFile   = Join-Path $Root 'installer.iss'
+$IsccPath  = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+$GhToken   = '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'
+$RepoOwner = 'ambrose-spellman'
+$RepoName  = 'Soundservice-MP3-player-for-Android'
 
 # Auto-increment build number
 if ($BuildNumber -eq 0) {
     $line = Select-String -Path $Pubspec -Pattern '^version:' | Select-Object -First 1
-    if ($line -match '\+(\d+)') {
-        $BuildNumber = [int]$Matches[1] + 1
-    } else {
-        $BuildNumber = 1
-    }
+    if ($line -match '\+(\d+)') { $BuildNumber = [int]$Matches[1] + 1 } else { $BuildNumber = 1 }
 }
 
 Write-Host ""
@@ -31,22 +30,22 @@ Write-Host "  Version: $Version+$BuildNumber" -ForegroundColor Cyan
 Write-Host "==========================================" -ForegroundColor Cyan
 Write-Host ""
 
-# [1/4] Update pubspec.yaml
-Write-Host "[1/4] Updating pubspec.yaml..." -ForegroundColor Yellow
+# [1/6] Update pubspec.yaml
+Write-Host "[1/6] Updating pubspec.yaml..." -ForegroundColor Yellow
 $pub = Get-Content $Pubspec -Raw
 $pub = $pub -replace '(?m)^version:.*$', "version: $Version+$BuildNumber"
 Set-Content $Pubspec $pub -Encoding utf8 -NoNewline
 Write-Host "      version: $Version+$BuildNumber  OK" -ForegroundColor Green
 
-# [2/4] Update installer.iss
-Write-Host "[2/4] Updating installer.iss..." -ForegroundColor Yellow
+# [2/6] Update installer.iss
+Write-Host "[2/6] Updating installer.iss..." -ForegroundColor Yellow
 $iss = Get-Content $IssFile -Raw
 $iss = $iss -replace '#define MyAppVersion "[\d.]+"', "#define MyAppVersion `"$Version`""
 Set-Content $IssFile $iss -Encoding utf8 -NoNewline
 Write-Host "      MyAppVersion = $Version  OK" -ForegroundColor Green
 
-# [3/4] Flutter build
-Write-Host "[3/4] Running flutter build windows..." -ForegroundColor Yellow
+# [3/6] Flutter build
+Write-Host "[3/6] Running flutter build windows..." -ForegroundColor Yellow
 Push-Location $Root
 try {
     flutter build windows --release
@@ -56,37 +55,85 @@ try {
 }
 Write-Host "      Flutter build  OK" -ForegroundColor Green
 
-# [4/4] Inno Setup
-Write-Host "[4/4] Building installer (Inno Setup)..." -ForegroundColor Yellow
-if (-not (Test-Path $IsccPath)) {
-    throw "ISCC.exe not found: $IsccPath"
-}
+# [4/6] Inno Setup
+Write-Host "[4/6] Building installer (Inno Setup)..." -ForegroundColor Yellow
+if (-not (Test-Path $IsccPath)) { throw "ISCC.exe not found: $IsccPath" }
 & $IsccPath $IssFile
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
-Write-Host "      Installer built  OK" -ForegroundColor Green
 
-# Done
 $outputDir = Join-Path $Root 'installer_output'
 $exeFile   = Get-ChildItem $outputDir -Filter '*.exe' |
              Sort-Object LastWriteTime -Descending |
              Select-Object -First 1
+if (-not $exeFile) { throw "Installer .exe not found in $outputDir" }
+Write-Host "      Installer: $($exeFile.Name)  OK" -ForegroundColor Green
 
+# [5/6] Git commit + tag + push
+Write-Host "[5/6] Git commit, tag, push..." -ForegroundColor Yellow
+Push-Location $Root
+try {
+    git add pubspec.yaml installer.iss
+    git commit -m "chore: bump version to $Version"
+    if ($LASTEXITCODE -ne 0) { throw "git commit failed" }
+    git tag "v$Version"
+    if ($LASTEXITCODE -ne 0) { throw "git tag failed" }
+    git push
+    if ($LASTEXITCODE -ne 0) { throw "git push failed" }
+    git push --tags
+    if ($LASTEXITCODE -ne 0) { throw "git push --tags failed" }
+} finally {
+    Pop-Location
+}
+Write-Host "      Git  OK" -ForegroundColor Green
+
+# [6/6] GitHub Release + upload
+Write-Host "[6/6] Creating GitHub Release v$Version..." -ForegroundColor Yellow
+
+$headers = @{
+    'Authorization' = "Bearer $GhToken"
+    'Accept'        = 'application/vnd.github+json'
+    'Content-Type'  = 'application/json'
+}
+
+# Create release
+$releaseBody = @{
+    tag_name         = "v$Version"
+    name             = "v$Version"
+    body             = "Release v$Version"
+    draft            = $false
+    prerelease       = $false
+    make_latest      = "true"
+} | ConvertTo-Json
+
+$releaseResp = Invoke-RestMethod `
+    -Uri "https://api.github.com/repos/$RepoOwner/$RepoName/releases" `
+    -Method Post `
+    -Headers $headers `
+    -Body $releaseBody
+
+$uploadUrl = $releaseResp.upload_url -replace '\{.*\}', ''
+Write-Host "      Release created: $($releaseResp.html_url)" -ForegroundColor Green
+
+# Upload .exe
+Write-Host "      Uploading $($exeFile.Name)..." -ForegroundColor Yellow
+$uploadHeaders = @{
+    'Authorization' = "Bearer $GhToken"
+    'Accept'        = 'application/vnd.github+json'
+    'Content-Type'  = 'application/octet-stream'
+}
+$null = Invoke-RestMethod `
+    -Uri "${uploadUrl}?name=$($exeFile.Name)" `
+    -Method Post `
+    -Headers $uploadHeaders `
+    -InFile $exeFile.FullName
+
+Write-Host "      Upload  OK" -ForegroundColor Green
+
+# Done
 Write-Host ""
 Write-Host "==========================================" -ForegroundColor Cyan
-Write-Host "  DONE!" -ForegroundColor Green
-Write-Host ""
-if ($exeFile) {
-    Write-Host "  Installer: $($exeFile.FullName)" -ForegroundColor White
-    Write-Host ""
-}
-Write-Host "  Next steps:" -ForegroundColor Yellow
-Write-Host "  1. git add pubspec.yaml installer.iss" -ForegroundColor White
-Write-Host "  2. git commit -m 'chore: bump version to $Version'" -ForegroundColor White
-Write-Host "  3. git tag v$Version" -ForegroundColor White
-Write-Host "  4. git push && git push --tags" -ForegroundColor White
-Write-Host "  5. Create GitHub Release with tag v$Version" -ForegroundColor White
-if ($exeFile) {
-    Write-Host "     Attach file: $($exeFile.Name)" -ForegroundColor White
-}
+Write-Host "  DONE!  v$Version" -ForegroundColor Green
+Write-Host "  $($releaseResp.html_url)" -ForegroundColor White
+Write-Host "  Installer: $($exeFile.FullName)" -ForegroundColor White
 Write-Host "==========================================" -ForegroundColor Cyan
 Write-Host ""
