@@ -2,7 +2,7 @@
 ; Installs to AppData\Local\SoundService
 
 #define MyAppName "Sound Service"
-#define MyAppVersion "1.1.0"
+#define MyAppVersion "1.3.0"
 #define MyAppExeName "SoundService.exe"
 #define MyBuildDir "build\windows\x64\runner\Release"
 
