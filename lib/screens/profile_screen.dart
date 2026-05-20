@@ -90,10 +90,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   const SizedBox(height: 24),
                 ],
 
-                // Кеш
-                _buildCacheSection(provider),
-                const SizedBox(height: 24),
-
                 // Информация о приложении
                 _buildAppInfo(),
               ],
