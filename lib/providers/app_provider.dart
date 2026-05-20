@@ -89,6 +89,10 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
           notifyListeners();
         },
       );
+      // Установщик запущен — скрываем баннер
+      _isUpdating = false;
+      _updateDismissed = true;
+      notifyListeners();
     } catch (e) {
       debugPrint('[AppProvider] startUpdate error: $e');
       _isUpdating = false;
