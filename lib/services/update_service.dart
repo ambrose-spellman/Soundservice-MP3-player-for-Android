@@ -21,10 +21,16 @@ class UpdateInfo {
   });
 }
 
+const _ghToken = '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';
+
 class UpdateService {
   final Dio _dio = Dio(BaseOptions(
     connectTimeout: const Duration(seconds: 10),
     receiveTimeout: const Duration(seconds: 30),
+    headers: {
+      'Authorization': 'Bearer $_ghToken',
+      'Accept': 'application/vnd.github+json',
+    },
   ));
 
   /// Возвращает true если [remote] строго новее [current] (semver).
