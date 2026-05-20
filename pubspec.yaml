@@ -1,5 +1,5 @@
-name: sound_service
-description: "Простой музыкальный плеер с автоматическим воспроизведением плейлистов по расписанию"
+﻿name: sound_service
+description: "ÐŸÑ€Ð¾ÑÑ‚Ð¾Ð¹ Ð¼ÑƒÐ·Ñ‹ÐºÐ°Ð»ÑŒÐ½Ñ‹Ð¹ Ð¿Ð»ÐµÐµÑ€ Ñ Ð°Ð²Ñ‚Ð¾Ð¼Ð°Ñ‚Ð¸Ñ‡ÐµÑÐºÐ¸Ð¼ Ð²Ð¾ÑÐ¿Ñ€Ð¾Ð¸Ð·Ð²ÐµÐ´ÐµÐ½Ð¸ÐµÐ¼ Ð¿Ð»ÐµÐ¹Ð»Ð¸ÑÑ‚Ð¾Ð² Ð¿Ð¾ Ñ€Ð°ÑÐ¿Ð¸ÑÐ°Ð½Ð¸ÑŽ"
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.0.0+1
+version: 1.1.0+2
 
 environment:
   sdk: ^3.8.1
@@ -35,28 +35,28 @@ dependencies:
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.8
 
-  # Аудио воспроизведение
+  # ÐÑƒÐ´Ð¸Ð¾ Ð²Ð¾ÑÐ¿Ñ€Ð¾Ð¸Ð·Ð²ÐµÐ´ÐµÐ½Ð¸Ðµ
   just_audio: 0.10.5
   flutter_soloud:
     path: flutter_soloud_fork
-  # Сеть и данные
+  # Ð¡ÐµÑ‚ÑŒ Ð¸ Ð´Ð°Ð½Ð½Ñ‹Ðµ
   dio: 5.9.0
   connectivity_plus: 6.0.5
   
-  # Время и планирование
+  # Ð’Ñ€ÐµÐ¼Ñ Ð¸ Ð¿Ð»Ð°Ð½Ð¸Ñ€Ð¾Ð²Ð°Ð½Ð¸Ðµ
   cron: 0.6.2
   
-  # Хранение данных
+  # Ð¥Ñ€Ð°Ð½ÐµÐ½Ð¸Ðµ Ð´Ð°Ð½Ð½Ñ‹Ñ…
   sqflite: ^2.3.0
   sqflite_common_ffi: ^2.3.4+4
   shared_preferences: ^2.2.2
   path_provider: ^2.1.1
   path: ^1.8.3
   
-  # UI (минимум)
+  # UI (Ð¼Ð¸Ð½Ð¸Ð¼ÑƒÐ¼)
   cached_network_image: ^3.3.0
   
-  # Утилиты
+  # Ð£Ñ‚Ð¸Ð»Ð¸Ñ‚Ñ‹
   permission_handler: 12.0.1
   provider: ^6.1.5+1
   volume_controller: ^3.4.0
@@ -76,7 +76,7 @@ dev_dependencies:
   flutter_launcher_icons: ^0.13.1
   flutter_native_splash: ^2.4.0
 
-  # Тестирование: моки для зависимостей (ApiService, CacheService и т.д.)
+  # Ð¢ÐµÑÑ‚Ð¸Ñ€Ð¾Ð²Ð°Ð½Ð¸Ðµ: Ð¼Ð¾ÐºÐ¸ Ð´Ð»Ñ Ð·Ð°Ð²Ð¸ÑÐ¸Ð¼Ð¾ÑÑ‚ÐµÐ¹ (ApiService, CacheService Ð¸ Ñ‚.Ð´.)
   mocktail: ^1.0.4
 
 # For information on the generic Dart part of this file, see the

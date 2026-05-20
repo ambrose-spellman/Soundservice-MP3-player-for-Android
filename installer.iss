@@ -2,7 +2,7 @@
 ; Installs to AppData\Local\SoundService
 
 #define MyAppName "Sound Service"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.1.0"
 #define MyAppExeName "SoundService.exe"
 #define MyBuildDir "build\windows\x64\runner\Release"
 
@@ -24,6 +24,8 @@ UninstallDisplayIcon={app}\{#MyAppExeName}
 DisableStartupPrompt=yes
 ; Requires admin for VC++ Redistributable install
 PrivilegesRequired=admin
+; Intentional: app installs to {localappdata}, but admin is needed for VC++ redist
+UsedUserAreasWarning=no
 OutputDir=installer_output
 OutputBaseFilename=SoundService_Setup_{#MyAppVersion}
 Compression=lzma2/ultra64
@@ -79,15 +81,19 @@ Filename: "taskkill.exe"; Parameters: "/f /im {#MyAppExeName}"; \
 Filename: "taskkill.exe"; Parameters: "/f /im music_player_v3.exe"; \
   Flags: runhidden; RunOnceId: "KillLegacyProcess"
 
-; 2. Пауза чтобы ОС освободила файловые дескрипторы после завершения процесса
+; 2. Удаляем задачу автозапуска из Планировщика задач Windows
+Filename: "schtasks.exe"; Parameters: "/delete /tn ""SoundService"" /f"; \
+  Flags: runhidden; RunOnceId: "RemoveAutostartTask"
+
+; 3. Пауза чтобы ОС освободила файловые дескрипторы после завершения процесса
 Filename: "cmd.exe"; Parameters: "/c ping -n 2 127.0.0.1 > nul"; \
   Flags: runhidden; RunOnceId: "WaitForProcessExit"
 
-; 3. Remove desktop shortcut created programmatically via PowerShell (createDesktopShortcut)
+; 4. Remove desktop shortcut created programmatically via PowerShell (createDesktopShortcut)
 ; The [Icons] shortcut is removed automatically, but the PowerShell one may be at a different path
 Filename: "powershell.exe"; \
   Parameters: "-Command ""Remove-Item -Path '$env:USERPROFILE\Desktop\Sound Service.lnk' -ErrorAction SilentlyContinue"""; \
-  Flags: runhidden
+  Flags: runhidden; RunOnceId: "RemoveDesktopShortcut"
 
 [Icons]
 ; Desktop shortcut created at install time
