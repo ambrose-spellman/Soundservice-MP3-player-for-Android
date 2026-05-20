@@ -79,8 +79,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "git tag failed" }
     git push
     if ($LASTEXITCODE -ne 0) { throw "git push failed" }
-    git push --tags
-    if ($LASTEXITCODE -ne 0) { throw "git push --tags failed" }
+    git push origin "v$Version"
+    if ($LASTEXITCODE -ne 0) { throw "git push tag failed" }
 } finally {
     Pop-Location
 }
