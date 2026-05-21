@@ -1739,6 +1739,15 @@ class ScheduleService extends ChangeNotifier {
         '[ScheduleService] Playlists ready, callback executed for splash screen',
       );
 
+      // Синхронизируем NTP сразу при старте — до проверки расписания.
+      // _startSyncTimer() только запускает 30-минутный таймер без немедленного вызова,
+      // поэтому _serverTimeDelta оставался null и getNowSynced() возвращало
+      // неправильное системное время → плейлисты не активны → автозапуск не срабатывал.
+      await syncNtpTime().timeout(
+        const Duration(seconds: 5),
+        onTimeout: () => debugPrint('[NTP] Initial sync timeout — using system time'),
+      );
+
       // Запускаем таймеры (быстрая операция)
       _startScheduleTimer();
       _startSyncTimer();
