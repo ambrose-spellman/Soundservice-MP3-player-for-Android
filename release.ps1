@@ -8,6 +8,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# PowerShell 5.1 defaults to TLS 1.0 — force TLS 1.2 for GitHub API and uploads
+[System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
 
 $Root      = $PSScriptRoot
 $Pubspec   = Join-Path $Root 'pubspec.yaml'
@@ -114,18 +116,13 @@ $releaseResp = Invoke-RestMethod `
 $uploadUrl = $releaseResp.upload_url -replace '\{.*\}', ''
 Write-Host "      Release created: $($releaseResp.html_url)" -ForegroundColor Green
 
-# Upload .exe
+# Upload .exe via WebClient — more reliable than Invoke-RestMethod for large binaries
 Write-Host "      Uploading $($exeFile.Name)..." -ForegroundColor Yellow
-$uploadHeaders = @{
-    'Authorization' = "Bearer $GhToken"
-    'Accept'        = 'application/vnd.github+json'
-    'Content-Type'  = 'application/octet-stream'
-}
-$null = Invoke-RestMethod `
-    -Uri "${uploadUrl}?name=$($exeFile.Name)" `
-    -Method Post `
-    -Headers $uploadHeaders `
-    -InFile $exeFile.FullName
+$wc = New-Object System.Net.WebClient
+$wc.Headers.Add('Authorization', "Bearer $GhToken")
+$wc.Headers.Add('Accept', 'application/vnd.github+json')
+$wc.Headers.Add('Content-Type', 'application/octet-stream')
+$null = $wc.UploadFile("${uploadUrl}?name=$($exeFile.Name)", 'POST', $exeFile.FullName)
 
 Write-Host "      Upload  OK" -ForegroundColor Green
 
