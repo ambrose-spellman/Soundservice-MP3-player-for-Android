@@ -1624,7 +1624,7 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
         '/tn', _taskName,
         '/tr', '"$exePath"',
         '/sc', 'onlogon',
-        '/delay', '0000:${_startupDelaySec ~/ 60 == 0 ? '01' : (_startupDelaySec ~/ 60).toString().padLeft(2, '0')}',
+        '/delay', '${(_startupDelaySec ~/ 60).toString().padLeft(4, '0')}:${(_startupDelaySec % 60).toString().padLeft(2, '0')}',
         '/f',
       ]).timeout(const Duration(seconds: 10));
 
