@@ -2,7 +2,7 @@
 ; Installs to AppData\Local\SoundService
 
 #define MyAppName "Sound Service"
-#define MyAppVersion "1.4.0"
+#define MyAppVersion "1.4.1"
 #define MyAppExeName "SoundService.exe"
 #define MyBuildDir "build\windows\x64\runner\Release"
 
@@ -106,7 +106,7 @@ Filename: "{tmp}\vc_redist.x64.exe"; Parameters: "/install /quiet /norestart"; \
   Flags: waituntilterminated; Check: ShouldInstallVCRedist
 
 ; 2. Launch Sound Service after installation
-Filename: "{app}\{#MyAppExeName}"; Description: "Launch Sound Service"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "Launch Sound Service"; Flags: nowait postinstall
 
 [Code]
 // Check VC++ 2015-2022 version via registry.
