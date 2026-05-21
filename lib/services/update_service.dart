@@ -122,13 +122,15 @@ class UpdateService {
     }
 
     if (Platform.isWindows) {
-      // Inno Setup: /SILENT — без UI, /CLOSEAPPLICATIONS — закрывает наш процесс
+      // Запускаем установщик detached, затем закрываем себя —
+      // Inno Setup /RESTARTAPPLICATIONS перезапустит приложение после установки.
       await Process.start(
         savePath,
-        ['/SILENT', '/CLOSEAPPLICATIONS', '/RESTARTAPPLICATIONS'],
+        ['/SILENT', '/RESTARTAPPLICATIONS'],
         runInShell: false,
         mode: ProcessStartMode.detached,
       );
+      exit(0);
     } else if (Platform.isAndroid) {
       final result = await OpenFilex.open(savePath);
       if (result.type != ResultType.done) {
