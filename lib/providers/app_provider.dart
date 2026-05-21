@@ -1634,6 +1634,15 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
 
       if (result.exitCode == 0) {
+        // Убираем ограничение «не запускать на батарее» — важно для ноутбуков
+        await Process.run('powershell', [
+          '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command',
+          r'$t = Get-ScheduledTask -TaskName SoundService -ErrorAction SilentlyContinue; '
+          r'if ($t) { $t.Settings.DisallowStartIfOnBatteries = $false; '
+          r'$t.Settings.StopIfGoingOnBatteries = $false; Set-ScheduledTask -InputObject $t }',
+        ]).timeout(const Duration(seconds: 10))
+            .catchError((_) => ProcessResult(0, 1, '', ''));
+
         // Удаляем старый ключ реестра если остался
         await Process.run(
           'reg', ['delete', _regRunKey, '/v', _regValueName, '/f'],
