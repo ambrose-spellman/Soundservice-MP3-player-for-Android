@@ -22,7 +22,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      context.read<AppProvider>().refreshCacheSize();
+      final provider = context.read<AppProvider>();
+      provider.refreshCacheSize();
+      if (Platform.isWindows) provider.refreshAutostartState();
     });
   }
 

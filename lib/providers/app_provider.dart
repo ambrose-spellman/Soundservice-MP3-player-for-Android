@@ -63,12 +63,14 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
   bool _updateDismissed = false;
   bool _isUpdating = false;
   double _updateProgress = 0.0;
+  String? _updateError;
   String? _appVersion;
 
   bool get hasUpdate => _pendingUpdate != null && !_updateDismissed;
   UpdateInfo? get pendingUpdate => _pendingUpdate;
   bool get isUpdating => _isUpdating;
   double get updateProgress => _updateProgress;
+  String? get updateError => _updateError;
   String get appVersion => _appVersion ?? '...';
 
   void dismissUpdate() {
@@ -80,6 +82,7 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (_pendingUpdate == null || _isUpdating) return;
     _isUpdating = true;
     _updateProgress = 0.0;
+    _updateError = null;
     notifyListeners();
     try {
       await _updateService.downloadAndInstall(
@@ -89,13 +92,23 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
           notifyListeners();
         },
       );
-      // Установщик запущен — скрываем баннер
+      // On Windows exit(0) is called inside downloadAndInstall — this never runs.
       _isUpdating = false;
       _updateDismissed = true;
       notifyListeners();
     } catch (e) {
       debugPrint('[AppProvider] startUpdate error: $e');
       _isUpdating = false;
+      final msg = e.toString();
+      if (msg.contains('SocketException') || msg.contains('Connection refused') || msg.contains('Network')) {
+        _updateError = 'Нет соединения с интернетом';
+      } else if (msg.contains('HTTP 403')) {
+        _updateError = 'Ошибка доступа (403)';
+      } else if (msg.contains('HTTP 404')) {
+        _updateError = 'Файл не найден (404)';
+      } else {
+        _updateError = msg.length > 90 ? '${msg.substring(0, 90)}...' : msg;
+      }
       notifyListeners();
     }
   }
@@ -778,6 +791,13 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
         );
         debugPrint('[AppProvider] SharedPreferences ready');
       } on TimeoutException {
+        _currentScreen = AppScreen.auth;
+        _isInitialLoading = false;
+        notifyListeners();
+        return;
+      } catch (e) {
+        // FormatException (corrupt file) или другая ошибка — показываем авторизацию
+        debugPrint('[AppProvider] SharedPreferences error: $e — going to auth');
         _currentScreen = AppScreen.auth;
         _isInitialLoading = false;
         notifyListeners();
@@ -1614,9 +1634,12 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  /// Создаёт задачу Task Scheduler через schtasks (не PowerShell — нет прав на некоторых машинах).
+  /// Создаёт задачу Task Scheduler; при ошибке прав — fallback на HKCU registry.
   Future<bool> enableAutostart() async {
     if (!Platform.isWindows) return false;
+    // Оптимистичное обновление — свитч реагирует мгновенно
+    _autostartEnabled = true;
+    notifyListeners();
     try {
       final exePath = Platform.resolvedExecutable;
       final result = await Process.run('schtasks', [
@@ -1647,43 +1670,65 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
         await Process.run(
           'reg', ['delete', _regRunKey, '/v', _regValueName, '/f'],
         ).timeout(_regTimeout).catchError((_) => ProcessResult(0, 1, '', ''));
-        _autostartEnabled = true;
         final prefs = await SharedPreferences.getInstance();
         await prefs.setBool('autostart_enabled', true);
-        notifyListeners();
+        return true;
       }
-      return result.exitCode == 0;
+
+      // schtasks недоступен (нет прав) — fallback на HKCU registry
+      debugPrint('[AppProvider] enableAutostart: schtasks failed, using registry fallback');
+      final regResult = await Process.run(
+        'reg', ['add', _regRunKey, '/v', _regValueName, '/t', 'REG_SZ', '/d', exePath, '/f'],
+      ).timeout(_regTimeout);
+      debugPrint('[AppProvider] enableAutostart reg exit=${regResult.exitCode}');
+      if (regResult.exitCode == 0) {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool('autostart_enabled', true);
+        return true;
+      }
+
+      _autostartEnabled = false;
+      notifyListeners();
+      return false;
     } catch (e) {
       debugPrint('[AppProvider] enableAutostart error: $e');
+      _autostartEnabled = false;
+      notifyListeners();
       return false;
     }
   }
 
-  /// Удаляет задачу Task Scheduler и старый ключ реестра.
+  /// Удаляет задачу Task Scheduler и ключ реестра; проверяет реальное состояние.
   Future<bool> disableAutostart() async {
     if (!Platform.isWindows) return false;
-    bool success = false;
+    // Оптимистичное обновление — свитч реагирует мгновенно
+    _autostartEnabled = false;
+    notifyListeners();
     try {
       final result = await Process.run(
         'schtasks', ['/delete', '/tn', _taskName, '/f'],
       ).timeout(_regTimeout);
-      debugPrint('[AppProvider] disableAutostart exit=${result.exitCode}');
-      success = result.exitCode == 0;
+      debugPrint('[AppProvider] disableAutostart schtasks exit=${result.exitCode}');
     } catch (e) {
-      debugPrint('[AppProvider] disableAutostart error: $e');
+      debugPrint('[AppProvider] disableAutostart schtasks error: $e');
     }
     try {
       await Process.run(
         'reg', ['delete', _regRunKey, '/v', _regValueName, '/f'],
       ).timeout(_regTimeout);
     } catch (_) {}
-    if (success) {
-      _autostartEnabled = false;
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool('autostart_enabled', false);
+    // Проверяем реальное состояние — не полагаемся на exitCode schtasks,
+    // т.к. задача могла не существовать (только реестр) или задача была
+    // создана под другим пользователем.
+    final stillEnabled = await isAutostartEnabled();
+    if (stillEnabled) {
+      _autostartEnabled = true;
       notifyListeners();
+      return false;
     }
-    return success;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('autostart_enabled', false);
+    return true;
   }
 
   /// Больше не вызывается при старте — только из Settings после инициализации.
