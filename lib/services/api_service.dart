@@ -307,6 +307,11 @@ class ApiService {
         throw NetworkException('Тайм-аут отправки данных на сервер');
       } else if (e.type == DioExceptionType.unknown) {
         if (e.error != null &&
+            e.error.toString().contains('Invalid HTTP header field value')) {
+          throw NetworkException(
+            'Код содержит недопустимые символы. Используйте только латиницу и цифры',
+          );
+        } else if (e.error != null &&
             e.error.toString().contains('Connection closed')) {
           throw NetworkException(
             'Соединение с сервером прервано. Проверьте интернет соединение',

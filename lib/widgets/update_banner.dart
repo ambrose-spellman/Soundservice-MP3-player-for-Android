@@ -16,16 +16,18 @@ class UpdateBanner extends StatelessWidget {
         final update = provider.pendingUpdate!;
         final isUpdating = provider.isUpdating;
         final progress = provider.updateProgress;
+        final error = provider.updateError;
+
+        final borderColor = error != null
+            ? Colors.red.withValues(alpha: 0.6)
+            : AppColors.accent.withValues(alpha: 0.5);
 
         return Container(
           margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
           decoration: BoxDecoration(
             color: AppColors.surface,
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: AppColors.accent.withValues(alpha: 0.5),
-              width: 1,
-            ),
+            border: Border.all(color: borderColor, width: 1),
             boxShadow: [
               BoxShadow(
                 color: Colors.black.withValues(alpha: 0.25),
@@ -38,7 +40,9 @@ class UpdateBanner extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             child: isUpdating
                 ? _buildDownloading(progress, provider)
-                : _buildAvailable(update.version, provider),
+                : error != null
+                    ? _buildError(error, update.version, provider)
+                    : _buildAvailable(update.version, provider),
           ),
         );
       },
@@ -48,8 +52,7 @@ class UpdateBanner extends StatelessWidget {
   Widget _buildAvailable(String version, AppProvider provider) {
     return Row(
       children: [
-        Icon(Icons.system_update_alt,
-            color: AppColors.accent, size: 20),
+        Icon(Icons.system_update_alt, color: AppColors.accent, size: 20),
         const SizedBox(width: 10),
         Expanded(
           child: Text(
@@ -62,7 +65,6 @@ class UpdateBanner extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 8),
-        // Кнопка «Обновить»
         TextButton(
           onPressed: () => provider.startUpdate(),
           style: TextButton.styleFrom(
@@ -70,14 +72,65 @@ class UpdateBanner extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
             minimumSize: Size.zero,
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            textStyle: const TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-            ),
+            textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
           ),
           child: const Text('Обновить'),
         ),
-        // Кнопка закрыть
+        GestureDetector(
+          onTap: () => provider.dismissUpdate(),
+          child: Padding(
+            padding: const EdgeInsets.only(left: 4),
+            child: Icon(
+              Icons.close,
+              size: 18,
+              color: AppColors.textSecondary.withValues(alpha: 0.7),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildError(String error, String version, AppProvider provider) {
+    return Row(
+      children: [
+        const Icon(Icons.error_outline, color: Colors.red, size: 20),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'Ошибка загрузки v$version',
+                style: const TextStyle(
+                  color: AppColors.textPrimary,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                error,
+                style: TextStyle(color: Colors.red.shade300, fontSize: 11),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        TextButton(
+          onPressed: () => provider.startUpdate(),
+          style: TextButton.styleFrom(
+            foregroundColor: AppColors.accent,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            minimumSize: Size.zero,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+          ),
+          child: const Text('Повторить'),
+        ),
         GestureDetector(
           onTap: () => provider.dismissUpdate(),
           child: Padding(

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:path_provider/path_provider.dart';
 import 'providers/app_provider.dart';
 import 'constants/colors.dart';
 import 'screens/auth_screen.dart';
@@ -53,6 +54,24 @@ void main() async {
     AppLogger.log('[main] SharedPreferences pre-warm done');
   } catch (e) {
     AppLogger.log('[main] SharedPreferences pre-warm timeout/error: $e');
+    // Если файл настроек испорчен (FormatException) — удаляем и пересоздаём.
+    // Иначе AppProvider зависнет на втором getInstance() с бесконечным сплешем.
+    if (e is FormatException) {
+      try {
+        final dir = await getApplicationSupportDirectory();
+        final file = File('${dir.path}${Platform.pathSeparator}shared_preferences.json');
+        if (await file.exists()) {
+          await file.delete();
+          AppLogger.log('[main] Deleted corrupt shared_preferences.json');
+        }
+        prewarmedPrefs = await SharedPreferences.getInstance().timeout(
+          const Duration(seconds: 10),
+        );
+        AppLogger.log('[main] SharedPreferences re-created after corruption');
+      } catch (e2) {
+        AppLogger.log('[main] SharedPreferences recovery failed: $e2');
+      }
+    }
   }
   // Передаём предзагруженный экземпляр в AppProvider, чтобы он не вызывал
   // getInstance() повторно и не ждал того же зависшего Completer.

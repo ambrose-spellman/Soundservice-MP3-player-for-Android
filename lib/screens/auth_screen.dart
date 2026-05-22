@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../providers/app_provider.dart';
 import '../constants/colors.dart';
@@ -159,6 +160,9 @@ class _AuthScreenState extends State<AuthScreen> {
                             ),
                             maxLength: 6,
                             textInputAction: TextInputAction.done,
+                            inputFormatters: [
+                              FilteringTextInputFormatter.allow(RegExp(r'[a-zA-Z0-9]')),
+                            ],
                             onSubmitted: (_) {
                               if (_isButtonEnabled && !provider.isLoading) {
                                 _authenticate(_codeController.text);

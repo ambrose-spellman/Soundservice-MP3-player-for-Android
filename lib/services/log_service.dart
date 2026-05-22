@@ -4,15 +4,19 @@ import '../utils/app_directories.dart';
 
 /// Пишет все debugPrint-сообщения в ежедневные лог-файлы.
 /// Файлы: <AppData>\SoundService\logs\log_YYYY-MM-DD.txt
-/// Хранит последние 7 дней. Flush каждые 500 мс — файл всегда читаем.
+/// Хранит последние 2 дня. Лимит 5 МБ на файл. Flush каждые 500 мс.
 class AppLogger {
   AppLogger._();
+
+  static const int _maxFileSizeBytes = 5 * 1024 * 1024; // 5 МБ
+  static const int _keepDays = 2;
 
   static String _logsDir = '';
   static File? _file;
   static final StringBuffer _buf = StringBuffer();
   static Timer? _flushTimer;
   static bool _initialized = false;
+  static bool _fileSizeLimitReached = false;
 
   static Future<void> init() async {
     if (_initialized) return;
@@ -43,19 +47,22 @@ class AppLogger {
   /// Вызывается из переопределённого debugPrint в main.dart.
   static void log(String message) {
     if (!_initialized || _file == null) return;
-    // Если наступила новая дата — открываем новый файл
+    // Если наступила новая дата — открываем новый файл и сбрасываем лимит
     final today = DateTime.now();
     final expectedName =
         'log_${_pad(today.year, 4)}-${_pad(today.month)}-${_pad(today.day)}.txt';
     if (!_file!.path.endsWith(expectedName)) {
-      flush(); // сбрасываем буфер перед сменой файла
-      _openTodayFile(); // не await — просто запускаем
+      flush();
+      _fileSizeLimitReached = false;
+      _openTodayFile();
     }
+
+    // Не пишем если файл превысил лимит
+    if (_fileSizeLimitReached) return;
 
     final ts = '${_pad(today.hour)}:${_pad(today.minute)}:${_pad(today.second)}.${_pad(today.millisecond, 3)}';
     _buf.writeln('[$ts] $message');
 
-    // Отложенный flush чтобы не дёргать диск на каждой строке
     _flushTimer ??= Timer(const Duration(milliseconds: 500), flush);
   }
 
@@ -66,9 +73,17 @@ class AppLogger {
     if (_buf.isEmpty || _file == null) return;
     final content = _buf.toString();
     _buf.clear();
-    // Синхронная запись только если файл уже открыт; иначе async
     try {
       _file!.writeAsStringSync(content, mode: FileMode.append);
+      // Проверяем размер после записи
+      final size = _file!.lengthSync();
+      if (size >= _maxFileSizeBytes && !_fileSizeLimitReached) {
+        _fileSizeLimitReached = true;
+        _file!.writeAsStringSync(
+          '\n[LOG SIZE LIMIT REACHED: ${size ~/ 1024} KB — logging stopped until next day]\n',
+          mode: FileMode.append,
+        );
+      }
     } catch (_) {
       _file!
           .writeAsString(content, mode: FileMode.append)
@@ -95,7 +110,7 @@ class AppLogger {
 
   static void _deleteOldLogs() async {
     try {
-      final cutoff = DateTime.now().subtract(const Duration(days: 7));
+      final cutoff = DateTime.now().subtract(Duration(days: _keepDays));
       final dir = Directory(_logsDir);
       await for (final entity in dir.list()) {
         if (entity is File) {

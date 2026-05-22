@@ -33,7 +33,6 @@ class UpdateService {
     },
   ));
 
-  /// Возвращает true если [remote] строго новее [current] (semver).
   bool _isNewer(String current, String remote) {
     try {
       List<int> parse(String v) => v
@@ -57,7 +56,6 @@ class UpdateService {
     }
   }
 
-  /// Проверяет GitHub releases. Возвращает [UpdateInfo] если есть новая версия.
   Future<UpdateInfo?> checkForUpdate(String currentVersion) async {
     try {
       final response = await _dio.get<Map<String, dynamic>>(_apiUrl);
@@ -72,7 +70,8 @@ class UpdateService {
         for (final a in assets) {
           final name = (a['name'] as String).toLowerCase();
           if (name.endsWith('.exe') || name.contains('setup')) {
-            downloadUrl = a['browser_download_url'] as String;
+            final id = a['id'];
+            downloadUrl = 'https://api.github.com/repos/$_repoOwner/$_repoName/releases/assets/$id';
             break;
           }
         }
@@ -80,7 +79,8 @@ class UpdateService {
         for (final a in assets) {
           final name = (a['name'] as String).toLowerCase();
           if (name.endsWith('.apk')) {
-            downloadUrl = a['browser_download_url'] as String;
+            final id = a['id'];
+            downloadUrl = 'https://api.github.com/repos/$_repoOwner/$_repoName/releases/assets/$id';
             break;
           }
         }
@@ -99,8 +99,68 @@ class UpdateService {
     }
   }
 
-  /// Скачивает обновление и запускает установщик.
-  /// [onProgress] — прогресс 0.0…1.0.
+  /// Downloads a file following GitHub→S3 redirects without leaking the
+  /// Authorization header to S3 (which causes 403 InvalidArgument from S3).
+  Future<void> _downloadFile(
+    String url,
+    String savePath,
+    void Function(double)? onProgress,
+  ) async {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 15);
+    try {
+      var currentUrl = url;
+      HttpClientResponse? response;
+
+      for (int hop = 0; hop < 10; hop++) {
+        final uri = Uri.parse(currentUrl);
+        final req = await client.getUrl(uri);
+
+        // Add auth only for GitHub domains — not for S3 / objects.githubusercontent.com
+        if (uri.host.endsWith('github.com')) {
+          req.headers.add('Authorization', 'Bearer $_ghToken');
+          req.headers.add('Accept', 'application/octet-stream');
+        }
+
+        final resp = await req.close();
+
+        if (resp.statusCode >= 200 && resp.statusCode < 300) {
+          response = resp;
+          break;
+        } else if (resp.statusCode >= 300 && resp.statusCode < 400) {
+          final location = resp.headers.value(HttpHeaders.locationHeader);
+          if (location == null) {
+            throw Exception('HTTP ${resp.statusCode}: no Location header');
+          }
+          await resp.drain<void>();
+          currentUrl = location;
+        } else {
+          await resp.drain<void>();
+          throw Exception('HTTP ${resp.statusCode}');
+        }
+      }
+
+      if (response == null) throw Exception('Too many redirects');
+
+      final contentLength = response.contentLength;
+      final sink = File(savePath).openWrite();
+      int received = 0;
+
+      try {
+        await for (final chunk in response) {
+          sink.add(chunk);
+          received += chunk.length;
+          if (contentLength > 0) onProgress?.call(received / contentLength);
+        }
+        await sink.flush();
+      } finally {
+        await sink.close();
+      }
+    } finally {
+      client.close();
+    }
+  }
+
   Future<void> downloadAndInstall(
     UpdateInfo info, {
     void Function(double)? onProgress,
@@ -109,21 +169,13 @@ class UpdateService {
     final ext = Platform.isAndroid ? 'apk' : 'exe';
     final savePath = '${tmpDir.path}${Platform.pathSeparator}ss_update.$ext';
 
-    await _dio.download(
-      info.downloadUrl,
-      savePath,
-      onReceiveProgress: (received, total) {
-        if (total > 0) onProgress?.call(received / total);
-      },
-    );
+    await _downloadFile(info.downloadUrl, savePath, onProgress);
 
     if (!File(savePath).existsSync()) {
       throw Exception('Файл обновления не найден после скачивания');
     }
 
     if (Platform.isWindows) {
-      // Запускаем установщик detached, затем закрываем себя —
-      // Inno Setup /RESTARTAPPLICATIONS перезапустит приложение после установки.
       await Process.start(
         savePath,
         ['/SILENT', '/RESTARTAPPLICATIONS'],

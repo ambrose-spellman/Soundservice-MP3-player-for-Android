@@ -70,6 +70,15 @@ $exeFile   = Get-ChildItem $outputDir -Filter '*.exe' |
 if (-not $exeFile) { throw "Installer .exe not found in $outputDir" }
 Write-Host "      Installer: $($exeFile.Name)  OK" -ForegroundColor Green
 
+# Удаляем старые установщики — оставляем только последние 2
+$allExes = Get-ChildItem $outputDir -Filter '*.exe' | Sort-Object LastWriteTime -Descending
+if ($allExes.Count -gt 2) {
+    $allExes | Select-Object -Skip 2 | ForEach-Object {
+        Remove-Item $_.FullName -Force
+        Write-Host "      Removed old installer: $($_.Name)" -ForegroundColor DarkGray
+    }
+}
+
 # [5/6] Git commit + tag + push
 Write-Host "[5/6] Git commit, tag, push..." -ForegroundColor Yellow
 Push-Location $Root
@@ -88,7 +97,7 @@ try {
 }
 Write-Host "      Git  OK" -ForegroundColor Green
 
-# [6/6] GitHub Release + upload
+# [6/6] GitHub Release + upload (Invoke-RestMethod, 10-min timeout)
 Write-Host "[6/6] Creating GitHub Release v$Version..." -ForegroundColor Yellow
 
 $headers = @{
@@ -116,13 +125,20 @@ $releaseResp = Invoke-RestMethod `
 $uploadUrl = $releaseResp.upload_url -replace '\{.*\}', ''
 Write-Host "      Release created: $($releaseResp.html_url)" -ForegroundColor Green
 
-# Upload .exe via WebClient — more reliable than Invoke-RestMethod for large binaries
+# Upload .exe — send raw bytes with application/octet-stream, 10-minute timeout
 Write-Host "      Uploading $($exeFile.Name)..." -ForegroundColor Yellow
-$wc = New-Object System.Net.WebClient
-$wc.Headers.Add('Authorization', "Bearer $GhToken")
-$wc.Headers.Add('Accept', 'application/vnd.github+json')
-$wc.Headers.Add('Content-Type', 'application/octet-stream')
-$null = $wc.UploadFile("${uploadUrl}?name=$($exeFile.Name)", 'POST', $exeFile.FullName)
+$uploadHeaders = @{
+    'Authorization' = "Bearer $GhToken"
+    'Accept'        = 'application/vnd.github+json'
+    'Content-Type'  = 'application/octet-stream'
+}
+$bytes = [System.IO.File]::ReadAllBytes($exeFile.FullName)
+$null = Invoke-RestMethod `
+    -Uri "${uploadUrl}?name=$($exeFile.Name)" `
+    -Method Post `
+    -Headers $uploadHeaders `
+    -Body $bytes `
+    -TimeoutSec 600
 
 Write-Host "      Upload  OK" -ForegroundColor Green
 
