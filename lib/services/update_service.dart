@@ -3,11 +3,14 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
+import 'github_token.dart';
 
 const _repoOwner = 'ambrose-spellman';
 const _repoName = 'Soundservice-MP3-player-for-Android';
-const _apiUrl =
-    'https://api.github.com/repos/$_repoOwner/$_repoName/releases/latest';
+// Scan recent releases (newest first) so we can pick the newest one that
+// actually ships a binary for THIS platform — see checkForUpdate.
+const _releasesUrl =
+    'https://api.github.com/repos/$_repoOwner/$_repoName/releases?per_page=100';
 
 class UpdateInfo {
   final String version;
@@ -21,15 +24,16 @@ class UpdateInfo {
   });
 }
 
-const _ghToken = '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';
-
 class UpdateService {
   final Dio _dio = Dio(BaseOptions(
     connectTimeout: const Duration(seconds: 10),
     receiveTimeout: const Duration(seconds: 30),
     headers: {
-      'Authorization': 'Bearer $_ghToken',
       'Accept': 'application/vnd.github+json',
+      // Auth is only needed while the releases repo is private. The client
+      // only ever READS, so this token must be a read-only PAT. If you make
+      // the releases repo public, set githubToken to '' — then no token ships.
+      if (githubToken.isNotEmpty) 'Authorization': 'Bearer $githubToken',
     },
   ));
 
@@ -56,42 +60,71 @@ class UpdateService {
     }
   }
 
+  /// Returns the GitHub asset-download URL for the current platform inside
+  /// [assets], or null if this release ships no binary for this platform.
+  ///
+  /// The presence of a platform's asset is the signal "this release targets
+  /// that platform": a Windows-only release carries just the .exe, so Android
+  /// devices find no .apk and skip it (and vice-versa).
+  String? _platformDownloadUrl(List<dynamic> assets) {
+    bool matchesPlatform(String name) {
+      final n = name.toLowerCase();
+      if (Platform.isWindows) return n.endsWith('.exe') || n.contains('setup');
+      if (Platform.isAndroid) return n.endsWith('.apk');
+      return false;
+    }
+
+    for (final a in assets) {
+      final name = a['name'] as String? ?? '';
+      if (matchesPlatform(name)) {
+        return 'https://api.github.com/repos/$_repoOwner/$_repoName/releases/assets/${a['id']}';
+      }
+    }
+    return null;
+  }
+
   Future<UpdateInfo?> checkForUpdate(String currentVersion) async {
     try {
-      final response = await _dio.get<Map<String, dynamic>>(_apiUrl);
-      final data = response.data!;
-      final tag = (data['tag_name'] as String? ?? '').replaceFirst('v', '');
-      if (tag.isEmpty || !_isNewer(currentVersion, tag)) return null;
+      final response = await _dio.get<List<dynamic>>(_releasesUrl);
+      final releases = response.data ?? [];
 
-      final assets = (data['assets'] as List<dynamic>? ?? []);
-      String? downloadUrl;
+      // Pick the newest published release (by semver) that ships a binary for
+      // THIS platform. Releases carrying only another platform's asset are
+      // skipped — that is how a Windows-only release stays off Android (and
+      // vice-versa) while the shared version number keeps marching forward.
+      // Scanning the whole list (not just /releases/latest) means a device
+      // that was offline during its platform's release still finds it later,
+      // even if an unrelated platform shipped a newer release in between.
+      String? bestVersion;
+      String? bestChangelog;
+      String? bestDownloadUrl;
 
-      if (Platform.isWindows) {
-        for (final a in assets) {
-          final name = (a['name'] as String).toLowerCase();
-          if (name.endsWith('.exe') || name.contains('setup')) {
-            final id = a['id'];
-            downloadUrl = 'https://api.github.com/repos/$_repoOwner/$_repoName/releases/assets/$id';
-            break;
-          }
-        }
-      } else if (Platform.isAndroid) {
-        for (final a in assets) {
-          final name = (a['name'] as String).toLowerCase();
-          if (name.endsWith('.apk')) {
-            final id = a['id'];
-            downloadUrl = 'https://api.github.com/repos/$_repoOwner/$_repoName/releases/assets/$id';
-            break;
-          }
+      for (final r in releases) {
+        if (r is! Map) continue;
+        if (r['draft'] == true || r['prerelease'] == true) continue;
+
+        final tag = (r['tag_name'] as String? ?? '').replaceFirst('v', '');
+        if (tag.isEmpty) continue;
+
+        final assets = (r['assets'] as List<dynamic>? ?? []);
+        final url = _platformDownloadUrl(assets);
+        if (url == null) continue; // no binary for this platform here
+
+        if (bestVersion == null || _isNewer(bestVersion, tag)) {
+          bestVersion = tag;
+          bestChangelog = (r['body'] as String? ?? '').trim();
+          bestDownloadUrl = url;
         }
       }
 
-      if (downloadUrl == null) return null;
+      if (bestVersion == null || !_isNewer(currentVersion, bestVersion)) {
+        return null;
+      }
 
       return UpdateInfo(
-        version: tag,
-        changelog: (data['body'] as String? ?? '').trim(),
-        downloadUrl: downloadUrl,
+        version: bestVersion,
+        changelog: bestChangelog ?? '',
+        downloadUrl: bestDownloadUrl!,
       );
     } catch (e) {
       debugPrint('[UpdateService] checkForUpdate error: $e');
@@ -118,7 +151,9 @@ class UpdateService {
 
         // Add auth only for GitHub domains — not for S3 / objects.githubusercontent.com
         if (uri.host.endsWith('github.com')) {
-          req.headers.add('Authorization', 'Bearer $_ghToken');
+          if (githubToken.isNotEmpty) {
+            req.headers.add('Authorization', 'Bearer $githubToken');
+          }
           req.headers.add('Accept', 'application/octet-stream');
         }
 

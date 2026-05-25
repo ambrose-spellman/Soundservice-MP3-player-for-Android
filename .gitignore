@@ -43,3 +43,8 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Secrets — GitHub token (untracked). NOTE: the old token is already in git
+# history and in previously shipped binaries — rotate it on GitHub.
+/release.token
+/lib/services/github_token.dart
