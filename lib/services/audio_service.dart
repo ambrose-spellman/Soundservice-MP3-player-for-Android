@@ -994,8 +994,23 @@ class AudioPlayerService {
       );
     }
 
-    // Устанавливаем первый трек (уже перемешанный)
-    if (_currentShuffledTracks.isNotEmpty) {
+    // Устанавливаем первый трек.
+    // Queue-driven (migration): первый трек берём у очереди (она ведёт зеркало).
+    if (onRequestNextTrack != null) {
+      final first = await onRequestNextTrack!.call();
+      if (first != null) {
+        debugPrint('[AudioService] Setting first track from queue: ${first.title}');
+        _setMirrorFromQueue(first);
+        await _setCurrentTrack(0, 0, isInitialization, true, false);
+        try {
+          await _audioPlayer.seek(Duration.zero);
+        } catch (e) {
+          debugPrint('[AudioService] Error resetting track position: $e');
+        }
+      } else {
+        debugPrint('[AudioService] Queue empty — no track to start');
+      }
+    } else if (_currentShuffledTracks.isNotEmpty) {
       debugPrint('[AudioService] Setting first track of new playlist');
       // При инициализации не уведомляем о начале трека, чтобы не показывать предыдущий трек
       await _setCurrentTrack(0, 0, isInitialization, true, false);
@@ -1038,7 +1053,19 @@ class AudioPlayerService {
   }
 
   // Установка уже перемешанных треков из ScheduleService (с сохранением текущего playing)
+  /// Migration: зеркалирует состояние очереди в массив. Текущий трек — индекс 0,
+  /// следующий (для preload) — индекс 1. Остальной код читает массив как раньше.
+  void _setMirrorFromQueue(Track current) {
+    final next = onPeekNextTrack?.call();
+    _currentShuffledTracks =
+        (next != null && next.id != current.id) ? [current, next] : [current];
+    _currentTrackIndex = 0;
+  }
+
   void setShuffledTracks(List<Track> shuffledTracks) {
+    // Migration: когда очередь управляет выбором, она же ведёт зеркало массива —
+    // игнорируем внешние push'и из ScheduleService, чтобы не перезатереть его.
+    if (onRequestNextTrack != null) return;
     if (_isSettingPlaylist) {
       debugPrint(
         '[AudioService] setPlaylist in progress, skipping setShuffledTracks',
@@ -1580,8 +1607,9 @@ class AudioPlayerService {
   /// Если трек не в кеше (URL) — запускаем фоновую загрузку в кеш вместо loadUrl.
   Future<void> _preloadNextTrackForCrossfade() async {
     if (_currentShuffledTracks.isEmpty || _isNavigating || _isPlayingCommercial) return;
-    final nextIndex = (_currentTrackIndex + 1) % _currentShuffledTracks.length;
-    final nextTrack = _currentShuffledTracks[nextIndex];
+    // Queue-driven: следующий трек берём у очереди (не из массива по индексу).
+    final nextTrack = onPeekNextTrack?.call();
+    if (nextTrack == null) return;
     final audioSource = await _resolveTrackAudioSource(nextTrack);
     if (audioSource == null) {
       _nextTrackPreloaded = false;
@@ -1627,14 +1655,19 @@ class AudioPlayerService {
       return;
     }
 
-    // Определяем следующий трек
-    final previousIndex = _currentTrackIndex;
-    final previousTrack = _currentShuffledTracks[previousIndex];
-    int nextIndex = (_currentTrackIndex + 1) % _currentShuffledTracks.length;
-    Track nextTrack = _currentShuffledTracks[nextIndex];
+    // Определяем следующий трек (Queue-driven: у очереди, не из массива по индексу).
+    final previousTrack = (_currentTrackIndex >= 0 &&
+            _currentTrackIndex < _currentShuffledTracks.length)
+        ? _currentShuffledTracks[_currentTrackIndex]
+        : null;
+    final Track? nextTrack = onPeekNextTrack?.call();
+    if (previousTrack == null || nextTrack == null) {
+      _autoCrossfadeTriggered = false;
+      return;
+    }
 
     // Получаем путь к аудиофайлу
-    String? audioSource = await _resolveTrackAudioSource(nextTrack);
+    final String? audioSource = await _resolveTrackAudioSource(nextTrack);
     if (audioSource == null) {
       debugPrint(
         '[AudioService] Auto-crossfade: next track not available, will use normal completion',
@@ -1643,31 +1676,13 @@ class AudioPlayerService {
       return;
     }
 
-    // Если следующий трек — тот же файл что и текущий, ищем другой
-    // (при малом пуле треков shuffle может поставить один файл дважды подряд)
+    // Если следующий трек — тот же файл что и текущий — пропускаем crossfade;
+    // обычное завершение (next()) продвинет очередь к другому треку.
     final currentUri = _audioPlayer.currentSourceUri;
     if (currentUri != null && audioSource == currentUri) {
-      debugPrint('[AudioService] Auto-crossfade: same file detected (${nextTrack.title}), searching for different track');
-      bool foundDifferent = false;
-      for (int offset = 2; offset <= _currentShuffledTracks.length; offset++) {
-        final candidateIndex = (_currentTrackIndex + offset) % _currentShuffledTracks.length;
-        final candidate = _currentShuffledTracks[candidateIndex];
-        final candidateSource = await _resolveTrackAudioSource(candidate);
-        if (candidateSource != null && candidateSource != currentUri) {
-          nextIndex = candidateIndex;
-          nextTrack = candidate;
-          audioSource = candidateSource;
-          foundDifferent = true;
-          debugPrint('[AudioService] Auto-crossfade: using ${nextTrack.title} (offset $offset) instead');
-          break;
-        }
-      }
-      if (!foundDifferent) {
-        // Все треки — один файл (плейлист из одного трека). Пропускаем crossfade.
-        debugPrint('[AudioService] Auto-crossfade: all tracks same file — skipping crossfade, letting normal completion handle loop');
-        _autoCrossfadeTriggered = false;
-        return;
-      }
+      debugPrint('[AudioService] Auto-crossfade: same file as current — skipping, normal completion will advance');
+      _autoCrossfadeTriggered = false;
+      return;
     }
 
     _isNavigating = true;
@@ -1722,8 +1737,9 @@ class AudioPlayerService {
         normalVolume: _normalVolume,
       );
 
-      // Обновляем индекс и состояние
-      _currentTrackIndex = nextIndex;
+      // Коммитим переход в очереди и зеркалим (раньше: _currentTrackIndex = nextIndex).
+      await onRequestNextTrack?.call();
+      _setMirrorFromQueue(nextTrack);
       _tracksPlayedFromCurrentPlaylist++;
 
       // UI уведомления
@@ -2576,30 +2592,18 @@ class AudioPlayerService {
       // После завершения трека всегда выбираем следующий рандомный трек
       // Навигация по истории используется только для ручного переключения назад через previous()
       // Поэтому просто переходим к следующему треку в плейлисте
-      _currentTrackIndex =
-          (_currentTrackIndex + 1) % _currentShuffledTracks.length;
-      debugPrint(
-        '[AudioService] Moving from track $previousTrackIndex to track $_currentTrackIndex (${_currentTrackIndex + 1}/${_currentShuffledTracks.length})',
-      );
-
-      // Если индекс не изменился (плейлист из 1 трека — wrap-around к тому же треку),
-      // ищем другой доступный трек. Если других нет — останавливаемся, а не зацикливаемся.
-      if (_currentTrackIndex == previousTrackIndex) {
-        debugPrint(
-          '[AudioService] ⚠️ Wrapped around to same track (single-track list). Searching for another available track...',
-        );
-        final nextIndex = await _findNextAvailableTrackIndex(excludeIndex: previousTrackIndex);
-        if (nextIndex == -1) {
-          debugPrint(
-            '[AudioService] No other tracks available — stopping instead of looping same track.',
-          );
-          await _audioPlayer.stop();
-          _wasPlaying = false;
-          _isNavigating = false;
-          return;
-        }
-        _currentTrackIndex = nextIndex;
+      // Queue-driven selection (migration): PlaybackQueue выбирает следующий
+      // СКАЧАННЫЙ трек (балансировка + расписание). Доступность гарантирована
+      // очередью, поэтому wrap-around/проверки кэша/поиск доступного убраны.
+      final picked = await onRequestNextTrack?.call();
+      if (picked == null) {
+        debugPrint('[AudioService] Queue: nothing to play next — stopping');
+        await _audioPlayer.stop();
+        _wasPlaying = false;
+        _isNavigating = false;
+        return;
       }
+      _setMirrorFromQueue(picked);
 
       if (useQuickMode) {
         // Для быстрого режима отменяем любые fade
@@ -2607,69 +2611,6 @@ class AudioPlayerService {
         _cancelFadeIn();
         _audioPlayer.cancelCrossfade();
         await _audioPlayer.setVolume(_normalVolume);
-      }
-
-      // ВАЖНО: Проверяем, что следующий трек существует и доступен
-      if (_currentTrackIndex >= _currentShuffledTracks.length) {
-        debugPrint(
-          '[AudioService] ERROR: Track index $_currentTrackIndex is out of bounds (max: ${_currentShuffledTracks.length - 1})',
-        );
-        _currentTrackIndex = 0;
-        debugPrint('[AudioService] Reset track index to 0');
-      }
-
-      // ВАЖНО: Проверяем, что трек есть в кеше перед переключением
-      final nextTrack = _currentShuffledTracks[_currentTrackIndex];
-      final nextTrackPath = _getLocalPathForTrack(nextTrack);
-      bool trackAvailable = false;
-
-      if (nextTrackPath != null) {
-        final file = File(nextTrackPath);
-        if (await file.exists() && await file.length() > 0) {
-          trackAvailable = true;
-          debugPrint('[AudioService] Next track file found: $nextTrackPath');
-        }
-      }
-
-      if (!trackAvailable && _cacheService != null) {
-        try {
-          final localPath = await _cacheService!.getTrackLocalPath(
-            nextTrack.id,
-          );
-          if (localPath != null) {
-            final file = File(localPath);
-            if (await file.exists() && await file.length() > 0) {
-              _localPathsCache[nextTrack.id] = localPath;
-              trackAvailable = true;
-              debugPrint(
-                '[AudioService] Found next track file via cache service: $localPath',
-              );
-            }
-          }
-        } catch (e) {
-          debugPrint('[AudioService] Error checking track in cache: $e');
-        }
-      }
-
-      if (!trackAvailable) {
-        debugPrint(
-          '[AudioService] WARNING: Next track ${nextTrack.title} (index $_currentTrackIndex) not available, searching...',
-        );
-
-        final nextIndex = await _findNextAvailableTrackIndex(excludeIndex: previousTrackIndex);
-        if (nextIndex == -1) {
-          debugPrint(
-            '[AudioService] ERROR: No available tracks found in playlist',
-          );
-          await _audioPlayer.stop();
-          _wasPlaying = false;
-          _isNavigating = false;
-          return;
-        }
-        _currentTrackIndex = nextIndex;
-        debugPrint(
-          '[AudioService] Found available track at index $_currentTrackIndex: ${_currentShuffledTracks[_currentTrackIndex].title}',
-        );
       }
 
       // ===== Устанавливаем новый трек =====
@@ -2946,6 +2887,49 @@ class AudioPlayerService {
         return;
       }
 
+      // Queue-driven previous (migration): очередь сама ведёт историю.
+      // Старый блок истории ниже становится недостижимым (почистится отдельно).
+      final prevTrack = onRequestPreviousTrack?.call();
+      if (prevTrack == null) {
+        debugPrint('[AudioService] Queue: no previous track — restarting current');
+        await _restartCurrentTrack(wasPlaying);
+        _finishPreviousNavigation();
+        return;
+      }
+      _isHistoryNavigation = true;
+      _isPausedByUser = false;
+      _setMirrorFromQueue(prevTrack);
+      _shouldNotifyTrackStarted = true;
+      _pendingTrackId = prevTrack.id;
+      onTrackSwitched?.call();
+      onTrackChanged?.call();
+      _updateTrackCoverPath(prevTrack).catchError((_) {});
+      if (_currentPlaylist != null && _currentShuffledTracks.isNotEmpty) {
+        onPlaylistReady?.call();
+      }
+      await Future.delayed(Duration.zero); // отдать кадр UI
+      final prevPath = _getLocalPathForTrack(prevTrack);
+      if (prevPath != null) {
+        try {
+          await _audioPlayer.stop();
+          await _audioPlayer.setSource(prevPath);
+          await _audioPlayer.setVolume(_normalVolume);
+        } catch (e) {
+          debugPrint('[AudioService] Error loading previous track audio: $e');
+        }
+      }
+      if (wasPlaying) {
+        await play();
+        _fadeIn(const Duration(milliseconds: 500)).catchError(
+          (e) => debugPrint('[AudioService] Error during fade-in: $e'),
+        );
+      } else {
+        _wasPlaying = false;
+      }
+      _finishPreviousNavigation();
+      return;
+
+      // ignore: dead_code
       // Определяем позицию в истории для поиска предыдущего трека
       debugPrint(
         '[AudioService] 🔍 Determining history position: _historyPosition=$_historyPosition, history length=${_playedTracksHistory.length}',

@@ -101,7 +101,14 @@ class PlaybackQueue {
   List<Track> get upcoming => List.unmodifiable(_buffer);
 
   /// The next track that will play — what the integration preloads for crossfade.
-  Track? get next => _buffer.isEmpty ? null : _buffer.first;
+  /// During history replay (after `previous()`), the next track is the forward
+  /// history entry, not the buffer head — keep peek consistent with [advance].
+  Track? get next {
+    if (_historyPos != null && _historyPos! + 1 < _history.length) {
+      return _history[_historyPos! + 1];
+    }
+    return _buffer.isEmpty ? null : _buffer.first;
+  }
 
   /// No current track and nothing buffered — the player should be idle.
   bool get isStarved => _current == null && _buffer.isEmpty;
