@@ -53,6 +53,43 @@ class ScheduleChecker {
     return playlists.any((p) => p.isActiveAt(time));
   }
 
+  /// Ближайший момент строго после [time], когда активность какого-либо
+  /// плейлиста может измениться (его start или end граница). Нужен для
+  /// одноразового таймера-«будильника» вместо периодического опроса.
+  ///
+  /// Намеренно над-аппроксимирует: может вернуть границу, на которой активный
+  /// набор фактически не меняется. Это безопасно — реакция (reconcile)
+  /// идемпотентна. Возвращает null, если плейлистов нет.
+  static DateTime? nextTransition(
+    List<Playlist> playlists,
+    DateTime time, {
+    int lookAheadDays = 3,
+  }) {
+    if (playlists.isEmpty) return null;
+    DateTime? best;
+    for (var d = 0; d <= lookAheadDays; d++) {
+      final day = DateTime(time.year, time.month, time.day)
+          .add(Duration(days: d));
+      for (final p in playlists) {
+        for (final hhmm in [p.startTime, p.endTime]) {
+          final parts = hhmm.split(':');
+          // hour 24 (e.g. '24:00') normalizes to next midnight — that's fine.
+          final cand = DateTime(
+            day.year,
+            day.month,
+            day.day,
+            int.parse(parts[0]),
+            int.parse(parts[1]),
+          );
+          if (cand.isAfter(time) && (best == null || cand.isBefore(best))) {
+            best = cand;
+          }
+        }
+      }
+    }
+    return best;
+  }
+
   static int _timeToMinutes(String time) {
     final parts = time.split(':');
     return int.parse(parts[0]) * 60 + int.parse(parts[1]);

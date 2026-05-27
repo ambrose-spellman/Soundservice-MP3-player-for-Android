@@ -25,8 +25,10 @@ void main() async {
     databaseFactory = databaseFactoryFfi;
   }
 
-  // Инициализируем лог-сервис до перехвата debugPrint
-  if (Platform.isWindows) {
+  // Инициализируем лог-сервис до перехвата debugPrint.
+  // Android включён, чтобы с приставок можно было собрать файловые логи для
+  // диагностики (раньше логи писались только на Windows).
+  if (Platform.isWindows || Platform.isAndroid) {
     await AppLogger.init();
 
     // Перехватываем глобальный debugPrint — все сообщения из любого сервиса

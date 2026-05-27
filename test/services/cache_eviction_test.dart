@@ -1,9 +1,12 @@
 // Tests for CacheService cache-maintenance methods:
 //
 //   getCacheSizeBytes()            — sums file sizes in track_cache + audio_cache
-//   cleanOldAudioCache()           — deletes legacy audio_cache directory
 //   evictInactiveTracksIfOverLimit — deletes only stale tracks absent from
 //                                    active playlists when cache > limit
+//
+// Note: the standalone cleanOldAudioCache() was removed — legacy audio_cache is
+// now deleted only as part of the full cache wipe (CacheService init/clear), so
+// it is no longer unit-tested in isolation here.
 //
 // All tests create an isolated temp directory that is deleted after each test.
 // No production cache (LOCALAPPDATA\SoundService) is touched.
@@ -108,42 +111,6 @@ void main() {
 
       final size = await cache.getCacheSizeBytes(cacheDir: tempDir);
       expect(size, 0);
-    });
-  });
-
-  // ───────────────────────────── cleanOldAudioCache ────────────────────────
-
-  group('cleanOldAudioCache', () {
-    test('deletes audio_cache directory when it exists', () async {
-      await _createLegacyAudioCacheFile(tempDir, 1);
-      await _createLegacyAudioCacheFile(tempDir, 2);
-
-      final legacyDir = Directory(p.join(tempDir.path, 'audio_cache'));
-      expect(await legacyDir.exists(), isTrue);
-
-      await cache.cleanOldAudioCache(cacheDir: tempDir);
-
-      expect(await legacyDir.exists(), isFalse);
-    });
-
-    test('does nothing when audio_cache does not exist', () async {
-      // Should complete without throwing
-      await expectLater(
-        cache.cleanOldAudioCache(cacheDir: tempDir),
-        completes,
-      );
-    });
-
-    test('does not touch track_cache', () async {
-      await _createFakeTrack(tempDir, 5, sizeBytes: 100);
-      await _createLegacyAudioCacheFile(tempDir, 5);
-
-      await cache.cleanOldAudioCache(cacheDir: tempDir);
-
-      final trackFile = File(
-        p.join(tempDir.path, 'track_cache', '5', 'audio.mp3'),
-      );
-      expect(await trackFile.exists(), isTrue);
     });
   });
 

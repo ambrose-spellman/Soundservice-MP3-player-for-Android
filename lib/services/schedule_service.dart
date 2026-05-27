@@ -8,6 +8,7 @@ import '../exceptions/api_exceptions.dart';
 import 'api_service.dart';
 import 'cache_service.dart';
 import 'audio_service.dart';
+import 'audio/playback_queue.dart';
 import 'commercial_service.dart';
 import 'package:flutter/foundation.dart' show ChangeNotifier, VoidCallback;
 import 'package:flutter/foundation.dart' as foundation;
@@ -205,6 +206,21 @@ class ScheduleService extends ChangeNotifier {
   bool _songIsRandom = true; // режим построения мега-плейлиста по умолчанию
   final Map<int, String> _trackIdToPlaylistName =
       {}; // trackId -> playlist name
+
+  // ── Core-swap (фаза: фундамент) ──
+  // PlaybackQueue — будущий единственный источник выбора трека (Вариант B).
+  // Сейчас кормится из потока данных параллельно со старой мега-логикой, но ещё
+  // НЕ потребляется: следующий шаг переключит next()/previous()/preload в
+  // AudioService на запросы к ней, после чего старая мега-логика и таймеры
+  // удаляются. Держать в синхроне здесь безопасно (на воспроизведение не влияет).
+  final PlaybackQueue _playbackQueue = PlaybackQueue();
+
+  /// Синхронизирует источник истины очереди с текущими плейлистами/режимом.
+  /// Аддитивно: не трогает воспроизведение, только обновляет данные очереди.
+  void _syncQueueSource() {
+    _playbackQueue.updatePlaylists(_playlists);
+    _playbackQueue.setSongIsRandom(_songIsRandom);
+  }
 
   bool _isDisposed = false;
 
@@ -481,6 +497,7 @@ class ScheduleService extends ChangeNotifier {
 
   /// Создает мега-плейлист из всех активных плейлистов
   Future<void> _createMegaPlaylist() async {
+    _syncQueueSource(); // core-swap: держим источник очереди в синхроне
 
     final now = getNowSynced();
     final activePlaylists = getAllActivePlaylists(now);
@@ -692,6 +709,7 @@ class ScheduleService extends ChangeNotifier {
 
     _isUpdatingMegaPlaylist = true;
     try {
+    _syncQueueSource(); // core-swap: держим источник очереди в синхроне
 
     final now = getNowSynced();
     final activePlaylists = getAllActivePlaylists(now);
@@ -1087,9 +1105,17 @@ class ScheduleService extends ChangeNotifier {
         final currentCount = _megaPlaylistTracks.length;
 
         if (rebuiltCount > currentCount) {
-          // Количество треков увеличилось - обновляем мега-плейлист
-          _megaPlaylistTracks = List<Track>.from(rebuilt);
-          _audioService.setShuffledTracks(_megaPlaylistTracks);
+          // APPEND-ONLY: добавляем ТОЛЬКО реально новые треки в хвост, не
+          // пересобирая и не решаффля живой список и не трогая играющий индекс.
+          // Подмена на перешаффленный `rebuilt` во время игры была источником
+          // «скролл прыгает в 0 + шум» при периодическом апдейте (Баг 2).
+          final existingIds = _megaPlaylistTracks.map((t) => t.id).toSet();
+          final toAdd =
+              rebuilt.where((t) => !existingIds.contains(t.id)).toList();
+          if (toAdd.isNotEmpty) {
+            _megaPlaylistTracks.addAll(toAdd);
+            _audioService.setShuffledTracks(_megaPlaylistTracks);
+          }
         } else {
           // Проверяем, появились ли localPath у существующих треков
           final rebuiltIds = rebuilt.map((t) => t.id).toSet();
@@ -1115,8 +1141,21 @@ class ScheduleService extends ChangeNotifier {
             }
 
             if (hasLocalPathChanges) {
-              // ID совпадают, но нужно обновить треки (появились localPath)
-              _megaPlaylistTracks = List<Track>.from(rebuilt);
+              // Обновляем localPath У СУЩЕСТВУЮЩИХ треков НА МЕСТЕ (сохраняя
+              // порядок), не пересобирая и не решаффля живой список — иначе
+              // периодический апдейт дёргал бы играющий индекс (Баг 2).
+              final pathById = <int, String>{
+                for (final t in rebuilt)
+                  if (t.localPath != null && t.localPath!.isNotEmpty)
+                    t.id: t.localPath!,
+              };
+              for (var i = 0; i < _megaPlaylistTracks.length; i++) {
+                final t = _megaPlaylistTracks[i];
+                final p = pathById[t.id];
+                if (p != null && t.localPath != p) {
+                  _megaPlaylistTracks[i] = t.copyWith(localPath: p);
+                }
+              }
               _audioService.setShuffledTracks(_megaPlaylistTracks);
             } else {
             }

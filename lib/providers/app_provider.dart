@@ -7,6 +7,7 @@ import '../services/blacklist_service.dart' show BlacklistNotEnoughTracksExcepti
 import '../services/cache_service.dart' hide debugPrint;
 import '../services/commercial_service.dart';
 import '../services/update_service.dart';
+import '../services/audio/startup_autoplay.dart';
 import '../models/playlist.dart';
 import '../models/loading_stage.dart';
 export '../models/loading_stage.dart';
@@ -133,6 +134,13 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
   // Completers для event-driven ожидания (без polling-циклов)
   Completer<void>? _tracksReadyCompleter;
   Completer<void>? _trackInitCompleter;
+
+  // Bug 3: событийный автостарт при первом запуске. Старый автостарт был
+  // одноразовым (Completer + 10с таймаут) и сдавался, если трек не готов
+  // вовремя → плеер оставался на паузе. Этот контроллер держит intent и
+  // запускает play ровно один раз, когда трек становится готов (в т.ч. после
+  // докачки), пока пользователь сам не поставил паузу.
+  final StartupAutoplay _startupAutoplay = StartupAutoplay();
   bool get _hasEmptyPlaylists => _loadingState.hasEmptyPlaylists;
   set _hasEmptyPlaylists(bool v) => _loadingState.hasEmptyPlaylists = v;
   bool get _hasNoActivePlaylists => _loadingState.hasNoActivePlaylists;
@@ -258,6 +266,10 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       _isLoadingFirstTracks = false;
       _isOfflineNoTracks = false;
       notifyListeners();
+      // Bug 1: новый плейлист (например после свопа миксов) докачался — если
+      // плеер простаивает и пользователь не ставил паузу, возобновляем
+      // воспроизведение СОБЫТИЙНО, не дожидаясь 10-мин таймера.
+      _resumePlaybackIfIdle();
     };
 
     // Устанавливаем callback для уведомления о начале загрузки
@@ -476,6 +488,10 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
         ic.complete();
       }
     }
+
+    // Bug 3: событийный автостарт. Это уведомление приходит при готовности
+    // трека (в т.ч. после докачки) — пробуем запустить, если intent ещё жив.
+    _tryStartupAutoplay();
   }
 
   void _onCommercialServiceChanged() {
@@ -1285,19 +1301,57 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Автозапуск плеера.
   Future<void> _autoStartPlayer() async {
-    // Ждём трека через event-driven Completer (не polling)
-    await _waitForTrackInitialization();
-
     final audioService = _scheduleService.audioService;
-    if (audioService.currentTrack != null) {
-      try {
-        await audioService.play();
-        debugPrint('[AppProvider] Player auto-started');
-        notifyListeners();
-      } catch (e) {
-        debugPrint('[AppProvider] Error auto-starting player: $e');
-      }
+
+    // Bug 3: вооружаем событийный автостарт. Дальше он сработает РОВНО ОДИН раз,
+    // как только трек станет готов — либо здесь сразу (быстрый путь), либо позже
+    // из _notifyCompletors, когда придёт уведомление о готовности/докачке.
+    _startupAutoplay.arm(
+      hasActivePlaylists: !_hasNoActivePlaylists,
+      isPausedByUser: audioService.isPausedByUser,
+    );
+
+    // Быстрый путь: трек уже выставлен setPlaylist — играем сразу.
+    _tryStartupAutoplay();
+
+    // Подстраховка: если трек ещё не готов, ждём событие инициализации (как
+    // раньше). Если за это окно не успеет — intent остаётся живым, и play()
+    // выполнит _tryStartupAutoplay() из _notifyCompletors при готовности.
+    if (_startupAutoplay.pending) {
+      await _waitForTrackInitialization();
+      _tryStartupAutoplay();
     }
+  }
+
+  /// Запускает воспроизведение, если событийный автостарт «созрел». Безопасно
+  /// вызывать многократно — StartupAutoplay гарантирует ровно один запуск.
+  void _tryStartupAutoplay() {
+    final audioService = _scheduleService.audioService;
+    final shouldPlay = _startupAutoplay.onStateChanged(
+      trackReady: audioService.currentTrack != null,
+      isPausedByUser: audioService.isPausedByUser,
+    );
+    if (!shouldPlay) return;
+    audioService.play().then((_) {
+      debugPrint('[AppProvider] Player auto-started (StartupAutoplay)');
+      notifyListeners();
+    }).catchError((e) {
+      debugPrint('[AppProvider] Error auto-starting player: $e');
+    });
+  }
+
+  /// Bug 1: возобновляет воспроизведение после докачки нового плейлиста, если
+  /// плеер простаивает. Армит событийный автозапуск (как при старте) — он
+  /// сработает ровно один раз, когда трек станет готов (в т.ч. чуть позже, когда
+  /// мега-плейлист допишется), и НЕ перебьёт ручную паузу пользователя.
+  void _resumePlaybackIfIdle() {
+    final audio = _scheduleService.audioService;
+    if (audio.playing || audio.isPausedByUser || _hasNoActivePlaylists) return;
+    _startupAutoplay.arm(
+      hasActivePlaylists: !_hasNoActivePlaylists,
+      isPausedByUser: audio.isPausedByUser,
+    );
+    _tryStartupAutoplay();
   }
 
   // Выбор и настройка плейлиста (теперь используем мега-плейлист)

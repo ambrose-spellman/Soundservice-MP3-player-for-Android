@@ -7,6 +7,7 @@ import '../providers/app_provider.dart';
 import '../services/log_service.dart';
 import '../widgets/update_banner.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 class ProfileScreen extends StatefulWidget {
   final VoidCallback? onBack;
@@ -89,6 +90,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 // Логи (только Windows)
                 if (Platform.isWindows) ...[
                   _buildLogsSection(),
+                  const SizedBox(height: 24),
+                ],
+
+                // Логи (Android — сохранение в папку «Загрузки»)
+                if (Platform.isAndroid) ...[
+                  _buildAndroidLogsSection(),
                   const SizedBox(height: 24),
                 ],
 
@@ -421,6 +428,106 @@ class _ProfileScreenState extends State<ProfileScreen> {
             Text(
               'Треки удалённых плейлистов автоматически удаляются при превышении 20 GB (старше 30 дней).',
               style: TextStyle(color: AppColors.textSecondary, fontSize: 12),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ── Android: сохранение лога в папку «Загрузки» ──
+  static const MethodChannel _nativeChannel =
+      MethodChannel('com.example.music_player_v3/audio');
+  bool _savingLog = false;
+
+  Future<void> _saveLogToDownloads() async {
+    if (_savingLog) return;
+    setState(() => _savingLog = true);
+    try {
+      AppLogger.flush();
+      await Future.delayed(const Duration(milliseconds: 300)); // дать flush осесть
+      final files = await AppLogger.listLogFiles();
+      if (files.isEmpty) {
+        _logToast('Лог-файл не найден');
+        return;
+      }
+      final src = files.first;
+      // На Android ≤9 запись в публичные «Загрузки» требует разрешения;
+      // на 10+ MediaStore работает без него.
+      if (await Permission.storage.isDenied) {
+        await Permission.storage.request();
+      }
+      final saved = await _nativeChannel.invokeMethod<String>('saveToDownloads', {
+        'name': src.uri.pathSegments.last,
+        'path': src.path,
+      });
+      _logToast('Сохранено в Загрузки: ${saved ?? src.uri.pathSegments.last}');
+    } catch (e) {
+      _logToast('Ошибка сохранения: $e');
+    } finally {
+      if (mounted) setState(() => _savingLog = false);
+    }
+  }
+
+  void _logToast(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(msg), duration: const Duration(seconds: 4)),
+    );
+  }
+
+  Widget _buildAndroidLogsSection() {
+    return Container(
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Row(
+              children: [
+                Icon(Icons.article_outlined,
+                    color: AppColors.textSecondary, size: 24),
+                SizedBox(width: 16),
+                Text(
+                  'Логи приложения',
+                  style: TextStyle(
+                    color: AppColors.textPrimary,
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Если плеер ведёт себя странно — сохраните лог и пришлите в '
+              'поддержку. Файл попадёт в папку «Загрузки».',
+              style: TextStyle(color: AppColors.textSecondary, fontSize: 13),
+            ),
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                icon: _savingLog
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.download, size: 18),
+                label: Text(
+                  _savingLog ? 'Сохранение...' : 'Сохранить лог в Загрузки',
+                ),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppColors.textPrimary,
+                  side: const BorderSide(color: AppColors.textSecondary),
+                ),
+                onPressed: _savingLog ? null : _saveLogToDownloads,
+              ),
             ),
           ],
         ),

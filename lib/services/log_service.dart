@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:path_provider/path_provider.dart';
 import '../utils/app_directories.dart';
 
 /// Пишет все debugPrint-сообщения в ежедневные лог-файлы.
@@ -21,7 +22,7 @@ class AppLogger {
   static Future<void> init() async {
     if (_initialized) return;
     try {
-      final base = await getAppCacheDirectory();
+      final base = await _logsBaseDir();
       final dir = Directory('${base.path}${Platform.pathSeparator}logs');
       if (!await dir.exists()) await dir.create(recursive: true);
       _logsDir = dir.path;
@@ -30,6 +31,20 @@ class AppLogger {
       _deleteOldLogs(); // в фоне, не ждём
       _initialized = true;
     } catch (_) {}
+  }
+
+  /// Базовая директория для логов.
+  /// Android: внешняя app-specific директория (/sdcard/Android/data/<pkg>/files)
+  /// — доступна через adb pull / файловый менеджер без рут-прав и без разрешений,
+  /// чтобы логи с приставок можно было достать. Иначе — общий кэш приложения.
+  static Future<Directory> _logsBaseDir() async {
+    if (Platform.isAndroid) {
+      try {
+        final ext = await getExternalStorageDirectory();
+        if (ext != null) return ext;
+      } catch (_) {}
+    }
+    return getAppCacheDirectory();
   }
 
   static Future<void> _openTodayFile() async {
