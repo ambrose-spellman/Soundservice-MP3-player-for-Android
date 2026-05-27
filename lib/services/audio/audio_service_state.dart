@@ -115,5 +115,14 @@ class AudioServiceState {
   Function(int playlistId)? onGetOriginalPlaylist;
   Function(int trackId)? onRemoveTrackFromMegaPlaylist;
 
+  // ── Queue-driven selection (migration branch) ──
+  // Когда заданы, AudioService спрашивает «какой трек дальше/назад» у очереди
+  // (PlaybackQueue в ScheduleService) вместо инкремента индекса по массиву.
+  // Возвращают трек или null (нечего играть). onPeekNext — для предзагрузки
+  // (следующий трек без коммита перехода).
+  Future<Track?> Function()? onRequestNextTrack;
+  Track? Function()? onRequestPreviousTrack;
+  Track? Function()? onPeekNextTrack;
+
   AudioServiceState(this.audioPlayer);
 }

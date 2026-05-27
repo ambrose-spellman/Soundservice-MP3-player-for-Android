@@ -144,6 +144,14 @@ class AudioPlayerService {
   Function(int)? get onRemoveTrackFromMegaPlaylist => _state.onRemoveTrackFromMegaPlaylist;
   set onRemoveTrackFromMegaPlaylist(Function(int)? v) => _state.onRemoveTrackFromMegaPlaylist = v;
 
+  // ── Queue-driven selection (migration branch) ──
+  Future<Track?> Function()? get onRequestNextTrack => _state.onRequestNextTrack;
+  set onRequestNextTrack(Future<Track?> Function()? v) => _state.onRequestNextTrack = v;
+  Track? Function()? get onRequestPreviousTrack => _state.onRequestPreviousTrack;
+  set onRequestPreviousTrack(Track? Function()? v) => _state.onRequestPreviousTrack = v;
+  Track? Function()? get onPeekNextTrack => _state.onPeekNextTrack;
+  set onPeekNextTrack(Track? Function()? v) => _state.onPeekNextTrack = v;
+
   // Вспомогательный метод для условного логирования буфера
   void _logBuffer(String message) {
     LoggingConfig.logBuffer(message);

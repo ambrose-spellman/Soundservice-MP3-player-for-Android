@@ -222,6 +222,29 @@ class ScheduleService extends ChangeNotifier {
     _playbackQueue.setSongIsRandom(_songIsRandom);
   }
 
+  /// Обновляет источник + reconcile буфера очереди по текущему состоянию кэша.
+  /// Держит очередь «тёплой» (current не трогается). Готовит её к флипу селекции.
+  Future<void> _reconcileQueue() async {
+    _syncQueueSource();
+    final paths = await _cacheService.getCachedTrackIdToPath();
+    _playbackQueue.reconcile(
+      getNowSynced(),
+      paths.keys.toSet(),
+      downloadedPaths: paths,
+    );
+  }
+
+  /// Запрос следующего трека у очереди (миграционная ветка) — коммитит переход.
+  /// Возвращает трек или null, если играть нечего.
+  Future<Track?> requestNextTrack() async {
+    final paths = await _cacheService.getCachedTrackIdToPath();
+    return _playbackQueue.advance(
+      getNowSynced(),
+      paths.keys.toSet(),
+      downloadedPaths: paths,
+    );
+  }
+
   bool _isDisposed = false;
 
   // Геттеры для новой логики
@@ -497,7 +520,7 @@ class ScheduleService extends ChangeNotifier {
 
   /// Создает мега-плейлист из всех активных плейлистов
   Future<void> _createMegaPlaylist() async {
-    _syncQueueSource(); // core-swap: держим источник очереди в синхроне
+    await _reconcileQueue(); // migration: держим очередь тёплой (источник + буфер)
 
     final now = getNowSynced();
     final activePlaylists = getAllActivePlaylists(now);
@@ -709,7 +732,7 @@ class ScheduleService extends ChangeNotifier {
 
     _isUpdatingMegaPlaylist = true;
     try {
-    _syncQueueSource(); // core-swap: держим источник очереди в синхроне
+    await _reconcileQueue(); // migration: держим очередь тёплой (источник + буфер)
 
     final now = getNowSynced();
     final activePlaylists = getAllActivePlaylists(now);
@@ -1504,6 +1527,12 @@ class ScheduleService extends ChangeNotifier {
     _audioService.onRemoveTrackFromMegaPlaylist = (int trackId) {
       removeTrackFromMegaPlaylist(trackId);
     };
+
+    // ── Queue-driven selection (migration branch) ──
+    // Колбэки привязаны; AudioService начнёт их звать на этапе флипа селекции.
+    _audioService.onRequestNextTrack = requestNextTrack;
+    _audioService.onRequestPreviousTrack = () => _playbackQueue.previous();
+    _audioService.onPeekNextTrack = () => _playbackQueue.next;
 
     // Передаем сервисы в AudioPlayerService
     _audioService.setCacheService(_cacheService);
