@@ -2028,6 +2028,16 @@ class ScheduleService extends ChangeNotifier {
                   .difference(_lastSongRandomFetchedAt!)
                   .inHours >=
               24;
+      if (_authCode != null && !songRandomStale) {
+        final hoursSince = _lastSongRandomFetchedAt == null
+            ? null
+            : DateTime.now()
+                .difference(_lastSongRandomFetchedAt!)
+                .inHours;
+        debugPrint(
+          '[ScheduleService] song_is_random skipped — fetched ${hoursSince}h ago (24h guard)',
+        );
+      }
       if (_authCode != null && songRandomStale) {
         try {
           final setting = await _apiService.getSongIsRandomSetting(_authCode!);
