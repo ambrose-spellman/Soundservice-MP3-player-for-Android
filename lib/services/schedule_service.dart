@@ -1901,16 +1901,30 @@ class ScheduleService extends ChangeNotifier {
     }
   }
 
+  /// Единая точка контакта с /schedule/playlists: вызов + метка времени.
+  /// Раньше API дёргался в двух местах с почти одинаковой обвязкой
+  /// (_loadPlaylistsFromApi и _updatePlaylistsFromServer); теперь они оба
+  /// идут через этот метод — одна точка для timestamp и любых будущих
+  /// сквозных правок (ретраи, метрики и т.п.).
+  Future<List<Playlist>> _fetchPlaylistsFromServer(
+    String code, {
+    bool checkAuth = true,
+  }) async {
+    final playlists = await _apiService.getPlaylists(
+      code,
+      checkAuth: checkAuth,
+    );
+    _lastPlaylistsFetchedAt = DateTime.now();
+    return playlists;
+  }
+
   // Загрузка плейлистов из API
   Future<void> _loadPlaylistsFromApi() async {
     if (_authCode == null) return;
 
     try {
-      _playlists = await _apiService.getPlaylists(
-        _authCode!,
-        checkAuth: _checkAuth,
-      );
-      _lastPlaylistsFetchedAt = DateTime.now();
+      _playlists =
+          await _fetchPlaylistsFromServer(_authCode!, checkAuth: _checkAuth);
 
       await _cacheService.cachePlaylists(_playlists);
 
@@ -2137,11 +2151,7 @@ class ScheduleService extends ChangeNotifier {
       final oldCurrentPlaylistId = _currentActivePlaylist?.id;
 
       // Загружаем новые данные с сервера
-      final newPlaylists = await _apiService.getPlaylists(
-        code,
-        checkAuth: true,
-      );
-      _lastPlaylistsFetchedAt = DateTime.now();
+      final newPlaylists = await _fetchPlaylistsFromServer(code);
 
       debugPrint(
         '[ScheduleService] Server returned ${newPlaylists.length} playlists',
