@@ -83,20 +83,89 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
                   );
                 }
 
-                return ListView.builder(
-                  padding: const EdgeInsets.all(16),
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  itemCount: playlists.length,
-                  itemBuilder: (context, index) {
-                    final playlist = playlists[index];
-                    return _buildPlaylistCard(context, provider, playlist);
-                  },
+                return Column(
+                  children: [
+                    _buildPlaybackModeBanner(
+                      isRandom: provider.scheduleService.isSongRandomMode,
+                    ),
+                    Expanded(
+                      child: ListView.builder(
+                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        itemCount: playlists.length,
+                        itemBuilder: (context, index) {
+                          final playlist = playlists[index];
+                          return _buildPlaylistCard(
+                            context,
+                            provider,
+                            playlist,
+                          );
+                        },
+                      ),
+                    ),
+                  ],
                 );
               },
             ),
           ),
         );
       },
+    );
+  }
+
+  /// Показывает порядок воспроизведения, который пришёл с сервера. Меняется
+  /// редко — настройка обновляется при старте плеера и не чаще раза в сутки
+  /// в фоне (чтобы не дёргать сервер каждую минуту).
+  Widget _buildPlaybackModeBanner({required bool isRandom}) {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: AppColors.accent.withOpacity(0.25),
+          width: 1,
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            isRandom ? Icons.shuffle : Icons.format_list_numbered,
+            color: AppColors.accent,
+            size: 18,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: RichText(
+              text: TextSpan(
+                style: const TextStyle(
+                  color: AppColors.textSecondary,
+                  fontSize: 13,
+                ),
+                children: [
+                  const TextSpan(text: 'Порядок воспроизведения: '),
+                  TextSpan(
+                    text: isRandom ? 'случайный' : 'по очереди',
+                    style: const TextStyle(
+                      color: AppColors.textPrimary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Tooltip(
+            message: 'Настройка приходит с сервера',
+            child: const Icon(
+              Icons.cloud_outlined,
+              size: 16,
+              color: AppColors.textSecondary,
+            ),
+          ),
+        ],
+      ),
     );
   }
 
