@@ -2,10 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/app_provider.dart';
 import '../constants/colors.dart';
-import '../widgets/refresh_overlay.dart';
 import '../models/playlist.dart';
 import 'player/playlist_tracks_modal.dart';
-import 'package:connectivity_plus/connectivity_plus.dart';
 
 class PlaylistsScreen extends StatefulWidget {
   const PlaylistsScreen({super.key});
@@ -29,10 +27,7 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
   Widget build(BuildContext context) {
     return Consumer<AppProvider>(
       builder: (context, provider, child) {
-        return RefreshOverlay(
-          message: 'Обновление плейлистов...',
-          isLoading: provider.isRefreshingPlaylists,
-          child: Scaffold(
+        return Scaffold(
             backgroundColor: AppColors.primaryBackground,
             appBar: AppBar(
               backgroundColor: AppColors.primaryBackground,
@@ -107,8 +102,7 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
                 );
               },
             ),
-          ),
-        );
+          );
       },
     );
   }
@@ -438,62 +432,4 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
 
   // Метод _playPlaylist удален - плейлисты переключаются только по расписанию
 
-  Future<void> _refreshPlaylists(BuildContext context) async {
-    final provider = Provider.of<AppProvider>(context, listen: false);
-
-    // Защита от повторных нажатий
-    if (provider.isRefreshingPlaylists) {
-      debugPrint(
-        '[PlaylistsScreen] Refresh already in progress, ignoring request',
-      );
-      return;
-    }
-
-    try {
-      final connectivityResult = await Connectivity().checkConnectivity();
-      if (connectivityResult.contains(ConnectivityResult.none)) {
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Нет подключения к интернету'),
-              backgroundColor: Colors.red,
-              duration: Duration(seconds: 3),
-            ),
-          );
-        }
-        return;
-      }
-
-      // Обновляем плейлисты - шторка покажется автоматически
-      await provider.refreshPlaylists();
-
-      // Принудительно обновляем UI для пересчета активности плейлистов
-      if (context.mounted) {
-        setState(() {});
-      }
-
-      // Показываем уведомление об успешном обновлении
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Плейлисты обновлены'),
-            backgroundColor: AppColors.accent,
-            duration: Duration(seconds: 2),
-          ),
-        );
-      }
-    } catch (e) {
-      debugPrint('[PlaylistsScreen] Error during refresh: $e');
-      // Показываем ошибку пользователю
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Ошибка обновления: $e'),
-            backgroundColor: Colors.red,
-            duration: const Duration(seconds: 3),
-          ),
-        );
-      }
-    }
-  }
 }

@@ -3873,40 +3873,6 @@ class ScheduleService extends ChangeNotifier {
     }
   }
 
-  // Синхронизация плейлистов
-  Future<void> _syncPlaylists() async {
-    if (_authCode == null) return;
-
-    final connectivityResult = await Connectivity().checkConnectivity();
-    if (connectivityResult.contains(ConnectivityResult.none)) return;
-
-    try {
-      // Загружаем новые плейлисты с сервера
-      await _loadPlaylistsFromApi();
-
-      // Также подтягиваем настройки воспроизведения
-      if (_authCode != null) {
-        final setting = await _apiService.getSongIsRandomSetting(_authCode!);
-        if (setting != null) {
-          await _applySongRandomSetting(
-            setting,
-            source: 'sync',
-          );
-        }
-        _lastSongRandomFetchedAt = DateTime.now();
-      }
-
-      // УБРАНО: Автоматическое переключение плейлистов при синхронизации
-      // Синхронизация теперь только обновляет данные, но не переключает плейлисты
-      debugPrint(
-        '[ScheduleService] Playlists synced, but not switching automatically',
-      );
-    } catch (e) {
-      debugPrint('[ScheduleService] Ошибка синхронизации: $e');
-      // Ошибка синхронизации - продолжаем работать с кэшем
-    }
-  }
-
   // Получение всех активных плейлистов для текущего времени
   List<Playlist> getAllActivePlaylists([DateTime? time]) {
     final now = time ?? getNowSynced();
@@ -3999,74 +3965,6 @@ class ScheduleService extends ChangeNotifier {
     _connectivitySubscription?.cancel();
     _connectivityDebounceTimer?.cancel();
     super.dispose();
-  }
-
-  // Принудительная синхронизация с очисткой кеша (для полного обновления)
-  Future<void> forceSync() async {
-    // Проверяем интернет соединение
-    final connectivityResult = await Connectivity().checkConnectivity();
-    if (connectivityResult.contains(ConnectivityResult.none)) {
-      return;
-    }
-
-    // Очищаем кеш плейлистов для принудительной загрузки из API
-    await _cacheService.clearCache();
-
-    // Очищаем текущие плейлисты
-    _playlists = [];
-    notifyListeners();
-
-    await _syncPlaylists();
-  }
-
-  // Обновление данных с API без очистки кеша (для кнопки "Обновить")
-  Future<void> refreshData() async {
-    // Проверяем интернет соединение
-    final connectivityResult = await Connectivity().checkConnectivity();
-    if (connectivityResult.contains(ConnectivityResult.none)) {
-      debugPrint('[ScheduleService] No internet connection, skipping refresh');
-      return;
-    }
-
-    debugPrint('[ScheduleService] ===== REFRESH DATA STARTED =====');
-    debugPrint(
-      '[ScheduleService] Refreshing data from API without clearing cache...',
-    );
-    debugPrint(
-      '[ScheduleService] Current playlists count: ${_playlists.length}',
-    );
-
-    try {
-      // Сохраняем старые плейлисты для сравнения
-      final oldPlaylists = List<Playlist>.from(_playlists);
-      final oldPlaylistsCount = oldPlaylists.length;
-
-      debugPrint('[ScheduleService] Old playlists count: $oldPlaylistsCount');
-
-      // Загружаем свежие данные с API
-      debugPrint('[ScheduleService] Calling _loadPlaylistsFromApi...');
-      await _loadPlaylistsFromApi();
-
-      final newPlaylistsCount = _playlists.length;
-      debugPrint('[ScheduleService] New playlists count: $newPlaylistsCount');
-
-      // Проверяем, изменились ли плейлисты
-      final hasChanges = _comparePlaylists(oldPlaylists, _playlists);
-      debugPrint('[ScheduleService] Playlists changed: $hasChanges');
-
-      if (hasChanges) {
-        debugPrint('[ScheduleService] Playlists were updated from server');
-      } else {
-        debugPrint('[ScheduleService] No changes detected in playlists');
-      }
-
-      debugPrint('[ScheduleService] ===== REFRESH DATA COMPLETED =====');
-    } catch (e) {
-      debugPrint('[ScheduleService] Error refreshing data: $e');
-      debugPrint('[ScheduleService] ===== REFRESH DATA FAILED =====');
-      // Пробрасываем ошибку вверх для обработки в AppProvider
-      rethrow;
-    }
   }
 
   // Проверка авторизации
