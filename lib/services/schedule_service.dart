@@ -4088,37 +4088,6 @@ class ScheduleService extends ChangeNotifier {
   // Проверка авторизации
   bool get isAuthenticated => _authCode != null;
 
-  Future<void> authorize(String code) async {
-    if (_isDisposed) return;
-
-    _authCode = code;
-    await _loadPlaylistsFromApi();
-
-    // Начинаем прогрессивную загрузку активного плейлиста
-    final now = getNowSynced();
-    final activePlaylist = _playlists
-        .where((playlist) => playlist.isActiveAt(now))
-        .firstOrNull;
-
-    if (activePlaylist != null) {
-      await startProgressiveDownload(activePlaylist);
-
-      // Устанавливаем плейлист в аудиосервис
-      await _audioService.setPlaylist(activePlaylist);
-
-      // Начинаем воспроизведение ТОЛЬКО если пользователь не поставил на паузу
-      if (!_audioService.isPausedByUser) {
-        await _audioService.play();
-      } else {
-        debugPrint(
-          '[ScheduleService] Skipping auto-play after playlist switch - user has paused playback',
-        );
-      }
-    }
-
-    notifyListeners();
-  }
-
   Future<void> logout() async {
     debugPrint('[ScheduleService] Logout called - stopping all processes');
 
