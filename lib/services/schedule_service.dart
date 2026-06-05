@@ -51,6 +51,9 @@ class ScheduleService extends ChangeNotifier {
   /// Время последнего успешного запроса /schedule/playlists — для де-дупа
   /// близких подряд запросов (например стартовый дубль init + «+5s» тик таймера).
   DateTime? _lastPlaylistsFetchedAt;
+  /// Время последнего успешного запроса song_is_random — настройка меняется
+  /// редко, поэтому в 1-мин тике проверяем не чаще раза в сутки.
+  DateTime? _lastSongRandomFetchedAt;
   String? _authCode;
   int? _lastSentCurrentSongId;
   StreamSubscription<ja.PlayerState>? _playerStateSubscription;
@@ -191,9 +194,9 @@ class ScheduleService extends ChangeNotifier {
   // Дебаунс на connectivity events — при флапе не реагируем на каждое событие
   Timer? _connectivityDebounceTimer;
 
-  // Качество соединения: если сервер отвечает дольше 5с — считаем "слабым"
-  // и пропускаем пересборку мегаплейлиста (играем из кеша).
-  static const Duration _connectionQualityTimeout = Duration(seconds: 5);
+  // Качество соединения: устанавливается по результату самого _fetchPlaylistsFromServer
+  // (успех → true, ошибка/таймаут → false). Раньше был отдельный 5-сек ping
+  // getSettings() каждую минуту — лишний трафик, теперь сигнал берём из основного запроса.
   bool _connectionIsGoodEnough = true;
 
   // ========== МЕГА-ПЛЕЙЛИСТ ==========
@@ -1218,34 +1221,6 @@ class ScheduleService extends ChangeNotifier {
     return set1.containsAll(set2) && set2.containsAll(set1);
   }
 
-  /// Проверяет качество соединения: делает HEAD-запрос к серверу с коротким таймаутом.
-  /// Если сервер не ответил за [_connectionQualityTimeout] — считаем соединение слабым.
-  /// Результат сохраняется в [_connectionIsGoodEnough] и возвращается.
-  /// При слабом соединении мегаплейлист не пересобирается — играем из кеша.
-  Future<bool> _checkConnectionQuality() async {
-    if (!_isOnline) {
-      _connectionIsGoodEnough = false;
-      return false;
-    }
-    try {
-      final sw = Stopwatch()..start();
-      await _apiService.getSettings().timeout(
-        _connectionQualityTimeout,
-        onTimeout: () => null,
-      );
-      sw.stop();
-      final good = sw.elapsed < _connectionQualityTimeout;
-      _connectionIsGoodEnough = good;
-      debugPrint(
-        '[ScheduleService] Connection quality: ${sw.elapsed.inMilliseconds}ms → ${good ? "good" : "slow (skip mega rebuild)"}',
-      );
-      return good;
-    } catch (_) {
-      _connectionIsGoodEnough = false;
-      return false;
-    }
-  }
-
   /// Запускает периодическое обновление мега-плейлиста
   void _startMegaPlaylistUpdateTimer() {
     _megaPlaylistUpdateTimer?.cancel();
@@ -1809,6 +1784,7 @@ class ScheduleService extends ChangeNotifier {
                   (e) => debugPrint('[ScheduleService] Error applying song_is_random: $e'),
                 );
               }
+              _lastSongRandomFetchedAt = DateTime.now();
             })
             .catchError((e) {
               debugPrint('[ScheduleService] Error loading song_is_random: $e');
@@ -1910,12 +1886,20 @@ class ScheduleService extends ChangeNotifier {
     String code, {
     bool checkAuth = true,
   }) async {
-    final playlists = await _apiService.getPlaylists(
-      code,
-      checkAuth: checkAuth,
-    );
-    _lastPlaylistsFetchedAt = DateTime.now();
-    return playlists;
+    try {
+      final playlists = await _apiService.getPlaylists(
+        code,
+        checkAuth: checkAuth,
+      );
+      _lastPlaylistsFetchedAt = DateTime.now();
+      // Успешный ответ сервера — соединение в порядке. Раньше это решал отдельный
+      // getSettings()-пинг, теперь сигнал берём из самого playlists-запроса.
+      _connectionIsGoodEnough = true;
+      return playlists;
+    } catch (_) {
+      _connectionIsGoodEnough = false;
+      rethrow;
+    }
   }
 
   // Загрузка плейлистов из API
@@ -2029,34 +2013,22 @@ class ScheduleService extends ChangeNotifier {
       return;
     }
 
-    // Проверяем качество соединения. getSettings() уже делает реальный запрос →
-    // используем его как ping. Если медленно — пропускаем обновление с сервера,
-    // играем из кеша. Это также покрывает проверку токена (401 → auto-logout).
+    // Раньше тут был отдельный getSettings()-пинг как проверка соединения и
+    // токена — лишний серверный круг каждую минуту. Сам getPlaylists ниже
+    // делает auth-check (checkAuth: true), а его латентность обновляет
+    // _connectionIsGoodEnough внутри _fetchPlaylistsFromServer. Авто-логаут
+    // по UnauthorizedException приходит из ApiService-колбэка как раньше.
     try {
-      // Проверяем качество соединения И валидность токена одним запросом.
-      // Если сервер отвечает медленно — продолжаем с кешем, мегаплейлист не трогаем.
-      try {
-        final connectionGood = await _checkConnectionQuality();
-        if (!connectionGood) {
-          debugPrint(
-            '[ScheduleService] Connection too slow — skipping server update, keeping cache',
-          );
-          if (_playlists.isNotEmpty) {
-            await _checkLocalScheduleOnly();
-          }
-          return;
-        }
-      } on UnauthorizedException {
-        debugPrint('[ScheduleService] Token invalidated (another device logged in?) — logging out');
-        rethrow;
-      } catch (_) {
-        // Сетевая ошибка — не критично, продолжаем
-      }
-
       await _updatePlaylistsFromServer(_authCode!);
 
-      // ВАЖНО: Также проверяем настройки воспроизведения при периодической проверке
-      if (_authCode != null) {
+      // song_is_random: настройка меняется редко — проверяем не чаще раза в
+      // сутки (вместо каждой минуты). Init/manual refresh трогают её отдельно.
+      final songRandomStale = _lastSongRandomFetchedAt == null ||
+          DateTime.now()
+                  .difference(_lastSongRandomFetchedAt!)
+                  .inHours >=
+              24;
+      if (_authCode != null && songRandomStale) {
         try {
           final setting = await _apiService.getSongIsRandomSetting(_authCode!);
           if (setting != null) {
@@ -2065,6 +2037,7 @@ class ScheduleService extends ChangeNotifier {
               source: 'periodic_check',
             );
           }
+          _lastSongRandomFetchedAt = DateTime.now();
         } catch (e) {
           debugPrint(
             '[ScheduleService] Error loading song_is_random during periodic check: $e',
@@ -3920,6 +3893,7 @@ class ScheduleService extends ChangeNotifier {
             source: 'sync',
           );
         }
+        _lastSongRandomFetchedAt = DateTime.now();
       }
 
       // УБРАНО: Автоматическое переключение плейлистов при синхронизации
