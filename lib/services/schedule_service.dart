@@ -48,6 +48,9 @@ class ScheduleService extends ChangeNotifier {
   Timer? _cacheStatusTimer;
   Timer? _playlistCheckTimer; // Таймер проверки плейлистов каждые 3 минуты
   Timer? _downloadProgressTimer; // Периодическое обновление UI во время скачивания
+  /// Время последнего успешного запроса /schedule/playlists — для де-дупа
+  /// близких подряд запросов (например стартовый дубль init + «+5s» тик таймера).
+  DateTime? _lastPlaylistsFetchedAt;
   String? _authCode;
   int? _lastSentCurrentSongId;
   StreamSubscription<ja.PlayerState>? _playerStateSubscription;
@@ -1907,6 +1910,7 @@ class ScheduleService extends ChangeNotifier {
         _authCode!,
         checkAuth: _checkAuth,
       );
+      _lastPlaylistsFetchedAt = DateTime.now();
 
       await _cacheService.cachePlaylists(_playlists);
 
@@ -1982,6 +1986,20 @@ class ScheduleService extends ChangeNotifier {
     if (_authCode == null) {
       debugPrint('[ScheduleService] No auth code, skipping playlist check');
       return;
+    }
+
+    // Де-дуп: пропускаем тик, если плейлисты только что успешно прилетели
+    // (< 30 сек назад). Чинит стартовый дубль: initialize вызывает getPlaylists,
+    // и через 5 сек +5s-тик _playlistCheckTimer повторял тот же запрос.
+    if (_lastPlaylistsFetchedAt != null) {
+      final sinceLast =
+          DateTime.now().difference(_lastPlaylistsFetchedAt!).inSeconds;
+      if (sinceLast < 30) {
+        debugPrint(
+          '[ScheduleService] _checkAndUpdatePlaylists skipped — playlists fetched ${sinceLast}s ago',
+        );
+        return;
+      }
     }
 
     // ВАЖНО: Проверяем интернет перед обновлением плейлистов
@@ -2123,6 +2141,7 @@ class ScheduleService extends ChangeNotifier {
         code,
         checkAuth: true,
       );
+      _lastPlaylistsFetchedAt = DateTime.now();
 
       debugPrint(
         '[ScheduleService] Server returned ${newPlaylists.length} playlists',
