@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import '../services/cache_service.dart';
 import '../services/log_service.dart';
 
 /// Маленькая кнопка в углу экрана загрузки для сохранения лог-файла на рабочий стол.
@@ -18,6 +19,9 @@ class _SaveLogButtonState extends State<SaveLogButton> {
     if (_saving) return;
     setState(() => _saving = true);
     try {
+      // Дампим в лог сводку повторных скачиваний за сессию — нужно для
+      // диагностики роста трафика на сервер.
+      AppLogger.log(CacheService.dumpDownloadAttemptsSummary());
       AppLogger.flush();
       await Future.delayed(const Duration(milliseconds: 300)); // дать flush осесть
       final files = await AppLogger.listLogFiles();

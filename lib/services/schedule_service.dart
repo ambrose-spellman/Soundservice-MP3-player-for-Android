@@ -1721,6 +1721,12 @@ class ScheduleService extends ChangeNotifier {
     _isDownloading = false;
     _isDownloadPaused = false;
 
+    // Удаляем orphan-папки от прерванных загрузок (выключение питания, краш,
+    // потеря сети). Без этого они: занимают место, искажают getCacheSizeBytes,
+    // и копятся бесконечно на TV-box'ах с нестабильным интернетом.
+    // Fire-and-forget — не блокируем splash.
+    unawaited(_cacheService.cleanupOrphanTrackDirectories());
+
     // Очищаем старые плейлисты при смене аккаунта
     _playlists.clear();
     _currentActivePlaylist = null;

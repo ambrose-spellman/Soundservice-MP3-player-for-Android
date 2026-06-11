@@ -52,6 +52,63 @@ class CacheService {
   int get currentTrackDownloadReceived => _currentTrackDownloadReceived;
   int get currentTrackDownloadTotal => _currentTrackDownloadTotal;
 
+  // Счётчик попыток скачивания каждого trackId за сессию.
+  // Здоровое значение = 1. Если > 1 — что-то заставляет нас качать тот же
+  // трек повторно (orphan dir, race condition, дефект в guard'е). Это прямой
+  // сигнал о лишнем трафике на сервер.
+  // STATIC: CacheService инстанциируется в разных местах (ScheduleService,
+  // main.dart, track_info.dart) — нужен глобальный счётчик за процесс.
+  // Логируется WARN при count >= 2, summary дампится по запросу.
+  static final Map<int, int> _downloadAttemptsBySession = {};
+  static Map<int, int> get downloadAttemptsBySession =>
+      Map.unmodifiable(_downloadAttemptsBySession);
+
+  /// Возвращает строку с топ-N треков по числу повторных скачиваний за сессию.
+  /// Используется для сохранения в лог-файл (кнопка "сохранить лог" в UI).
+  static String dumpDownloadAttemptsSummary({int topN = 20}) {
+    if (_downloadAttemptsBySession.isEmpty) {
+      return '[CacheService] download attempts: empty (no downloads this session)';
+    }
+    final repeated = _downloadAttemptsBySession.entries
+        .where((e) => e.value >= 2)
+        .toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final total = _downloadAttemptsBySession.values
+        .fold<int>(0, (s, v) => s + v);
+    final unique = _downloadAttemptsBySession.length;
+    final buf = StringBuffer()
+      ..writeln('[CacheService] download attempts summary:')
+      ..writeln('  total attempts: $total')
+      ..writeln('  unique tracks: $unique')
+      ..writeln('  tracks downloaded >1×: ${repeated.length}');
+    for (final e in repeated.take(topN)) {
+      buf.writeln('  trackId=${e.key}: ${e.value}× attempts');
+    }
+    return buf.toString();
+  }
+
+  /// Сбрасывает счётчик. Вызывается при logout — новая сессия = новый счёт.
+  static void resetDownloadAttemptCounts() {
+    _downloadAttemptsBySession.clear();
+  }
+
+  /// Регистрирует попытку скачивания трека и логирует если повторная.
+  /// Вызывается из ВСЕХ точек, где реально стартует HTTP-загрузка.
+  void _logDownloadAttempt(int trackId, String source) {
+    final count = (_downloadAttemptsBySession[trackId] ?? 0) + 1;
+    _downloadAttemptsBySession[trackId] = count;
+    if (count == 1) {
+      foundation.debugPrint(
+        '[CacheService] DOWNLOAD trackId=$trackId source=$source',
+      );
+    } else {
+      foundation.debugPrint(
+        '[CacheService] ⚠️ REPEAT DOWNLOAD trackId=$trackId source=$source '
+        'attempt#$count — investigate (orphan dir? guard miss?)',
+      );
+    }
+  }
+
   Future<Database> get database async {
     if (_database != null) return _database!;
     _database = await _initDatabase();
@@ -143,6 +200,8 @@ class CacheService {
     _downloadingTracks.clear();
     _currentTrackDownloadReceived = 0;
     _currentTrackDownloadTotal = 0;
+    // Сбрасываем счётчик попыток — после logout новая сессия с нуля.
+    resetDownloadAttemptCounts();
     debugPrint('[CacheService] All downloads cancelled');
   }
 
@@ -240,6 +299,10 @@ class CacheService {
     // Помечаем трек как скачиваемый
     _downloadingTracks[trackId] = true;
     _downloadStatusController.add(Map.from(_downloadingTracks));
+
+    // Логируем попытку — если это не 1-я в сессии, значит что-то заставляет
+    // нас качать тот же трек повторно (см. dumpDownloadAttemptsSummary).
+    _logDownloadAttempt(trackId, 'downloadAndCacheAudio');
 
     // Создаём новую структуру кеша
     final trackDir = join(dir.path, 'track_cache', '$trackId');
@@ -471,6 +534,9 @@ class CacheService {
       if (!await audioFile.exists()) {
         _downloadingTracks[trackId] = true;
         _downloadStatusController.add(Map.from(_downloadingTracks));
+        // Логируем попытку — WARN если уже была за эту сессию (orphan dir?
+        // miss-guard? crossfade ретриггерится?). См. dumpDownloadAttemptsSummary.
+        _logDownloadAttempt(trackId, 'downloadAndCacheTrackWithCover');
         try {
           debugPrint('[CacheService] Скачиваем аудио для трека $trackId');
           final dio = Dio();
@@ -969,13 +1035,19 @@ class CacheService {
 
   static const int defaultCacheLimitBytes = 20 * 1024 * 1024 * 1024; // 20 GB
 
-  /// Быстрый обход track_cache — один listdir вместо N×isTrackCached().
+  /// Быстрый обход track_cache — один listdir + один stat() на папку.
   ///
   /// На холодном FORESEE eMMC / медленном eMMC isTrackCached() на 36 треках
   /// даёт 72+ последовательных file I/O (~50–200 мс каждый), итого до 14 с.
-  /// Этот метод делает ОДИН syscall listdir и возвращает Set<int> за <100 мс.
+  /// Этот метод делает listdir + N×File.exists() и возвращает Set<int> за <300 мс.
   ///
-  /// Используется в _createMegaPlaylist() при старте приложения.
+  /// ВАЖНО: проверяем что audio.mp3 реально существует, а не только директория.
+  /// Без этой проверки orphan-папки (прерванная загрузка → папка есть, audio.mp3 нет)
+  /// дают false-positive "cached" — мега-плейлист включает «несуществующий» трек,
+  /// _resolveTrackAudioSource возвращает null, и crossfade-preload запускает
+  /// повторное скачивание на каждом плейбеке. На TV-box'ах с нестабильным
+  /// интернетом это даёт шторм запросов к серверу.
+  ///
   /// [cacheDir] — переопределяет базовую директорию (используется в тестах).
   Future<Set<int>> getCachedTrackIds({Directory? cacheDir}) async {
     try {
@@ -987,7 +1059,10 @@ class CacheService {
         if (entry is! Directory) continue;
         final name = entry.path.split(Platform.pathSeparator).last;
         final id = int.tryParse(name);
-        if (id != null) ids.add(id);
+        if (id == null) continue;
+        final audioFile = File(join(entry.path, 'audio.mp3'));
+        if (!await audioFile.exists()) continue;
+        ids.add(id);
       }
       return ids;
     } catch (_) {
@@ -1028,6 +1103,52 @@ class CacheService {
     } catch (_) {
       return {};
     }
+  }
+
+  /// Удаляет orphan-папки в track_cache — папки без audio.mp3.
+  ///
+  /// Сценарий: запись audio.mp3.tmp прервалась (выключение питания, краш,
+  /// потеря сети) → папка track_cache/{id}/ осталась, но финального
+  /// audio.mp3 нет. Эти папки:
+  /// 1. Занимают место (.tmp может быть большим)
+  /// 2. Учитываются в getCacheSizeBytes() → искажают триггер эвикции
+  /// 3. Могут стать false-positive если кто-то вернётся к старому
+  ///    getCachedTrackIds() без File.exists() проверки.
+  ///
+  /// Защита от удаления активной загрузки: пропускаем папки чей trackId
+  /// сейчас идёт через downloadAndCacheTrackWithCover() (_downloadingTracks).
+  /// Вызывать при старте, до начала новых загрузок.
+  ///
+  /// Возвращает количество удалённых папок (для логирования и тестов).
+  /// [cacheDir] — переопределяет базовую директорию (используется в тестах).
+  Future<int> cleanupOrphanTrackDirectories({Directory? cacheDir}) async {
+    var removed = 0;
+    try {
+      final dir = cacheDir ?? await getAppCacheDirectory();
+      final trackCacheDir = Directory(join(dir.path, 'track_cache'));
+      if (!await trackCacheDir.exists()) return 0;
+      await for (final entry in trackCacheDir.list(recursive: false)) {
+        if (entry is! Directory) continue;
+        final name = entry.path.split(Platform.pathSeparator).last;
+        final id = int.tryParse(name);
+        if (id == null) continue;
+        if (_downloadingTracks[id] == true) continue; // в процессе скачивания
+        final audioFile = File(join(entry.path, 'audio.mp3'));
+        if (await audioFile.exists()) continue; // валидная папка
+        try {
+          await entry.delete(recursive: true);
+          removed++;
+        } catch (_) {}
+      }
+      if (removed > 0) {
+        foundation.debugPrint(
+          '[CacheService] cleanupOrphanTrackDirectories: removed $removed orphan dirs',
+        );
+      }
+    } catch (e) {
+      foundation.debugPrint('[CacheService] cleanupOrphanTrackDirectories error: $e');
+    }
+    return removed;
   }
 
   /// Считает суммарный размер всех кешированных файлов (track_cache + audio_cache).
