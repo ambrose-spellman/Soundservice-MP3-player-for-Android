@@ -411,44 +411,6 @@ class ApiService {
     }
   }
 
-  /// Отправляет ID текущего играющего трека (музыки) на сервер
-  Future<void> sendCurrentSong(int songId, String authCode) async {
-    if (authCode.isEmpty || authCode.trim().isEmpty) return;
-
-    try {
-      debugPrint('[ApiService] POST /schedule/current_song id=$songId');
-      // Отправляем id трека вместе с кодом безопасности в теле запроса
-      final response = await _dio.post(
-        '$baseUrl/schedule/current_song',
-        data: {'id': songId, 'code': authCode},
-        options: Options(
-          contentType: 'application/json',
-        ),
-      );
-
-      if (response.statusCode == 401 || response.statusCode == 403) {
-        debugPrint('[ApiService] Unauthorized (${response.statusCode})');
-        return;
-      }
-    } on DioException catch (e) {
-      debugPrint('[ApiService] DioException in sendCurrentSong: ${e.message}');
-      if (e.response != null) {
-        debugPrint('[ApiService] Response status: ${e.response?.statusCode}');
-        try {
-          debugPrint('[ApiService] Response data: ${e.response?.data}');
-        } catch (_) {}
-      }
-      try {
-        debugPrint('[ApiService] Request headers: ${e.requestOptions.headers}');
-      } catch (_) {}
-      if (e.response?.statusCode == 401) {
-        debugPrint('[ApiService] Unauthorized (401)');
-      }
-    } catch (e) {
-      // Не критично
-    }
-  }
-
   /// Добавляет песню в черный список на сервере
   Future<void> banSong(int songId, String authCode) async {
     if (authCode.isEmpty || authCode.trim().isEmpty) {

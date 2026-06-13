@@ -17,7 +17,6 @@ import 'package:path_provider/path_provider.dart';
 import '../utils/app_directories.dart';
 import 'package:ntp/ntp.dart';
 import 'timezone_service.dart';
-import 'package:just_audio/just_audio.dart' as ja;
 
 const bool _scheduleServiceLogsEnabled = true;
 
@@ -55,69 +54,6 @@ class ScheduleService extends ChangeNotifier {
   /// редко, поэтому в 1-мин тике проверяем не чаще раза в сутки.
   DateTime? _lastSongRandomFetchedAt;
   String? _authCode;
-  int? _lastSentCurrentSongId;
-  StreamSubscription<ja.PlayerState>? _playerStateSubscription;
-  bool _wasPlaying = false;
-
-  // Отправка current_song с ожиданием фактического начала воспроизведения
-  // Ждём до maxWaitMs пока плеер реально начнёт воспроизведение, затем отправляем один POST
-  Future<void> _sendCurrentSongWhenPlaying(int trackId) async {
-    try {
-      // Дедупликация: если уже отправляли этот id — пропускаем
-      if (_lastSentCurrentSongId != null && _lastSentCurrentSongId == trackId) {
-        return;
-      }
-
-      // Ждём короткий порог воспроизведения (например 500ms) для уверенности,
-      // но не дольше maxWaitMs (защитный таймаут). Если к моменту отправки
-      // текущий трек отличается от ожидаемого, отправим фактический текущий id.
-      final thresholdMs = 500; // ждать ~0.5 секунды воспроизведения
-      final maxWaitMs = 3000; // ждать не более 3 секунд в сумме
-      final checkIntervalMs = 150;
-      var waited = 0;
-
-      // Ждем, пока плеер действительно начнёт воспроизведение (playing == true)
-      while (waited < maxWaitMs) {
-        try {
-          final isPlaying = _audioService.playing;
-          final current = _audioService.currentTrack;
-          final posMs = _audioService.position.inMilliseconds;
-
-          // Если текущий трек совпадает и позиция >= threshold — готово
-          if (current != null && current.id == trackId && posMs >= thresholdMs) {
-            break;
-          }
-          // Иначе продолжаем ждать до таймаута. Не выходим раньше — возможно
-          // плеер ещё кеширует/инициализирует трек и временно current==null.
-        } catch (_) {}
-
-        await Future.delayed(Duration(milliseconds: checkIntervalMs));
-        waited += checkIntervalMs;
-      }
-
-      // Определяем фактический текущий трек к моменту отправки и отправляем его.
-      final finalCurrent = _audioService.currentTrack;
-      if (finalCurrent == null) {
-        return;
-      }
-
-      final idToSend = finalCurrent.id;
-
-      if (_lastSentCurrentSongId != null && _lastSentCurrentSongId == idToSend) {
-        return;
-      }
-
-      if (_authCode != null) {
-        debugPrint('[ScheduleService] Sending current_song id=$idToSend (expected was $trackId)');
-        _apiService.sendCurrentSong(idToSend, _authCode!).catchError((e) {
-          debugPrint('[ScheduleService] Error sending current_song: $e');
-        });
-        _lastSentCurrentSongId = idToSend;
-      }
-    } catch (e) {
-      debugPrint('[ScheduleService] Exception in _sendCurrentSongWhenPlaying: $e');
-    }
-  }
 
   // Флаг для отслеживания пользовательского выбора плейлиста
   // Удален флаг _isUserSelectedPlaylist - плейлисты переключаются только по расписанию
@@ -1380,58 +1316,12 @@ class ScheduleService extends ChangeNotifier {
       }
     };
 
-    // Подписываемся на изменения состояния плеера, чтобы отлавливать паузы/возобновления
-    try {
-      _playerStateSubscription = _audioService.playerStateStream.cast<ja.PlayerState>().listen((playerState) {
-        try {
-          final isPlaying = playerState.playing;
-
-          // Переход: paused -> playing (resume)
-          if (!_wasPlaying && isPlaying) {
-            debugPrint('[ScheduleService] Detected resume from pause');
-            // Сбрасываем дедупликацию, чтобы принудительно отправить текущий трек
-            _lastSentCurrentSongId = null;
-            final curr = _audioService.currentTrack;
-            if (curr != null && _authCode != null) {
-                debugPrint('[ScheduleService] Sending current song on resume id=${curr.id}');
-              _apiService.sendCurrentSong(curr.id, _authCode!).catchError((e) {
-                debugPrint('[ScheduleService] Error sending current_song on resume: $e');
-              });
-              _lastSentCurrentSongId = curr.id;
-            }
-          }
-
-          // Переход: playing -> paused
-          if (_wasPlaying && !isPlaying) {
-            _lastSentCurrentSongId = null;
-          }
-
-          _wasPlaying = isPlaying;
-        } catch (e) {
-          debugPrint('[ScheduleService] Error in playerState listener: $e');
-        }
-      });
-    } catch (e) {
-      debugPrint('[ScheduleService] Failed to subscribe to playerStateStream: $e');
-    }
-
     // Подключаем callback для смены трека: сразу обновляем UI
     _audioService.onTrackSwitched = () {
       // Синхронизируем индекс трека с реально играющим
       _audioService.syncCurrentTrackWithPlayer();
       // Сразу обновляем UI, чтобы инфо о треке обновилось немедленно
       notifyListeners();
-      // При естественном переключении также инициируем отправку current_song.
-      // Используем _sendCurrentSongWhenPlaying чтобы дождаться реального начала проигрывания
-      try {
-        final curr = _audioService.currentTrack;
-        if (curr != null) {
-
-          _sendCurrentSongWhenPlaying(curr.id);
-        }
-      } catch (e) {
-        debugPrint('[ScheduleService] Error scheduling send on track switch: $e');
-      }
     };
 
     // Подключаем callback для уведомления о смене плейлиста
@@ -3977,7 +3867,6 @@ class ScheduleService extends ChangeNotifier {
     _downloadProgressController.close();
     _notificationController.close();
     _audioService.dispose();
-    _playerStateSubscription?.cancel();
     _connectivitySubscription?.cancel();
     _connectivityDebounceTimer?.cancel();
     super.dispose();
@@ -4791,11 +4680,6 @@ class ScheduleService extends ChangeNotifier {
         '[ScheduleService] Cannot process track started - service is disposed',
       );
       return;
-    }
-    if (_authCode != null) {
-      // Отправляем current_song только когда плеер действительно начал воспроизведение
-      // и только если не отправляли этот id недавно (дедупликация)
-      _sendCurrentSongWhenPlaying(trackId);
     }
     await initializeCommercialsIfReady();
 

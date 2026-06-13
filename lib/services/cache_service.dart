@@ -1123,12 +1123,19 @@ class CacheService {
   /// [cacheDir] — переопределяет базовую директорию (используется в тестах).
   Future<int> cleanupOrphanTrackDirectories({Directory? cacheDir}) async {
     var removed = 0;
+    var scanned = 0;
     try {
       final dir = cacheDir ?? await getAppCacheDirectory();
       final trackCacheDir = Directory(join(dir.path, 'track_cache'));
-      if (!await trackCacheDir.exists()) return 0;
+      if (!await trackCacheDir.exists()) {
+        foundation.debugPrint(
+          '[CacheService] cleanupOrphanTrackDirectories: track_cache dir does not exist',
+        );
+        return 0;
+      }
       await for (final entry in trackCacheDir.list(recursive: false)) {
         if (entry is! Directory) continue;
+        scanned++;
         final name = entry.path.split(Platform.pathSeparator).last;
         final id = int.tryParse(name);
         if (id == null) continue;
@@ -1140,11 +1147,9 @@ class CacheService {
           removed++;
         } catch (_) {}
       }
-      if (removed > 0) {
-        foundation.debugPrint(
-          '[CacheService] cleanupOrphanTrackDirectories: removed $removed orphan dirs',
-        );
-      }
+      foundation.debugPrint(
+        '[CacheService] cleanupOrphanTrackDirectories: scanned $scanned dirs, removed $removed orphan dirs',
+      );
     } catch (e) {
       foundation.debugPrint('[CacheService] cleanupOrphanTrackDirectories error: $e');
     }
