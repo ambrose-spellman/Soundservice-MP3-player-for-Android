@@ -1504,8 +1504,12 @@ class ScheduleService extends ChangeNotifier {
       debugPrint(
         '[ScheduleService] Получен запрос на воспроизведение рекламы: $commercialName (${commercialTracks.length} треков)',
       );
-      await _playCommercial(commercialTracks, commercialName);
+      return await _playCommercial(commercialTracks, commercialName);
     };
+
+    // Проверка состояния плеера: на паузе вообще не запускаем проверку
+    // расписания рекламы (не дёргаем сервер, не помечаем как сыграно).
+    _commercialService?.isPlayerActive = () => _audioService.playing;
 
     // Настраиваем callback для обработки ошибок авторизации
     _commercialService?.onUnauthorized = () {
@@ -1562,8 +1566,8 @@ class ScheduleService extends ChangeNotifier {
     }
   }
 
-  /// Воспроизведение рекламы
-  Future<void> _playCommercial(
+  /// Воспроизведение рекламы. Возвращает true если реклама реально проигралась.
+  Future<bool> _playCommercial(
     List<CommercialTrack> commercialTracks,
     String commercialName,
   ) async {
@@ -1572,11 +1576,16 @@ class ScheduleService extends ChangeNotifier {
     );
 
     try {
-      // Передаем рекламу в AudioService для воспроизведения
-      await _audioService.playCommercials(commercialTracks, commercialName);
-      debugPrint('[ScheduleService] Реклама успешно воспроизведена');
+      final played = await _audioService.playCommercials(commercialTracks, commercialName);
+      if (played) {
+        debugPrint('[ScheduleService] Реклама успешно воспроизведена');
+      } else {
+        debugPrint('[ScheduleService] Реклама пропущена (пауза/navigation), retry в следующем тике');
+      }
+      return played;
     } catch (e) {
       debugPrint('[ScheduleService] Ошибка воспроизведения рекламы: $e');
+      return false;
     }
   }
 

@@ -825,12 +825,6 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     _pointName = prefs.getString('point_name');
     _orgAddress = prefs.getString('org_address');
 
-    // Autostart: читаем кешированное значение из prefs — без вызова schtasks/reg при каждом старте.
-    // schtasks на слабом железе (Atom+eMMC) вызывает дедлок если запускается параллельно.
-    // Реальная проверка делается лениво при открытии настроек через refreshAutostartState().
-    if (Platform.isWindows) {
-      _autostartEnabled = prefs.getBool('autostart_enabled') ?? false;
-    }
     if (Platform.isAndroid) {
       await _loadAndroidAutostart();
     }
@@ -1032,10 +1026,6 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
         debugPrint('[AppProvider] INIT STEP 7: _autoStartPlayer() DONE, playing=${_scheduleService.audioService.playing}');
       } else {
         debugPrint('[AppProvider] INIT STEP 7: skipping autostart');
-      }
-
-      if (Platform.isWindows) {
-        unawaited(fixAutostartPathIfNeeded().then((_) => refreshAutostartState()));
       }
 
       // Обновляем счётчики скачанных треков по фактическому состоянию диска,
@@ -1625,20 +1615,6 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  // ===== АВТОЗАПУСК (только Windows, через Task Scheduler с задержкой) =====
-
-  // Task Scheduler: задержка 60с даёт Windows время полностью загрузиться.
-  // На слабом железе (Atom, eMMC) без задержки реестр/аудио ещё не готовы.
-  static const _taskName = 'SoundService';
-  static const _startupDelaySec = 60; // ISO 8601: PT60S
-
-  // Обратная совместимость: старый ключ реестра (для миграции старых установок)
-  static const _regRunKey =
-      r'HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run';
-  static const _regValueName = 'Sound Service';
-
-  bool _autostartEnabled = false;
-
   // ── Cache size ──────────────────────────────────────────────────────────
   int _cacheSizeBytes = 0;
   int get cacheSizeBytes => _cacheSizeBytes;
@@ -1650,180 +1626,12 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       notifyListeners();
     }
   }
-  bool get autostartEnabled => _autostartEnabled;
 
-  /// Проверяет, включён ли автозапуск (читает реестр напрямую).
-  static const _regTimeout = Duration(seconds: 5);
-
-  /// Реальная проверка наличия задачи — вызывается лениво из Settings, не при старте.
-  Future<bool> isAutostartEnabled() async {
-    if (!Platform.isWindows) return false;
-    try {
-      final task = await Process.run(
-        'schtasks', ['/query', '/tn', _taskName],
-      ).timeout(_regTimeout);
-      if (task.exitCode == 0) return true;
-      // Обратная совместимость: старый ключ реестра
-      final reg = await Process.run(
-        'reg', ['query', _regRunKey, '/v', _regValueName],
-      ).timeout(_regTimeout);
-      return reg.exitCode == 0;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  /// Обновляет _autostartEnabled через реальную проверку (для Settings-экрана).
-  Future<void> refreshAutostartState() async {
-    if (!Platform.isWindows) return;
-    final enabled = await isAutostartEnabled();
-    if (_autostartEnabled != enabled) {
-      _autostartEnabled = enabled;
-      // Синхронизируем кеш
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool('autostart_enabled', enabled);
-      notifyListeners();
-    }
-  }
-
-  /// Создаёт задачу Task Scheduler; при ошибке прав — fallback на HKCU registry.
-  Future<bool> enableAutostart() async {
-    if (!Platform.isWindows) return false;
-    // Оптимистичное обновление — свитч реагирует мгновенно
-    _autostartEnabled = true;
-    notifyListeners();
-    try {
-      final exePath = Platform.resolvedExecutable;
-      final result = await Process.run('schtasks', [
-        '/create',
-        '/tn', _taskName,
-        '/tr', '"$exePath"',
-        '/sc', 'onlogon',
-        '/delay', '${(_startupDelaySec ~/ 60).toString().padLeft(4, '0')}:${(_startupDelaySec % 60).toString().padLeft(2, '0')}',
-        '/f',
-      ]).timeout(const Duration(seconds: 10));
-
-      debugPrint('[AppProvider] enableAutostart exit=${result.exitCode}');
-      if (result.stderr.toString().trim().isNotEmpty) {
-        debugPrint('[AppProvider] enableAutostart stderr: ${result.stderr}');
-      }
-
-      if (result.exitCode == 0) {
-        // Убираем ограничение «не запускать на батарее» — важно для ноутбуков
-        await Process.run('powershell', [
-          '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command',
-          r'$t = Get-ScheduledTask -TaskName SoundService -ErrorAction SilentlyContinue; '
-          r'if ($t) { $t.Settings.DisallowStartIfOnBatteries = $false; '
-          r'$t.Settings.StopIfGoingOnBatteries = $false; Set-ScheduledTask -InputObject $t }',
-        ]).timeout(const Duration(seconds: 10))
-            .catchError((_) => ProcessResult(0, 1, '', ''));
-
-        // Удаляем старый ключ реестра если остался
-        await Process.run(
-          'reg', ['delete', _regRunKey, '/v', _regValueName, '/f'],
-        ).timeout(_regTimeout).catchError((_) => ProcessResult(0, 1, '', ''));
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.setBool('autostart_enabled', true);
-        return true;
-      }
-
-      // schtasks недоступен (нет прав) — fallback на HKCU registry
-      debugPrint('[AppProvider] enableAutostart: schtasks failed, using registry fallback');
-      final regResult = await Process.run(
-        'reg', ['add', _regRunKey, '/v', _regValueName, '/t', 'REG_SZ', '/d', exePath, '/f'],
-      ).timeout(_regTimeout);
-      debugPrint('[AppProvider] enableAutostart reg exit=${regResult.exitCode}');
-      if (regResult.exitCode == 0) {
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.setBool('autostart_enabled', true);
-        return true;
-      }
-
-      _autostartEnabled = false;
-      notifyListeners();
-      return false;
-    } catch (e) {
-      debugPrint('[AppProvider] enableAutostart error: $e');
-      _autostartEnabled = false;
-      notifyListeners();
-      return false;
-    }
-  }
-
-  /// Удаляет задачу Task Scheduler и ключ реестра; проверяет реальное состояние.
-  Future<bool> disableAutostart() async {
-    if (!Platform.isWindows) return false;
-    // Оптимистичное обновление — свитч реагирует мгновенно
-    _autostartEnabled = false;
-    notifyListeners();
-    try {
-      final result = await Process.run(
-        'schtasks', ['/delete', '/tn', _taskName, '/f'],
-      ).timeout(_regTimeout);
-      debugPrint('[AppProvider] disableAutostart schtasks exit=${result.exitCode}');
-    } catch (e) {
-      debugPrint('[AppProvider] disableAutostart schtasks error: $e');
-    }
-    try {
-      await Process.run(
-        'reg', ['delete', _regRunKey, '/v', _regValueName, '/f'],
-      ).timeout(_regTimeout);
-    } catch (_) {}
-    // Проверяем реальное состояние — не полагаемся на exitCode schtasks,
-    // т.к. задача могла не существовать (только реестр) или задача была
-    // создана под другим пользователем.
-    final stillEnabled = await isAutostartEnabled();
-    if (stillEnabled) {
-      _autostartEnabled = true;
-      notifyListeners();
-      return false;
-    }
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('autostart_enabled', false);
-    return true;
-  }
-
-  /// Больше не вызывается при старте — только из Settings после инициализации.
-  Future<void> fixAutostartPathIfNeeded() async {
-    if (!Platform.isWindows) return;
-    try {
-      final exePath = Platform.resolvedExecutable;
-      final taskQuery = await Process.run(
-        'schtasks', ['/query', '/tn', _taskName, '/fo', 'LIST', '/v'],
-      ).timeout(_regTimeout);
-      if (taskQuery.exitCode == 0) {
-        if (!taskQuery.stdout.toString().contains(exePath)) {
-          debugPrint('[AppProvider] Task path outdated, updating...');
-          await enableAutostart();
-        }
-        return;
-      }
-      // Нет задачи — проверяем старый реестр и мигрируем
-      final regQuery = await Process.run(
-        'reg', ['query', _regRunKey, '/v', _regValueName],
-      ).timeout(_regTimeout);
-      if (regQuery.exitCode == 0) {
-        debugPrint('[AppProvider] Migrating autostart: registry → Task Scheduler');
-        await enableAutostart();
-      }
-    } catch (_) {}
-  }
-
-  /// Нужно ли показать диалог автозапуска (один раз при первом запуске).
-  Future<bool> shouldAskAboutAutostart() async {
-    if (!Platform.isWindows) return false;
-    final prefs = await SharedPreferences.getInstance();
-    // Если уже спрашивали (в т.ч. старый ключ desktop_shortcut_asked) — не спрашиваем
-    if (prefs.getBool('autostart_asked') == true) return false;
-    if (prefs.getBool('desktop_shortcut_asked') == true) return false;
-    return true;
-  }
-
-  /// Сохранить что вопрос про автозапуск уже задавался.
-  Future<void> markAutostartAsked() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('autostart_asked', true);
-  }
+  // Автозапуск на Windows прописывается установщиком в HKLM\Run
+  // (см. installer.iss [Registry]). В рантайме плеер ничего не делает —
+  // не пишет в реестр, не дёргает schtasks. Это убирает зависимость от
+  // прав текущего пользователя и от COM-инициализации schtasks на слабом
+  // железе (раньше были дедлоки на Atom+eMMC).
 
   // ===== АВТОЗАПУСК (Android) =====
 

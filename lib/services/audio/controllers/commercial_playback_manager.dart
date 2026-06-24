@@ -17,29 +17,33 @@ class CommercialPlaybackManager {
 
   CommercialPlaybackManager(this._state, this._trackResolver, this._volumeFade);
 
-  /// Проигрывает блок рекламных роликов с crossfade переходами
-  Future<void> playCommercials(
+  /// Проигрывает блок рекламных роликов с crossfade переходами.
+  /// Возвращает true если реклама реально проигралась (или начала проигрываться
+  /// до точки невозврата — resume-after-commercial). false если skipped по
+  /// гарду (паузе, navigation, пустой список, уже играет другая реклама).
+  /// Caller должен сохранять lastPlayTime только при true.
+  Future<bool> playCommercials(
     List<CommercialTrack> commercialTracks,
     String commercialName,
   ) async {
     if (_state.isPlayingCommercial) {
       debugPrint('[AudioService] Already playing commercial, skipping');
-      return;
+      return false;
     }
 
     if (commercialTracks.isEmpty) {
       debugPrint('[AudioService] No commercial tracks to play');
-      return;
+      return false;
     }
 
     if (_state.isNavigating) {
       debugPrint('[AudioService] Player is navigating, skipping commercial');
-      return;
+      return false;
     }
 
     if (!_state.audioPlayer.playing) {
       debugPrint('[AudioService] Player is not playing, skipping commercial');
-      return;
+      return false;
     }
 
     _state.isPlayingCommercial = true;
@@ -203,7 +207,7 @@ class CommercialPlaybackManager {
             _state.isResumingAfterCommercial = false;
             _state.resumeStartTime = null;
             _state.savedMusicVolume = null;
-            return;
+            return true; // реклама уже проиграла, не смогли только вернуться к музыке
           }
           debugPrint('[AudioService] Resuming with: $audioSource');
 
@@ -294,5 +298,6 @@ class CommercialPlaybackManager {
         _state.resumeStartTime = null;
       }
     }
+    return true;
   }
 }

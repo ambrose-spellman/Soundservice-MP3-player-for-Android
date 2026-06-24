@@ -3351,8 +3351,11 @@ class AudioPlayerService {
 
   // ========== РЕКЛАМА ==========
 
-  /// Проигрывание рекламных роликов
-  Future<void> playCommercials(
+  /// Проигрывание рекламных роликов.
+  /// Возвращает true если реклама реально проигралась, false если пропущена
+  /// (пауза, navigation, и т.д.). Caller использует это чтобы не отмечать
+  /// пропущенную рекламу как "проигранную" в дедуп-карте.
+  Future<bool> playCommercials(
     List<CommercialTrack> commercialTracks,
     String commercialName,
   ) => _commercialManager.playCommercials(commercialTracks, commercialName);
