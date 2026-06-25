@@ -99,6 +99,8 @@ class AudioPlayerService {
   set _lastLoggedProcessingState(ProcessingState? v) => _state.lastLoggedProcessingState = v;
   bool? get _lastLoggedPlayingState => _state.lastLoggedPlayingState;
   set _lastLoggedPlayingState(bool? v) => _state.lastLoggedPlayingState = v;
+  String? get _lastSentChannelStatus => _state.lastSentChannelStatus;
+  set _lastSentChannelStatus(String? v) => _state.lastSentChannelStatus = v;
   StreamSubscription<bool>? get _playingStateSubscription => _state.playingStateSubscription;
   set _playingStateSubscription(StreamSubscription<bool>? v) => _state.playingStateSubscription = v;
 
@@ -369,6 +371,22 @@ class AudioPlayerService {
       // Управляем foreground service на Android для предотвращения dropout на длинных треках
       if (Platform.isAndroid) {
         _updateAndroidForegroundService(isPlaying);
+      }
+
+      // PATCH /schedule/channel — даём админке знать «в эфире / на паузе».
+      // Дёргаем только на смену статуса, fire-and-forget; падение запроса
+      // не должно влиять на воспроизведение.
+      final currentStatus = isPlaying ? 'active' : 'inactive';
+      if (_lastSentChannelStatus != currentStatus &&
+          _apiService != null &&
+          _authCode != null &&
+          _authCode!.isNotEmpty) {
+        _apiService!
+            .sendChannelStatus(currentStatus, _authCode!)
+            .catchError((e) {
+          debugPrint('[AudioService] sendChannelStatus error: $e');
+        });
+        _lastSentChannelStatus = currentStatus;
       }
 
       // ВАЖНО: Логируем все изменения состояния для отладки, особенно в офлайне

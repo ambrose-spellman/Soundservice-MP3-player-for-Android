@@ -127,6 +127,19 @@ class CommercialPlaybackManager {
 
           _state.onTrackChanged?.call();
 
+          // POST /schedule/current_commercial — для сервера это impression
+          // конкретного ролика. Fire-and-forget; сетевой сбой не должен
+          // прерывать рекламный блок.
+          final apiService = _state.apiService;
+          final authCode = _state.authCode;
+          if (apiService != null && authCode != null && authCode.isNotEmpty) {
+            apiService
+                .sendCurrentCommercial(commercial.id, authCode)
+                .catchError((e) {
+              debugPrint('[AudioService] sendCurrentCommercial error: $e');
+            });
+          }
+
           int attempts = 0;
           while (_state.audioPlayer.duration == null && attempts < 50) {
             await Future.delayed(const Duration(milliseconds: 100));
