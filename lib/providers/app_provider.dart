@@ -223,12 +223,23 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     // Устанавливаем callback для уведомления об изменении трека (включая рекламу)
     _scheduleService.audioService.onTrackChanged = () {
       debugPrint('[AppProvider] Track changed, notifying listeners');
-      // Сбрасываем этапы загрузки при переключении треков (не при начальной загрузке)
-      if (_currentLoadingStage != LoadingStage.none &&
-          _currentScreen == AppScreen.player) {
+      // Сбрасываем промежуточный loading-stage (например "playlistSwitching")
+      // при переключении треков. ВАЖНО: НЕ трогаем isLoadingFirstTracks здесь —
+      // _currentScreen уже равен AppScreen.player ВО ВРЕМЯ самой первой закачки
+      // (экран "Подготовка плейлиста" — это тело player-скрина), поэтому этот
+      // callback раньше гасил экран загрузки по первому же onTrackChanged от
+      // движка (когда setPlaylist() выставляет первый трек), ещё до реальной
+      // готовности — отсюда баг "звук уже играет, а экран подготовки висит".
+      // isLoadingFirstTracks гасится только _waitForFirstTracks()/
+      // onPlaylistReadyWithTwoTracks, когда треков реально достаточно.
+      if (_currentLoadingStage != LoadingStage.none) {
         _currentLoadingStage = LoadingStage.none;
-        _isLoadingFirstTracks = false;
       }
+
+      // Периодический пинг current_song + channel status на каждую смену
+      // трека — самовосстанавливающийся, чтобы разовый сетевой сбой не
+      // оставлял точку "оффлайн" навсегда (см. ScheduleService.notifyCurrentTrackChanged).
+      _scheduleService.notifyCurrentTrackChanged();
 
       notifyListeners();
     };
@@ -1167,10 +1178,41 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  /// Ждёт скачивания первых N треков без polling-цикла.
-  /// Завершается по событию из _notifyCompletors() который вызывается
-  /// каждый раз когда ScheduleService сообщает об изменении состояния.
-  /// Нет фиксированного таймаута — ждёт ровно столько сколько нужно на конкретном ПК.
+  /// Watchdog-интервал для _waitForFirstTracks(): если событие из
+  /// _notifyCompletors() потерялось (race), перепроверяем реальное
+  /// состояние напрямую не реже этого периода — вместо того чтобы
+  /// зависнуть навсегда без ручного перезапуска.
+  static const _waitForFirstTracksWatchdogInterval = Duration(seconds: 15);
+
+  /// Итог одной итерации watchdog-цикла _waitForFirstTracks().
+  /// Публичный (без "_") и @visibleForTesting — используется в
+  /// test/providers/wait_for_first_tracks_decision_test.dart, чтобы
+  /// проверить логику цикла без поднятия AppProvider/ScheduleService
+  /// (у ScheduleService нативная аудио-зависимость, непригодная для юнит-тестов).
+  @visibleForTesting
+  static bool evaluateWaitForFirstTracksReady({
+    required int downloaded,
+    required int target,
+  }) =>
+      downloaded >= target;
+
+  /// true если по [isPreloading]/[isDownloading] закачка реально остановилась
+  /// (значит трек не хватает не потому что "ещё качаем", а потому что делать
+  /// нечего — офлайн или нет активных плейлистов).
+  @visibleForTesting
+  static bool evaluateWaitForFirstTracksStalled({
+    required bool isPreloading,
+    required bool isDownloading,
+  }) =>
+      !isPreloading && !isDownloading;
+
+  /// Ждёт скачивания первых N треков. Основной путь — событие из
+  /// _notifyCompletors(), вызываемое при любом изменении состояния
+  /// ScheduleService, без искусственного обрыва (медленный, но живой
+  /// интернет ждём сколько нужно — currentActivity проверяется явно).
+  /// Подстраховка: если это конкретное событие ни разу не пришло (race),
+  /// каждые [_waitForFirstTracksWatchdogInterval] перепроверяем состояние
+  /// напрямую, а не полагаемся только на уведомление.
   Future<void> _waitForFirstTracks() async {
     // Fast-path: флаг уже сброшен (треки были в кеше, нет нужды ждать)
     if (!_isLoadingFirstTracks) {
@@ -1178,23 +1220,62 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
 
-    // Fast-path: мега-плейлист уже содержит достаточно треков
-    final target = _scheduleService.minTracksBeforePlay;
-    _firstTracksTotal = target;
-    _firstTracksDownloaded = _countDownloadedTracks().clamp(0, target);
-    if (_firstTracksDownloaded >= target) {
-      debugPrint('[AppProvider] WAIT-TRACKS: треки уже готовы ($_firstTracksDownloaded/$target), пропускаем');
+    if (_scheduleService.audioService.currentTrack != null) {
+      debugPrint('[AppProvider] WAIT-TRACKS: currentTrack already initialized, clearing loading state');
+      _isLoadingFirstTracks = false;
+      _currentLoadingStage = LoadingStage.none;
+      notifyListeners();
       return;
     }
 
-    debugPrint('[AppProvider] WAIT-TRACKS: ждём $_firstTracksDownloaded/$target треков (event-driven, без таймера)...');
+    while (true) {
+      // Внешняя отмена (onPlaylistReadyWithTwoTracks сбросил флаг)
+      if (!_isLoadingFirstTracks) {
+        debugPrint('[AppProvider] WAIT-TRACKS: флаг сброшен извне, выходим');
+        return;
+      }
 
-    _tracksReadyCompleter = Completer<void>();
-    try {
-      await _tracksReadyCompleter!.future;
-      debugPrint('[AppProvider] WAIT-TRACKS: завершено (offline=$_isOfflineNoTracks, downloaded=$_firstTracksDownloaded/$_firstTracksTotal)');
-    } finally {
-      _tracksReadyCompleter = null;
+      final target = _scheduleService.minTracksBeforePlay;
+      _firstTracksTotal = target;
+      _firstTracksDownloaded = _countDownloadedTracks().clamp(0, target);
+      if (evaluateWaitForFirstTracksReady(
+        downloaded: _firstTracksDownloaded,
+        target: target,
+      )) {
+        debugPrint('[AppProvider] WAIT-TRACKS: треки готовы ($_firstTracksDownloaded/$target)');
+        return;
+      }
+
+      if (evaluateWaitForFirstTracksStalled(
+        isPreloading: _scheduleService.isPreloading,
+        isDownloading: _scheduleService.isDownloading,
+      )) {
+        // Активности нет, треков не хватает — офлайн или нет активных плейлистов
+        _isOfflineNoTracks = _scheduleService.megaPlaylistTracks.isEmpty;
+        debugPrint(
+          '[AppProvider] WAIT-TRACKS: активности нет ($_firstTracksDownloaded/$target) → offline=$_isOfflineNoTracks',
+        );
+        return;
+      }
+
+      debugPrint(
+        '[AppProvider] WAIT-TRACKS: ждём $_firstTracksDownloaded/$target треков '
+        '(watchdog ${_waitForFirstTracksWatchdogInterval.inSeconds}s, закачка активна)...',
+      );
+
+      _tracksReadyCompleter = Completer<void>();
+      try {
+        await _tracksReadyCompleter!.future.timeout(
+          _waitForFirstTracksWatchdogInterval,
+          onTimeout: () {
+            debugPrint('[AppProvider] WAIT-TRACKS: watchdog-тик — перепроверяю состояние напрямую');
+          },
+        );
+      } finally {
+        _tracksReadyCompleter = null;
+      }
+      // Цикл: следующая итерация перепроверит реальное состояние заново —
+      // не важно, пришло ли настоящее событие или сработал watchdog.
     }
   }
 
@@ -1462,6 +1543,14 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
             useExistingShuffle: true,
           );
           debugPrint('[AppProvider] SELECT-PLAYLIST: setPlaylist() DONE, currentTrack=${_scheduleService.audioService.currentTrack?.id}');
+
+          if (_scheduleService.audioService.currentTrack != null && _isLoadingFirstTracks) {
+            debugPrint('[AppProvider] SELECT-PLAYLIST: currentTrack initialized from cache, clearing loading state');
+            _isLoadingFirstTracks = false;
+            _currentLoadingStage = LoadingStage.none;
+            _firstTracksDownloaded = _firstTracksTotal;
+            notifyListeners();
+          }
 
           // ВАЖНО: НЕ запускаем прогрессивную загрузку при инициализации
           // Это будет сделано автоматически через callback onPlaylistReadyWithTwoTracks
