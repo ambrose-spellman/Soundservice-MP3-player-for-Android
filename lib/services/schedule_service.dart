@@ -1597,6 +1597,50 @@ class ScheduleService extends ChangeNotifier {
   ApiService get apiService =>
       _apiService; // Для настройки callback onUnauthorized
 
+  int? _lastSentCurrentSongId;
+
+  /// Чистое решение "нужно ли слать current_song/channel для этого трека" —
+  /// вынесено отдельно от notifyCurrentTrackChanged() чтобы быть тестируемым
+  /// без поднятия ScheduleService/AudioPlayerService (у AudioPlayerService
+  /// нативная аудио-зависимость, непригодная для юнит-тестов).
+  /// См. test/services/notify_current_track_changed_test.dart.
+  @foundation.visibleForTesting
+  static bool shouldNotifyCurrentTrackChanged({
+    required int? trackId,
+    required String? authCode,
+    required int? lastSentTrackId,
+  }) {
+    if (trackId == null) return false;
+    if (authCode == null || authCode.isEmpty) return false;
+    if (lastSentTrackId == trackId) return false; // де-дуп повторных вызовов на тот же трек
+    return true;
+  }
+
+  /// Отправляет current_song + повторно шлёт channel status=active.
+  /// Вызывается на КАЖДУЮ смену трека (см. onTrackChanged в AppProvider) —
+  /// это тот самый периодический самовосстанавливающийся пинг, который был
+  /// до 360ceb0/d62daec и который делал статус точки живучим к разовым
+  /// сетевым сбоям. Без него единственная отправка при play/pause не
+  /// восстанавливается, если однажды не дошла (см. audio_service.dart
+  /// playerStateStream — тот шлёт только на смену isPlaying, без ретраев).
+  void notifyCurrentTrackChanged() {
+    final track = _audioService.currentTrack;
+    if (!shouldNotifyCurrentTrackChanged(
+      trackId: track?.id,
+      authCode: _authCode,
+      lastSentTrackId: _lastSentCurrentSongId,
+    )) {
+      return;
+    }
+    _lastSentCurrentSongId = track!.id;
+    _apiService.sendCurrentSong(track.id, _authCode!).catchError((e) {
+      debugPrint('[ScheduleService] sendCurrentSong error: $e');
+    });
+    _apiService.sendChannelStatus('active', _authCode!).catchError((e) {
+      debugPrint('[ScheduleService] sendChannelStatus (track change) error: $e');
+    });
+  }
+
   // Инициализация с кодом авторизации
   Future<bool> initialize(
     String authCode, {

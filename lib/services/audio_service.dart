@@ -938,7 +938,19 @@ class AudioPlayerService {
       // WASAPI-поток успеет прочитать из освобождённой памяти. Именно stale-
       // указатели на уже freed AudioSource вызывают шум после быстрой смены
       // источников (disposeSource → loadFile при живом miniaudio-буфере).
-      _audioPlayer.forceReinit();
+      //
+      // На первом setPlaylist() за жизнь процесса движок ещё ни разу не
+      // инициализирован — деинитить нечего, а сам вызов forceReinit() всё
+      // равно синхронно блокирует платформенный поток (тот же поток, что
+      // держит цикл сообщений Win32) на самом раннем и хрупком этапе жизни
+      // окна. Именно это совпадение по времени — подозреваемая причина
+      // зависания кадра на офлайн-рестарте с тёплым кэшем. Пропускаем
+      // вызов, если реально нечего сбрасывать.
+      if (_audioPlayer.isInitialized) {
+        _audioPlayer.forceReinit();
+      } else {
+        debugPrint('[AudioService] Engine not yet initialized — skipping forceReinit (nothing to reset)');
+      }
       debugPrint('[AudioService] Stopped current track for playlist switch');
     } catch (e) {
       debugPrint('[AudioService] Error stopping current track: $e');

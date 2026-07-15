@@ -4,6 +4,7 @@ class PlaylistDownloadingWidget extends StatelessWidget {
   final String playlistName;
   final int downloadedCount;
   final int requiredCount;
+  final int? playlistTrackCount;
   final int bytesReceived;
   final int bytesTotal;
 
@@ -12,6 +13,7 @@ class PlaylistDownloadingWidget extends StatelessWidget {
     required this.playlistName,
     required this.downloadedCount,
     required this.requiredCount,
+    this.playlistTrackCount,
     this.bytesReceived = 0,
     this.bytesTotal = 0,
   });
@@ -32,7 +34,9 @@ class PlaylistDownloadingWidget extends StatelessWidget {
     final bool isDownloadingTrack = bytesTotal > 0;
     final String progressText = isDownloadingTrack
         ? 'Скачан $downloadedCount из $requiredCount  •  ${_mbStr(bytesReceived)} / ${_mbStr(bytesTotal)}'
-        : 'Скачано $downloadedCount из $requiredCount треков';
+        : playlistTrackCount != null
+            ? 'Скачано $downloadedCount из $requiredCount необходимых треков\n(в плейлисте: $playlistTrackCount)'
+            : 'Скачано $downloadedCount из $requiredCount треков';
 
     return Scaffold(
       backgroundColor: Colors.black,

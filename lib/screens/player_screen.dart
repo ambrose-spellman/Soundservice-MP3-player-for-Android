@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import '../constants/colors.dart';
-import '../models/playlist.dart';
 import '../providers/app_provider.dart';
 import '../screens/player/play_pause_button.dart';
 import '../screens/player/streaming_player_progress_bar.dart';
@@ -18,6 +17,18 @@ import '../widgets/update_banner.dart';
 class PlayerScreen extends StatelessWidget {
   final VoidCallback? onOpenMenu;
   const PlayerScreen({super.key, this.onOpenMenu});
+
+  /// hasNoActivePlaylists — шумный флаг, мигающий true на каждую фоновую
+  /// пересборку расписания даже когда трек уже играет из мега-плейлиста.
+  /// Полноэкранный NoActivePlaylistsWidget должен показываться только когда
+  /// реально нечего играть, а не при любом миге флага (иначе он блокирует
+  /// уже работающий плеер, включая кнопку паузы).
+  @visibleForTesting
+  static bool shouldShowNoActivePlaylistsWidget({
+    required bool hasNoActivePlaylists,
+    required bool hasCurrentTrack,
+  }) =>
+      hasNoActivePlaylists && !hasCurrentTrack;
 
   @override
   Widget build(BuildContext context) {
@@ -94,6 +105,7 @@ class PlayerScreen extends StatelessWidget {
               playlistName: playlistName,
               downloadedCount: downloaded.clamp(0, required),
               requiredCount: required,
+              playlistTrackCount: provider.scheduleService.currentActivePlaylist?.tracks.length,
               bytesReceived: cache.currentTrackDownloadReceived,
               bytesTotal: cache.currentTrackDownloadTotal,
             ),
@@ -158,59 +170,15 @@ class PlayerScreen extends StatelessWidget {
           );
         }
 
-        // Показываем прогресс скачивания, если плейлист по расписанию ещё качается
-        if (provider.hasNoActivePlaylists) {
-          final now = provider.scheduleService.getNowSynced();
-          final activePlaylists = provider.scheduleService.getAllActivePlaylists(now);
-          // Ищем первый активный по расписанию плейлист, который ещё не готов к воспроизведению
-          Playlist? downloadingPlaylist;
-          for (final p in activePlaylists) {
-            if (!provider.scheduleService.isPlaylistReadyToPlay(p.id)) {
-              downloadingPlaylist = p;
-              break;
-            }
-          }
-          if (downloadingPlaylist != null) {
-            final downloaded = provider.scheduleService.getPlaylistDownloadedCount(downloadingPlaylist.id);
-            final required = provider.scheduleService.minTracksBeforePlay;
-            final cache = provider.scheduleService.cacheService;
-            return Scaffold(
-              backgroundColor: Colors.black,
-              appBar: AppBar(
-                backgroundColor: Colors.black,
-                elevation: 0,
-                leading: Padding(
-                  padding: const EdgeInsets.all(8.0),
-                  child: Image.asset(
-                    'assets/icon/app_icon.png',
-                    width: 32,
-                    height: 32,
-                  ),
-                ),
-                title: const Text(
-                  'Sound Service',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                centerTitle: true,
-                actions: _buildAppBarActions(context, provider),
-              ),
-              body: PlaylistDownloadingWidget(
-                playlistName: downloadingPlaylist.name,
-                downloadedCount: downloaded.clamp(0, required),
-                requiredCount: required,
-                bytesReceived: cache.currentTrackDownloadReceived,
-                bytesTotal: cache.currentTrackDownloadTotal,
-              ),
-            );
-          }
-        }
-
-        // Показываем виджет отсутствия активных плейлистов
-        if (provider.hasNoActivePlaylists) {
+        // Показываем виджет отсутствия активных плейлистов — но только если
+        // реально нечего играть. hasNoActivePlaylists — шумный флаг, который
+        // мигает true на каждую фоновую пересборку расписания даже когда
+        // трек уже играет из мега-плейлиста; полноэкранная замена в такие
+        // моменты блокировала бы уже работающий плеер (в т.ч. кнопку паузы).
+        if (shouldShowNoActivePlaylistsWidget(
+          hasNoActivePlaylists: provider.hasNoActivePlaylists,
+          hasCurrentTrack: audioService.currentTrack != null,
+        )) {
           return Scaffold(
             backgroundColor: AppColors.primaryBackground,
             appBar: AppBar(

@@ -32,6 +32,13 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
   AppScreen _currentScreen = AppScreen.splash;
   AppScreen get currentScreen => _currentScreen;
 
+  // Экран "Подготовка плейлиста" (прогресс докачки первых треков) должен
+  // показываться ТОЛЬКО на самом первом входе (код введён заново, кеша ещё
+  // нет вообще). На рестарте с уже тёплым кэшем — сразу на плеер, даже если
+  // докачка части треков ещё продолжается в фоне; сплэш уже покрывает
+  // ожидание при слабом интернете, а этот экран только зависал.
+  bool _isFreshLogin = false;
+
   // ── Auth state (delegated to AuthManager) ──
   late final AuthManager _authManager;
   String? get _authCode => _authManager.authCode;
@@ -441,8 +448,17 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
     }
 
-    // Обновляем текущий плейлист
-    _currentPlaylist = newActivePlaylist;
+    // Обновляем текущий плейлист — но только если реально есть активный по
+    // расписанию плейлист. Раньше это было безусловное присваивание, которое
+    // затирало _currentPlaylist в null всякий раз, когда currentActivePlaylist
+    // ещё не определён (типично в офлайне) — даже если реально уже играет
+    // валидный Mega Playlist, выставленный в _selectAndSetupPlaylist(). Из-за
+    // этого CurrentTrackInfo видел currentPlaylist=null и не показывал ни
+    // обложку, ни название трека, пока расписание не подтягивалось с сервера.
+    _currentPlaylist = resolveCurrentPlaylist(
+      current: _currentPlaylist,
+      newActive: newActivePlaylist,
+    );
 
     // Уведомляем Completer-ы об изменении состояния (event-driven ожидание)
     _notifyCompletors(megaPlaylistTracks: megaPlaylistTracks);
@@ -953,6 +969,8 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
 
       debugPrint('[AppProvider] INIT STEP 1: staying on ${isSavedCode ? "splash" : "auth"} screen during network init');
 
+      _isFreshLogin = !isSavedCode;
+
       // STEP 2: инициализация ScheduleService
       debugPrint('[AppProvider] INIT STEP 2: ScheduleService.initialize() START');
       final success = await _scheduleService.initialize(
@@ -1095,10 +1113,28 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _setupPlayerAfterAuth() async {
     debugPrint('[AppProvider] SETUP A: _setupPlayerAfterAuth started');
 
+    // ВАЖНО (Windows): в офлайн-сценарии треки уже в кеше — весь путь ниже
+    // резолвится через await на уже готовых Future (microtasks), которые НЕ
+    // отдают поток нативному message loop Windows. В онлайн-сценарии те же
+    // await упираются в реальный сетевой I/O, который сам по себе отдаёт
+    // поток на время ожидания. Из-за этой асимметрии офлайн-путь мог не
+    // давать Windows шанс отрисовать/спамповать сообщения достаточно долго,
+    // чтобы окно "зависало" на последнем кадре (лечится только ручным
+    // resize/minimize) — хотя Dart-состояние (isLoadingFirstTracks и т.д.)
+    // всё это время уже корректно. Явный yield здесь даёт движку и Windows
+    // шанс отрисовать кадр/спампить очередь ДО тяжёлой синхронной серии.
+    await Future.delayed(Duration.zero);
+
     // 1. Выбираем и настраиваем плейлист (мега-плейлист)
     debugPrint('[AppProvider] SETUP A1: _selectAndSetupPlaylist() START');
     await _selectAndSetupPlaylist();
     debugPrint('[AppProvider] SETUP A1: _selectAndSetupPlaylist() DONE, isLoadingFirstTracks=$_isLoadingFirstTracks, stage=$_currentLoadingStage, megaTracks=${_scheduleService.megaPlaylistTracks.length}');
+
+    // Второй yield: _selectAndSetupPlaylist() САМА содержит основную тяжёлую
+    // синхронную серию для офлайн-кейса (сборка мега-плейлиста из кэша,
+    // сопоставление путей файлов) — даём Windows шанс отрисовать кадр сразу
+    // после неё, а не только в начале функции.
+    await Future.delayed(Duration.zero);
 
     // Если нет активных плейлистов — завершаем (плеер покажет "нет активных плейлистов")
     if (_hasEmptyPlaylists || _hasNoActivePlaylists) {
@@ -1110,6 +1146,19 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     debugPrint('[AppProvider] SETUP A2: _waitForFirstTracks() START, isLoadingFirstTracks=$_isLoadingFirstTracks');
     await _waitForFirstTracks();
     debugPrint('[AppProvider] SETUP A2: _waitForFirstTracks() DONE');
+
+    // ВАЖНО: гасим экран "Подготовка плейлиста" СРАЗУ здесь, а не в конце
+    // функции (после блока 2b). _waitForFirstTracks() уже определился с
+    // исходом (треки готовы ИЛИ подтверждённый офлайн-стоп) — дальнейший
+    // setPlaylist() в 2b может незаметно запустить звук (движок стартует
+    // воспроизведение как часть инициализации), а track-init ниже может
+    // занять время. Раньше isLoadingFirstTracks гасился только в самом
+    // конце (после этих шагов), из-за чего на офлайн-рестарте пользователь
+    // слышал музыку при всё ещё видимом экране "Подготовка плейлиста" —
+    // setPlaylist() успевал стартовать звук раньше, чем этот флаг сбрасывался.
+    _currentLoadingStage = LoadingStage.mixingTracks;
+    _isLoadingFirstTracks = false;
+    notifyListeners();
 
     // 2b. Если мега-плейлист стал непустым в фоне (треки скачались), но setPlaylist()
     // ещё не вызывался (currentTrack == null) — инициализируем плеер сейчас.
@@ -1139,10 +1188,7 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     // 3. "Подготавливаем плеер" — ждём инициализации трека в аудио-движке
-    debugPrint('[AppProvider] SETUP A3: stage=mixingTracks, waiting for track init...');
-    _currentLoadingStage = LoadingStage.mixingTracks;
-    _isLoadingFirstTracks = false;
-    notifyListeners();
+    debugPrint('[AppProvider] SETUP A3: waiting for track init...');
 
     await _waitForTrackInitialization();
     debugPrint('[AppProvider] SETUP A3: track init DONE, currentTrack=${_scheduleService.audioService.currentTrack?.id}');
@@ -1159,6 +1205,10 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     _isOfflineNoTracks = false;
     _isRetryingSetup = true;
     _isLoadingFirstTracks = true;
+    // Ручной повтор после "нет кэша вообще" — показываем прогресс так же,
+    // как на первом входе (иначе _selectAndSetupPlaylist сразу сбросит флаг
+    // обратно, считая это рестартом с гейтом на _isFreshLogin).
+    _isFreshLogin = true;
     _firstTracksDownloaded = 0;
     _firstTracksTotal = _scheduleService.minTracksBeforePlay;
     notifyListeners();
@@ -1205,6 +1255,44 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     required bool isDownloading,
   }) =>
       !isPreloading && !isDownloading;
+
+  /// На рестарте с пустым мега-плейлистом помечает офлайн-фоллбек ТОЛЬКО
+  /// если закачка реально остановилась (см. evaluateWaitForFirstTracksStalled).
+  /// Пустой мега-плейлист сам по себе ничего не значит — он может быть просто
+  /// временно не пересобран, пока докачка идёт полным ходом при живом интернете.
+  void _markOfflineIfTrulyStalled() {
+    if (_scheduleService.megaPlaylistTracks.isNotEmpty) return;
+    if (!evaluateWaitForFirstTracksStalled(
+      isPreloading: _scheduleService.isPreloading,
+      isDownloading: _scheduleService.isDownloading,
+    )) {
+      return;
+    }
+    _isOfflineNoTracks = true;
+  }
+
+  /// Экран "Подготовка плейлиста" (прогресс докачки) должен показываться
+  /// ТОЛЬКО на первом входе — на рестарте с уже тёплым кэшем идём сразу на
+  /// плеер, даже если часть треков ещё докачивается в фоне (см. _isFreshLogin).
+  @visibleForTesting
+  static bool shouldShowDownloadingScreen({
+    required bool isFreshLogin,
+    required int downloaded,
+    required int total,
+  }) =>
+      isFreshLogin && downloaded < total;
+
+  /// Обновляет currentPlaylist ТОЛЬКО когда реально есть активный по
+  /// расписанию плейлист. Раньше это было безусловное присваивание —
+  /// затирало валидный Mega Playlist (выставленный в _selectAndSetupPlaylist)
+  /// в null всякий раз, когда currentActivePlaylist ещё не определён (типично
+  /// в офлайне), из-за чего пропадала обложка/название трека в UI.
+  @visibleForTesting
+  static Playlist? resolveCurrentPlaylist({
+    required Playlist? current,
+    required Playlist? newActive,
+  }) =>
+      newActive ?? current;
 
   /// Ждёт скачивания первых N треков. Основной путь — событие из
   /// _notifyCompletors(), вызываемое при любом изменении состояния
@@ -1622,20 +1710,35 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
               // Ждем инициализации трека в плеере
               await _waitForTrackInitialization();
             } else {
-              // Треки не нашлись даже после пересоздания — показываем прогресс скачивания
+              // Треки не нашлись даже после пересоздания — показываем прогресс
+              // скачивания, но только на первом входе (см. _isFreshLogin)
               _firstTracksDownloaded = totalDownloadedTracks.clamp(0, _firstTracksTotal);
-              _isLoadingFirstTracks = _firstTracksDownloaded < _firstTracksTotal;
+              _isLoadingFirstTracks = shouldShowDownloadingScreen(
+                isFreshLogin: _isFreshLogin,
+                downloaded: _firstTracksDownloaded,
+                total: _firstTracksTotal,
+              );
               if (_isLoadingFirstTracks) {
                 _currentLoadingStage = LoadingStage.downloadingTracks;
+              } else if (!_isFreshLogin) {
+                _markOfflineIfTrulyStalled();
               }
               notifyListeners();
             }
           } else {
-            // Треков нет в кеше — показываем экран скачивания
+            // Треков нет в кеше — показываем экран скачивания, но только на
+            // первом входе; на рестарте сразу переходим на плеер, докачка
+            // продолжится в фоне (см. _isFreshLogin)
             _firstTracksDownloaded = totalDownloadedTracks.clamp(0, _firstTracksTotal);
-            _isLoadingFirstTracks = _firstTracksDownloaded < _firstTracksTotal;
+            _isLoadingFirstTracks = shouldShowDownloadingScreen(
+              isFreshLogin: _isFreshLogin,
+              downloaded: _firstTracksDownloaded,
+              total: _firstTracksTotal,
+            );
             if (_isLoadingFirstTracks) {
               _currentLoadingStage = LoadingStage.downloadingTracks;
+            } else if (!_isFreshLogin) {
+              _markOfflineIfTrulyStalled();
             }
             notifyListeners();
           }

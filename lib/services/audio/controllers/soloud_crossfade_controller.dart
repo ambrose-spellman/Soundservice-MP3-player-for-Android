@@ -29,6 +29,7 @@ class SoLoudCrossfadeController implements IAudioPlayer {
 
   // Состояние
   bool _isInitialized = false;
+  bool get isInitialized => _isInitialized;
   bool _isCrossfading = false;
   bool _isPlaying = false;
   bool _isPaused = false;
