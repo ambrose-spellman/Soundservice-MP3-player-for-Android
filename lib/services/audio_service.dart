@@ -568,12 +568,6 @@ class AudioPlayerService {
       final durationMs = duration.inMilliseconds;
       final remainingMs = remaining.inMilliseconds;
 
-      if (remainingMs <= 10000) {
-        debugPrint(
-          '[AudioService] POSITION RAW: $positionMs/$durationMs (remaining=${remainingMs}ms, playing=${_audioPlayer.playing})',
-        );
-      }
-
       // ===== ФАЗА 1: Pre-load следующего трека за ~30с до конца =====
       // Загружаем файл в SoLoud заранее, чтобы для длинных (больших) треков
       // успело отработать loadFile() до начала crossfade-окна.

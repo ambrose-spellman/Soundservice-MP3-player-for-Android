@@ -332,6 +332,13 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    // ВАЖНО для диагностики: логируем ЛЮБОЙ переход состояния, не только
+    // resumed. AppLifecycleState.detached — это тот самый сигнал, который
+    // Flutter шлёт прямо перед разрушением engine/окна (закрытие окна,
+    // завершение сессии Windows, WM_QUERYENDSESSION) — если плеер "сам
+    // закрывается" без единой ошибки в логе, эта строка — первое, что
+    // отличит управляемое закрытие ОС от тихого нативного краша.
+    debugPrint('[AppProvider] AppLifecycleState changed: $state');
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       _backgroundedAt = DateTime.now();
@@ -352,16 +359,16 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     // Пересборка движка не нужна, это только мешает воспроизведению.
     if (backgroundSec < 15) {
       debugPrint('[AppProvider] System resumed after ${backgroundSec}s — skipping engine recovery (brief)');
-      _scheduleService.syncNtpTime().catchError(
-        (e) => debugPrint('[AppProvider] NTP re-sync after resume failed: $e'),
+      _scheduleService.refreshServerTime().catchError(
+        (e) => debugPrint('[AppProvider] Time re-sync after resume failed: $e'),
       );
       return;
     }
 
     debugPrint('[AppProvider] System resumed after ${backgroundSec}s — recovering player');
     _scheduleService.audioService.recoverAfterSystemResume();
-    _scheduleService.syncNtpTime().catchError(
-      (e) => debugPrint('[AppProvider] NTP re-sync after resume failed: $e'),
+    _scheduleService.refreshServerTime().catchError(
+      (e) => debugPrint('[AppProvider] Time re-sync after resume failed: $e'),
     );
   }
 
@@ -799,18 +806,9 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     _isInitialLoading = true;
     notifyListeners();
 
-    // 2. Синхронизируем NTP
-    try {
-      await _scheduleService.syncNtpTime().timeout(
-        const Duration(seconds: 10),
-        onTimeout: () {
-          throw TimeoutException('NTP sync timeout', const Duration(seconds: 10));
-        },
-      );
-    } catch (e) {
-      debugPrint('[AppProvider] NTP sync failed: $e, using device time');
-    }
-    debugPrint('[AppProvider] NTP done, reading prefs...');
+    // Время синхронизируется автоматически через заголовок Date на первом же
+    // HTTP-ответе после авторизации (см. ScheduleService._onServerDateReceived)
+    // — до этого момента (только auth-экран) точное время нигде не нужно.
 
     // 4. Проверяем сохранённый код и токен.
     // Используем предзагруженный экземпляр (set by main() pre-warm) чтобы не

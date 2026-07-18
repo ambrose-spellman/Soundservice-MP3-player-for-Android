@@ -35,6 +35,7 @@ class _NavigationPanelState extends State<NavigationPanel> {
   Widget _buildDesktopLayout() {
     return WillPopScope(
       onWillPop: () async {
+        debugPrint('[NavigationPanel] onWillPop (desktop) fired — closing via SystemNavigator.pop()');
         SystemNavigator.pop();
         return false;
       },
@@ -167,6 +168,7 @@ class _NavigationPanelState extends State<NavigationPanel> {
           setState(() => _showSettings = false);
           return false;
         }
+        debugPrint('[NavigationPanel] onWillPop (mobile) fired — closing via SystemNavigator.pop()');
         SystemNavigator.pop();
         return false;
       },

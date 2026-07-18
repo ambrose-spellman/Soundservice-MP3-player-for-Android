@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io' show HttpDate;
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import '../models/playlist.dart';
@@ -12,6 +13,13 @@ class ApiService {
   /// Callback для обработки неавторизованного доступа
   /// Вызывается при получении 401, 403, 404 от сервера
   Function()? onUnauthorized;
+
+  /// Вызывается на КАЖДЫЙ успешный или неуспешный HTTP-ответ, если сервер
+  /// прислал заголовок Date. Источник синхронизации времени вместо NTP —
+  /// см. ScheduleService._onServerDateReceived(). HTTPS (в отличие от
+  /// NTP/UDP-123) практически никогда не блокируется сетью/роутером, и этот
+  /// заголовок приходит бесплатно на каждый уже происходящий запрос.
+  void Function(DateTime serverUtc)? onServerDate;
 
   /// [dio] — тестовый seam: позволяет подставить Dio с моком
   /// httpClientAdapter вместо реальной сети (см. test/services/api_service_test.dart).
@@ -30,6 +38,28 @@ class ApiService {
       'Pragma': 'no-cache',
       'Expires': '0',
     };
+
+    _dio.interceptors.add(
+      InterceptorsWrapper(
+        onResponse: (response, handler) {
+          _captureServerDate(response.headers.value('date'));
+          handler.next(response);
+        },
+        onError: (error, handler) {
+          _captureServerDate(error.response?.headers.value('date'));
+          handler.next(error);
+        },
+      ),
+    );
+  }
+
+  void _captureServerDate(String? dateHeader) {
+    if (dateHeader == null || onServerDate == null) return;
+    try {
+      onServerDate!(HttpDate.parse(dateHeader));
+    } catch (e) {
+      debugPrint('[ApiService] Could not parse Date header "$dateHeader": $e');
+    }
   }
 
   // ─────────────────────────────────────────────────────────────

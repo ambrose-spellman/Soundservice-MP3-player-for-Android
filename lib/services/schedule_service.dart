@@ -15,7 +15,6 @@ import 'package:flutter/foundation.dart' as foundation;
 import 'package:path/path.dart';
 import 'package:path_provider/path_provider.dart';
 import '../utils/app_directories.dart';
-import 'package:ntp/ntp.dart';
 import 'timezone_service.dart';
 
 const bool _scheduleServiceLogsEnabled = true;
@@ -43,7 +42,6 @@ class ScheduleService extends ChangeNotifier {
   List<Playlist> _playlists = [];
   Playlist? _currentActivePlaylist;
   Timer? _scheduleTimer;
-  Timer? _syncTimer;
   Timer? _cacheStatusTimer;
   Timer? _playlistCheckTimer; // Таймер проверки плейлистов каждые 3 минуты
   Timer? _downloadProgressTimer; // Периодическое обновление UI во время скачивания
@@ -1185,6 +1183,10 @@ class ScheduleService extends ChangeNotifier {
   StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
 
   ScheduleService() {
+    // Синхронизация времени по заголовку Date с любого HTTP-ответа —
+    // см. _onServerDateReceived.
+    _apiService.onServerDate = _onServerDateReceived;
+
     // Подключаем callback для уведомления о начале воспроизведения трека
     _audioService.onTrackStarted = onTrackStarted;
 
@@ -1401,21 +1403,14 @@ class ScheduleService extends ChangeNotifier {
         // Используем unawaited для асинхронных операций
         Future.microtask(() async {
           try {
-            // Пересинхронизируем NTP сразу — системное время могло быть неверным
-            // (ПК загрузился без сети) и только что исправилось OS.
-            // Если дельта изменилась > 30 сек — расписание пересчитается автоматически.
-            await _resyncNtpAndCheckSchedule();
-
-            // Повторная синхронизация через 15 сек: Windows NTP иногда срабатывает
-            // через несколько секунд ПОСЛЕ появления интернета, а не одновременно.
-            // Второй вызов ловит этот "поздний" прыжок системных часов.
-            Future.delayed(const Duration(seconds: 15), () {
-              if (!_isDisposed && _isOnline) {
-                _resyncNtpAndCheckSchedule().catchError((e) {
-                  debugPrint('[ScheduleService] Delayed NTP re-sync error: $e');
-                });
-              }
-            });
+            // Время синхронизируется автоматически через заголовок Date на
+            // любом успешном HTTP-ответе (см. _onServerDateReceived — HTTPS,
+            // в отличие от NTP/UDP-123, почти никогда не блокируется сетью).
+            // Этот запрос — повод получить свежий Date сразу после восстановления
+            // связи (заодно обновляет и сами плейлисты). Если часы устройства
+            // были неверны, дельта изменится и _onServerDateReceived сам
+            // пересчитает расписание/разморозит плеер.
+            await _checkAndUpdatePlaylists();
 
             // Если была загрузка когда отключился интернет, возобновляем
             if (_wasDownloadingWhenOffline) {
@@ -1705,18 +1700,14 @@ class ScheduleService extends ChangeNotifier {
         '[ScheduleService] Playlists ready, callback executed for splash screen',
       );
 
-      // Синхронизируем NTP сразу при старте — до проверки расписания.
-      // _startSyncTimer() только запускает 30-минутный таймер без немедленного вызова,
-      // поэтому _serverTimeDelta оставался null и getNowSynced() возвращало
-      // неправильное системное время → плейлисты не активны → автозапуск не срабатывал.
-      await syncNtpTime().timeout(
-        const Duration(seconds: 5),
-        onTimeout: () => debugPrint('[NTP] Initial sync timeout — using system time'),
-      );
+      // Время синхронизируется автоматически через заголовок Date на любом
+      // успешном HTTP-ответе (см. _onServerDateReceived) — без отдельного
+      // блокирующего вызова: getSongIsRandomSetting ниже и первый тик
+      // _playlistCheckTimer дадут первый Date в течение секунд после старта.
+      // До этого getNowSynced() использует TimezoneService-фоллбэк.
 
       // Запускаем таймеры (быстрая операция)
       _startScheduleTimer();
-      _startSyncTimer();
       _startPlaylistCheckTimer();
 
       // Загружаем song_is_random в фоне — некритичная настройка, не должна
@@ -1813,7 +1804,6 @@ class ScheduleService extends ChangeNotifier {
             debugPrint('[ScheduleService] Error creating mega playlist in offline mode: $e');
           });
           _startScheduleTimer();
-          _startSyncTimer();
           _startPlaylistCheckTimer();
           _isInitializing = true;
         }
@@ -1929,6 +1919,13 @@ class ScheduleService extends ChangeNotifier {
   }
 
   /// Периодическая проверка и обновление плейлистов
+  /// Форсирует свежий Date-заголовок с сервера (см. _onServerDateReceived) —
+  /// используется после долгого простоя (система была в сне), когда часы
+  /// устройства могли уйти в сторону, а ждать следующего планового запроса
+  /// нежелательно. Без авторизации (ещё нет authCode) ничего не делает — тот
+  /// же де-дуп/интернет-гейт, что и у планового тика.
+  Future<void> refreshServerTime() => _checkAndUpdatePlaylists();
+
   Future<void> _checkAndUpdatePlaylists() async {
     if (_authCode == null) {
       debugPrint('[ScheduleService] No auth code, skipping playlist check');
@@ -2687,8 +2684,53 @@ class ScheduleService extends ChangeNotifier {
           .firstOrNull;
 
       if (activePlaylist != null) {
-        // Переключение по расписанию
-        await _switchToPlaylist(activePlaylist);
+        // ВАЖНО: Как и при обычной смене по расписанию (СЛУЧАЙ 2) — если трек
+        // играет, НЕ обрываем его резким _switchToPlaylist()/stop(). Даём
+        // доиграть, следующий трек естественно возьмётся из нового активного
+        // плейлиста через обычный кроссфейд. Раньше здесь был безусловный
+        // _switchToPlaylist() с жёстким stop() — на удалении плейлиста в
+        // админке это давало тишину на время докачки нового плейлиста, затем
+        // рестарт того же трека с нуля и обрыв на середине, когда новый
+        // плейлист наконец становился готов.
+        final isPlayingCommercial = _audioService.isPlayingCommercial;
+        final isPlaying =
+            _audioService.playing || _audioService.currentTrack != null;
+
+        if (isPlaying && !isPlayingCommercial) {
+          debugPrint(
+            '[ScheduleService] Track is playing, updating mega playlist safely to let current track finish',
+          );
+          _currentActivePlaylist = activePlaylist;
+          final activePlaylists = getAllActivePlaylists(now);
+          _audioService.updateActivePlaylists(activePlaylists);
+          await _updateMegaPlaylist();
+          if (_megaPlaylistTracks.isNotEmpty) {
+            debugPrint(
+              '[ScheduleService] Forcing immediate track list update to ensure next track is from active playlist',
+            );
+            _audioService.setShuffledTracks(_megaPlaylistTracks);
+          }
+        } else if (isPlayingCommercial) {
+          debugPrint(
+            '[ScheduleService] Commercial is playing, will update mega playlist after commercial completes',
+          );
+          _currentActivePlaylist = activePlaylist;
+          final activePlaylists = getAllActivePlaylists(now);
+          _audioService.updateActivePlaylists(activePlaylists);
+          await _updateMegaPlaylist();
+          if (_megaPlaylistTracks.isNotEmpty) {
+            debugPrint(
+              '[ScheduleService] Forcing immediate track list update after commercial (next track from active playlist)',
+            );
+            _audioService.setShuffledTracks(_megaPlaylistTracks);
+          }
+        } else {
+          // Плеер не играет - можно переключиться сразу
+          debugPrint(
+            '[ScheduleService] Player is not playing, switching to active playlist immediately',
+          );
+          await _switchToPlaylist(activePlaylist);
+        }
       } else {
         debugPrint('[ScheduleService] No active playlist found, stopping');
         await _audioService.stop();
@@ -3116,28 +3158,6 @@ class ScheduleService extends ChangeNotifier {
       debugPrint('[ScheduleService] No new tracks to download');
     } else {
     }
-  }
-
-  // Запуск таймера синхронизации NTP времени
-  void _startSyncTimer() {
-    _syncTimer?.cancel();
-
-    // ВАЖНО: Периодическая синхронизация NTP каждые 30 минут
-    // чтобы время оставалось точным независимо от часового пояса устройства
-    _syncTimer = Timer.periodic(const Duration(minutes: 30), (_) async {
-      debugPrint('[ScheduleService] Periodic NTP sync started...');
-      try {
-        await syncNtpTime();
-        debugPrint(
-          '[ScheduleService] Periodic NTP sync completed successfully',
-        );
-      } catch (e) {
-        debugPrint('[ScheduleService] Periodic NTP sync failed: $e');
-        // Продолжаем работу с текущим _serverTimeDelta или TimezoneService
-      }
-    });
-
-    debugPrint('[ScheduleService] NTP sync timer started (every 30 minutes)');
   }
 
   // Переключение на объединенный список активных плейлистов (УДАЛЕНО - больше не используется)
@@ -3913,7 +3933,6 @@ class ScheduleService extends ChangeNotifier {
     _isDisposed = true;
     _isDownloading = false;
     _scheduleTimer?.cancel();
-    _syncTimer?.cancel();
     _cacheStatusTimer?.cancel();
     _playlistCheckTimer?.cancel(); // Отменяем таймер проверки плейлистов
     _stopMegaPlaylistUpdateTimer(); // Останавливаем таймер мега-плейлиста
@@ -3950,7 +3969,6 @@ class ScheduleService extends ChangeNotifier {
 
     // Останавливаем все таймеры
     _scheduleTimer?.cancel();
-    _syncTimer?.cancel();
     _cacheStatusTimer?.cancel();
     _playlistCheckTimer?.cancel();
 
@@ -4058,46 +4076,25 @@ class ScheduleService extends ChangeNotifier {
     return result;
   }
 
-  Future<void> syncNtpTime() async {
-    try {
-      final localTime = DateTime.now();
-      final localUtc = localTime.toUtc();
-
-      // Получаем «сырое» время от NTP и принудительно переводим его в UTC,
-      // чтобы исключить влияние локального часового пояса устройства.
-      final ntpRaw = await NTP.now();
-      final ntpUtcTime = ntpRaw.toUtc();
-
-      // Сохраняем дельту между локальным UTC и NTP UTC
-      _serverTimeDelta = ntpUtcTime.difference(localUtc);
-
-      // Для логов отображаем текущее серверное время (Алматы, UTC+5).
-      final serverLocalTime = ntpUtcTime.add(
-        Duration(hours: TimezoneService.serverUtcOffset),
-      );
-
-      TimezoneService.logTimezoneInfo();
-    } catch (e) {
-      debugPrint('[NTP] Error syncing time: $e');
-      _serverTimeDelta = null;
-    }
-  }
-
-  /// Пересинхронизирует NTP и, если время изменилось значительно (>30 сек),
-  /// пересчитывает расписание и размораживает плеер.
+  /// Источник синхронизации времени — заголовок Date с любого успешного или
+  /// неуспешного HTTP-ответа (см. ApiService.onServerDate). Раньше это был
+  /// NTP/UDP-123, который на части сетей (гостевой Wi-Fi, дешёвые роутеры)
+  /// молча блокируется — запрос зависал навсегда и утекал открытый сокет.
+  /// HTTPS так не блокируется, а Date приходит бесплатно на каждый уже
+  /// происходящий запрос (плейлисты раз в минуту и чаще).
   ///
-  /// Вызывается при восстановлении интернета — Windows NTP может исправить
-  /// системное время через несколько секунд после появления соединения,
-  /// что делает _serverTimeDelta устаревшим и вызывает заморозку плеера.
-  Future<void> _resyncNtpAndCheckSchedule() async {
+  /// Если дельта между показаниями скакнула больше чем на 30 сек — часы
+  /// устройства скорректировались (типично: ПК загрузился без сети, ОС
+  /// подтянула время чуть позже) — пересчитываем расписание и размораживаем
+  /// плеер, если появились активные плейлисты.
+  void _onServerDateReceived(DateTime serverUtc) {
     if (_isDisposed) return;
+    final localUtc = DateTime.now().toUtc();
     final oldDelta = _serverTimeDelta;
-    await syncNtpTime();
-    final newDelta = _serverTimeDelta;
-    if (newDelta == null) return;
+    _serverTimeDelta = serverUtc.difference(localUtc);
 
     final oldMs = oldDelta?.inMilliseconds ?? 0;
-    final newMs = newDelta.inMilliseconds;
+    final newMs = _serverTimeDelta!.inMilliseconds;
     final driftMs = (newMs - oldMs).abs();
 
     if (driftMs > 30000) {
@@ -4105,15 +4102,14 @@ class ScheduleService extends ChangeNotifier {
         '[ScheduleService] System clock corrected by ${driftMs ~/ 1000}s — '
         'refreshing schedule (old Δ=${oldMs ~/ 1000}s, new Δ=${newMs ~/ 1000}s)',
       );
-      // Пересчитываем активный плейлист с правильным временем
       final now = getNowSynced();
       _currentActivePlaylist = getAllActivePlaylists(now).firstOrNull;
       // Пересобираем мега-плейлист → вызывает notifyListeners() →
       // AppProvider._onScheduleServiceChanged() разморозит плеер если
       // появились активные плейлисты.
-      await _updateMegaPlaylist();
-    } else {
-      debugPrint('[ScheduleService] NTP re-sync: drift=${driftMs}ms — no schedule change needed');
+      _updateMegaPlaylist().catchError((e) {
+        debugPrint('[ScheduleService] Error refreshing schedule after clock correction: $e');
+      });
     }
   }
 
@@ -4121,7 +4117,7 @@ class ScheduleService extends ChangeNotifier {
     final localTime = DateTime.now();
     final localUtc = localTime.toUtc();
 
-    // Если NTP синхронизация не удалась, используем TimezoneService
+    // Если ещё не пришло ни одного Date-заголовка, используем TimezoneService
     if (_serverTimeDelta == null) {
       final serverTime = TimezoneService.getServerTime();
       debugPrint(
@@ -4130,7 +4126,7 @@ class ScheduleService extends ChangeNotifier {
       return serverTime;
     }
 
-    // Используем NTP синхронизированное время
+    // Используем время, синхронизированное по заголовку Date
     final syncedUtc = localUtc.add(_serverTimeDelta!);
     final serverTimeUtc = syncedUtc.add(
       Duration(hours: TimezoneService.serverUtcOffset),
