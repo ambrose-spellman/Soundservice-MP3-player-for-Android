@@ -44,9 +44,17 @@ app.*.map.json
 /android/app/profile
 /android/app/release
 
-# Secrets — GitHub token (untracked). NOTE: the old token is already in git
+# Secrets — GitHub tokens (untracked). NOTE: the old token is already in git
 # history and in previously shipped binaries — rotate it on GitHub.
+# release.token       = read+write, used by release.ps1 to publish releases.
+# release-read.token  = read-only, the single source of truth for the token
+#                       baked into the shipped client (github_token.dart) —
+#                       build_release.ps1/release.ps1 regenerate that file
+#                       from this one on every build, so it survives a
+#                       reinstall/new machine as long as this file is backed
+#                       up somewhere (password manager, etc).
 /release.token
+/release-read.token
 /lib/services/github_token.dart
 
 # Build output — build_release.ps1 (local pre-prod) and release.ps1 (public

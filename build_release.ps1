@@ -81,6 +81,42 @@ if ($LASTEXITCODE -ne 0) { Write-Fail "flutter pub get провалился"; ex
 Write-OK "Зависимости актуальны"
 
 # ─────────────────────────────────────────────────────────────
+# ШАГ 2b: github_token.dart из release-read.token — read-only токен,
+# который зашивается в клиент для проверки обновлений (UpdateService).
+# release-read.token лежит вне git (см. .gitignore) — бэкапь его сама
+# (менеджер паролей и т.п.), тогда github_token.dart переживёт любую
+# переустановку/новую машину без ручного редактирования закодированного
+# файла и без "ой, а токена нет".
+# ─────────────────────────────────────────────────────────────
+Write-Step "Обновляем github_token.dart из release-read.token..."
+$readTokenFile = "release-read.token"
+if (Test-Path $readTokenFile) {
+    $readToken = (Get-Content $readTokenFile -Raw).Trim()
+    if ($readToken) {
+        $tokenDartContent = @"
+// GitHub Personal Access Token for the Releases API (private repo).
+//
+// This file is intentionally NOT tracked in git (see .gitignore).
+// Auto-regenerated from release-read.token by build_release.ps1/release.ps1
+// on every build — edit release-read.token, not this file directly.
+//
+// SECURITY: a token embedded in the client is still extractable from the
+// shipped APK/EXE. Keep it low-privilege (read-only on releases) and rotate
+// it if leaked.
+const githubToken =
+    '$readToken';
+"@
+        $enc = New-Object System.Text.UTF8Encoding($false)
+        [System.IO.File]::WriteAllText("lib\services\github_token.dart", $tokenDartContent, $enc)
+        Write-OK "github_token.dart обновлён из release-read.token"
+    } else {
+        Write-Warn "release-read.token пуст — github_token.dart НЕ обновлён"
+    }
+} else {
+    Write-Warn "release-read.token не найден — автообновление в клиенте будет неисправно, если lib\services\github_token.dart отсутствует/устарел"
+}
+
+# ─────────────────────────────────────────────────────────────
 # ШАГ 3: Сборка Windows
 # ─────────────────────────────────────────────────────────────
 if (-not $AndroidOnly) {

@@ -79,6 +79,38 @@ $pub = $pub -replace '(?m)^version:.*$', "version: $Version+$BuildNumber"
 Set-Content $Pubspec $pub -Encoding utf8 -NoNewline
 Write-Host "      version: $Version+$BuildNumber  OK" -ForegroundColor Green
 
+# github_token.dart из release-read.token — read-only токен, зашиваемый в
+# клиент для проверки обновлений (UpdateService). release-read.token лежит
+# вне git (см. .gitignore) — бэкапь его сама, тогда github_token.dart
+# переживёт любую переустановку/новую машину без "ой, а токена нет".
+Write-Host "[*] Updating github_token.dart from release-read.token..." -ForegroundColor Yellow
+$readTokenFile = Join-Path $Root 'release-read.token'
+if (Test-Path $readTokenFile) {
+    $readToken = (Get-Content $readTokenFile -Raw).Trim()
+    if ($readToken) {
+        $tokenDartContent = @"
+// GitHub Personal Access Token for the Releases API (private repo).
+//
+// This file is intentionally NOT tracked in git (see .gitignore).
+// Auto-regenerated from release-read.token by build_release.ps1/release.ps1
+// on every build — edit release-read.token, not this file directly.
+//
+// SECURITY: a token embedded in the client is still extractable from the
+// shipped APK/EXE. Keep it low-privilege (read-only on releases) and rotate
+// it if leaked.
+const githubToken =
+    '$readToken';
+"@
+        $enc = New-Object System.Text.UTF8Encoding($false)
+        [System.IO.File]::WriteAllText((Join-Path $Root 'lib\services\github_token.dart'), $tokenDartContent, $enc)
+        Write-Host "      github_token.dart updated  OK" -ForegroundColor Green
+    } else {
+        Write-Warning "release-read.token is empty — github_token.dart NOT updated"
+    }
+} else {
+    Write-Warning "release-read.token not found — client update-check may ship with a stale/missing token"
+}
+
 # Local copy of everything that goes into the release — same dist\<version>\
 # folder that build_release.ps1 (the local pre-prod build script) uses, so
 # there's always one place to look for "what did we actually ship".
