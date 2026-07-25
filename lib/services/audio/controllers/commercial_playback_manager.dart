@@ -59,8 +59,13 @@ class CommercialPlaybackManager {
     _state.savedMusicVolume = _state.audioPlayer.volume;
     debugPrint('[AudioService] Saved music volume: ${_state.savedMusicVolume}');
 
+    // ВАЖНО: +0.2 — это буст громкости рекламы НАД текущей громкостью музыки,
+    // а не абсолютный минимум. Если пользователь замьютил плеер (volume=0),
+    // буст всё равно даёт 0.2 — слышимый звук на замьюченном плеере. Реклама
+    // должна уважать mute так же, как обычные треки.
+    final savedVolume = _state.savedMusicVolume ?? _state.normalVolume;
     final targetCommercialVolume =
-        ((_state.savedMusicVolume ?? _state.normalVolume) + 0.2).clamp(0.0, 2.0);
+        savedVolume <= 0.0 ? 0.0 : (savedVolume + 0.2).clamp(0.0, 2.0);
 
     try {
       // ===== CROSSFADE: Музыка → Первый рекламный ролик (2 сек) =====

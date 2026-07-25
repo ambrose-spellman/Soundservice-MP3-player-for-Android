@@ -687,6 +687,13 @@ class ScheduleService extends ChangeNotifier {
     final perPlaylistTracks = <int, List<Track>>{}; // playlistId -> tracks
     for (final playlist in activePlaylists) {
       final downloadedTracks = await _getDownloadedTracksForPlaylist(playlist);
+      // ДИАГНОСТИКА: ловим случаи, когда в кэше плейлиста числится мало треков
+      // (playlist.tracks — устаревший локальный список), но на диске реально
+      // скачано намного больше — тогда мега-плейлист занижает вклад этого
+      // плейлиста, хотя пользователь видит полный кэш на диске.
+      debugPrint(
+        '[ScheduleService] MEGA-DEBUG "${playlist.name}": playlist.tracks=${playlist.tracks.length}, downloaded=${downloadedTracks.length}',
+      );
       // ВАЖНО: Перемешиваем треки внутри плейлиста только в режиме random
       // В режиме round-robin сохраняем порядок для строгого чередования
       if (_songIsRandom) {
@@ -1593,6 +1600,8 @@ class ScheduleService extends ChangeNotifier {
       _apiService; // Для настройки callback onUnauthorized
 
   int? _lastSentCurrentSongId;
+  bool _isSendingCurrentSong = false;
+  int? _pendingCurrentSongTrackId;
 
   /// Чистое решение "нужно ли слать current_song/channel для этого трека" —
   /// вынесено отдельно от notifyCurrentTrackChanged() чтобы быть тестируемым
@@ -1618,6 +1627,13 @@ class ScheduleService extends ChangeNotifier {
   /// сетевым сбоям. Без него единственная отправка при play/pause не
   /// восстанавливается, если однажды не дошла (см. audio_service.dart
   /// playerStateStream — тот шлёт только на смену isPlaying, без ретраев).
+  ///
+  /// ВАЖНО: запросы отправляются строго по одному (не параллельно). Если
+  /// треки меняются быстрее, чем успевает пройти round-trip, параллельные
+  /// POST'ы могут дойти до сервера не в том порядке — медленный ответ за
+  /// старый трек приходит ПОСЛЕ быстрого за новый и отматывает индикатор
+  /// "В ЭФИРЕ" в админке назад. Пока предыдущий запрос ещё летит, просто
+  /// запоминаем актуальный трек и досылаем его сразу по завершении текущего.
   void notifyCurrentTrackChanged() {
     final track = _audioService.currentTrack;
     if (!shouldNotifyCurrentTrackChanged(
@@ -1627,13 +1643,33 @@ class ScheduleService extends ChangeNotifier {
     )) {
       return;
     }
-    _lastSentCurrentSongId = track!.id;
-    _apiService.sendCurrentSong(track.id, _authCode!).catchError((e) {
-      debugPrint('[ScheduleService] sendCurrentSong error: $e');
-    });
-    _apiService.sendChannelStatus('active', _authCode!).catchError((e) {
-      debugPrint('[ScheduleService] sendChannelStatus (track change) error: $e');
-    });
+
+    if (_isSendingCurrentSong) {
+      _pendingCurrentSongTrackId = track!.id;
+      return;
+    }
+
+    _sendCurrentSongSerialized(track!.id);
+  }
+
+  Future<void> _sendCurrentSongSerialized(int trackId) async {
+    _isSendingCurrentSong = true;
+    _lastSentCurrentSongId = trackId;
+    try {
+      await _apiService.sendCurrentSong(trackId, _authCode!);
+      await _apiService.sendChannelStatus('active', _authCode!);
+    } catch (e) {
+      debugPrint('[ScheduleService] sendCurrentSong/sendChannelStatus error: $e');
+    }
+    _isSendingCurrentSong = false;
+
+    final pendingTrackId = _pendingCurrentSongTrackId;
+    _pendingCurrentSongTrackId = null;
+    if (pendingTrackId != null &&
+        pendingTrackId != _lastSentCurrentSongId &&
+        _authCode != null) {
+      _sendCurrentSongSerialized(pendingTrackId);
+    }
   }
 
   // Инициализация с кодом авторизации
