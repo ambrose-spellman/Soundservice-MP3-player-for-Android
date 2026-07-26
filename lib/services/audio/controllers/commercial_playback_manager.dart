@@ -278,6 +278,7 @@ class CommercialPlaybackManager {
           _state.resumeStartTime = null;
           _state.savedMusicVolume = null;
 
+          _state.onMusicResumedAfterCommercial?.call();
           _state.onTrackChanged?.call();
         } catch (e) {
           debugPrint('[AudioService] Error resuming track: $e');
@@ -303,6 +304,7 @@ class CommercialPlaybackManager {
               '[AudioService] Resuming flag cleared after error restoration',
             );
 
+            _state.onMusicResumedAfterCommercial?.call();
             _state.onTrackChanged?.call();
           } catch (e2) {
             debugPrint(

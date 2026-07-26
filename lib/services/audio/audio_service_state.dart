@@ -112,6 +112,7 @@ class AudioServiceState {
   Function()? onTrackCompleted;
   Function()? onTrackChanged;
   Function()? onTrackSwitched;
+  Function()? onMusicResumedAfterCommercial;
   Function()? onPlaylistChanged;
   Function()? onPlaylistReady;
   Function()? onCheckActivePlaylists;

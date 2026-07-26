@@ -1197,6 +1197,16 @@ class ScheduleService extends ChangeNotifier {
     // Подключаем callback для уведомления о начале воспроизведения трека
     _audioService.onTrackStarted = onTrackStarted;
 
+    // После рекламы плеер возвращается на ТОТ ЖЕ трек, что играл до неё —
+    // де-дуп в notifyCurrentTrackChanged() посчитает его уже отправленным
+    // и не пошлёт current_song повторно. Но пока крутилась реклама, сервер
+    // получил current_commercial и его "сейчас играет" уже не указывает на
+    // этот трек — в админке имя трека пропадает, хотя канал остаётся "в
+    // эфире". Форсируем повторную отправку именно на этот переход.
+    _audioService.onMusicResumedAfterCommercial = () {
+      _forceResendCurrentSong = true;
+    };
+
     // Подключаем callback для завершения трека: подгружаем треки и обновляем мега-плейлист
     _audioService.onTrackCompleted = () async {
       debugPrint(
@@ -1602,6 +1612,7 @@ class ScheduleService extends ChangeNotifier {
   int? _lastSentCurrentSongId;
   bool _isSendingCurrentSong = false;
   int? _pendingCurrentSongTrackId;
+  bool _forceResendCurrentSong = false;
 
   /// Чистое решение "нужно ли слать current_song/channel для этого трека" —
   /// вынесено отдельно от notifyCurrentTrackChanged() чтобы быть тестируемым
@@ -1636,6 +1647,16 @@ class ScheduleService extends ChangeNotifier {
   /// запоминаем актуальный трек и досылаем его сразу по завершении текущего.
   void notifyCurrentTrackChanged() {
     final track = _audioService.currentTrack;
+
+    // Форс-пересылка после рекламы (см. onMusicResumedAfterCommercial в
+    // конструкторе): сбрасываем "последний отправленный", чтобы обычный
+    // де-дуп ниже не заблокировал повторную отправку того же трека.
+    final forceResend = _forceResendCurrentSong;
+    _forceResendCurrentSong = false;
+    if (forceResend && track != null && track.id == _lastSentCurrentSongId) {
+      _lastSentCurrentSongId = null;
+    }
+
     if (!shouldNotifyCurrentTrackChanged(
       trackId: track?.id,
       authCode: _authCode,

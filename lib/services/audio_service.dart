@@ -133,6 +133,8 @@ class AudioPlayerService {
   set onTrackChanged(Function()? v) => _state.onTrackChanged = v;
   Function()? get onTrackSwitched => _state.onTrackSwitched;
   set onTrackSwitched(Function()? v) => _state.onTrackSwitched = v;
+  Function()? get onMusicResumedAfterCommercial => _state.onMusicResumedAfterCommercial;
+  set onMusicResumedAfterCommercial(Function()? v) => _state.onMusicResumedAfterCommercial = v;
   Function()? get onPlaylistChanged => _state.onPlaylistChanged;
   set onPlaylistChanged(Function()? v) => _state.onPlaylistChanged = v;
   Function()? get onPlaylistReady => _state.onPlaylistReady;
