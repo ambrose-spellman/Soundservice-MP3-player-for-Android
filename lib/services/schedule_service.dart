@@ -1061,6 +1061,40 @@ class ScheduleService extends ChangeNotifier {
               rebuilt.where((t) => !existingIds.contains(t.id)).toList();
           if (toAdd.isNotEmpty) {
             _megaPlaylistTracks.addAll(toAdd);
+
+            // ВАЖНО: Чистый append() сам по себе означает, что дописанные
+            // треки НИКОГДА не будут достигнуты — кроссфейд идёт строго
+            // (currentIndex + 1) % length, а порядок уже установленной части
+            // списка append-only никогда не меняет. За долгую сессию плеер
+            // застревает в круге из тех нескольких треков, что изначально
+            // оказались рядом с текущим — десятки скачанных позже треков
+            // в хвосте физически недостижимы (баг с 1.4.10, залипание на
+            // нескольких треках по кругу).
+            //
+            // Перемешиваем хвост НАЧИНАЯ С currentIndex+2 (не +1!) — то есть
+            // всё, что ещё не проиграно и не является уже поставленным «на
+            // подгрузку» следующим треком. currentIndex+1 не трогаем: он
+            // мог быть уже предзагружен в SoLoud до вызова этой функции
+            // (_preloadNextTrackForCrossfade срабатывает за ~30с до конца
+            // трека), и подмена его здесь рассинхронизировала бы реально
+            // играющий (предзагруженный) файл с тем, что кроссфейд возьмёт
+            // из списка.
+            final currentTrackId = _audioService.currentTrack?.id;
+            final currentIndex = currentTrackId != null
+                ? _megaPlaylistTracks.indexWhere((t) => t.id == currentTrackId)
+                : -1;
+            if (currentIndex != -1 &&
+                currentIndex + 2 < _megaPlaylistTracks.length) {
+              final shuffleFrom = currentIndex + 2;
+              final tail = _megaPlaylistTracks.sublist(shuffleFrom)
+                ..shuffle();
+              _megaPlaylistTracks.replaceRange(
+                shuffleFrom,
+                _megaPlaylistTracks.length,
+                tail,
+              );
+            }
+
             _audioService.setShuffledTracks(_megaPlaylistTracks);
           }
         } else {
