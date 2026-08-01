@@ -23,6 +23,12 @@ class CommercialService extends ChangeNotifier {
   List<Commercial> _commercialQueue = [];
   bool _isPlayingCommercials = false;
 
+  // Guard для GET /schedule/commercials — раз в 3 минуты максимум.
+  // Локальный тик расписания идёт каждую минуту (для точного попадания
+  // в нужную минуту по расписанию), но трафика на сервер не больше 20/час.
+  DateTime? _lastCommercialsFetchedAt;
+  static const int _commercialsFetchGuardMinutes = 3;
+
   // Счетчик времени последнего проигрывания рекламы (по имени рекламы)
   // Ключ: имя рекламы, Значение: DateTime последнего проигрывания
   Map<String, DateTime> _lastPlayTime = {};
@@ -30,9 +36,16 @@ class CommercialService extends ChangeNotifier {
   // Callback для получения синхронизированного времени (NTP)
   DateTime Function()? getNowSynced;
 
-  // Callback для уведомления о необходимости проиграть рекламу
-  Future<void> Function(List<CommercialTrack>, String commercialName)?
+  // Callback для уведомления о необходимости проиграть рекламу.
+  // Должен вернуть true если реклама реально проигралась, false если
+  // пропущена (пауза, navigation). lastPlayTime сохраняется только при true.
+  Future<bool> Function(List<CommercialTrack>, String commercialName)?
   onCommercialShouldPlay;
+
+  // Callback для проверки текущего состояния плеера.
+  // Если возвращает false (на паузе) — проверка расписания не запускается:
+  // не дёргаем сервер, не пытаемся проиграть, не помечаем как сыграно.
+  bool Function()? isPlayerActive;
 
   // Callback для обработки ошибок авторизации
   void Function()? onUnauthorized;
@@ -562,6 +575,17 @@ class CommercialService extends ChangeNotifier {
 
   /// Проверка и воспроизведение рекламы по расписанию
   Future<void> _checkAndPlayCommercials() async {
+    // На паузе вообще не запускаем проверку: не дёргаем сервер,
+    // не пытаемся проиграть, не помечаем как сыграно. Когда юзер
+    // возобновит — следующий тик подхватит рекламу нормально.
+    final playerActive = isPlayerActive?.call() ?? true;
+    if (!playerActive) {
+      debugPrint(
+        '[CommercialService] Player is paused — commercial check skipped entirely',
+      );
+      return;
+    }
+
     // ВАЖНО: Используем синхронизированное время (NTP) вместо локального времени телефона
     final now = _getSyncedTime(log: true);
     debugPrint(
@@ -583,14 +607,24 @@ class CommercialService extends ChangeNotifier {
       return;
     }
 
-    // Получаем актуальные данные с сервера
+    // Получаем актуальные данные с сервера, но не чаще раза в 3 минуты —
+    // расписание меняется редко, тик идёт каждую минуту для точного попадания.
     if (_authCode != null) {
-      await _updateCommercialsFromServer(_authCode!);
-      // Обновляем локальные пути после обновления с сервера
-      await _updateLocalPaths();
+      final last = _lastCommercialsFetchedAt;
+      final shouldFetch = last == null ||
+          now.difference(last).inMinutes >= _commercialsFetchGuardMinutes;
+      if (shouldFetch) {
+        await _updateCommercialsFromServer(_authCode!);
+        await _updateLocalPaths();
+        _lastCommercialsFetchedAt = now;
+      } else {
+        debugPrint(
+          '[CommercialService] commercials fetch skipped — last fetched '
+          '${now.difference(last).inMinutes}m ago (${_commercialsFetchGuardMinutes}m guard)',
+        );
+      }
     } else {
       debugPrint('[CommercialService] No auth code, using cached commercials');
-      // Если нет кода авторизации, прекращаем проверку
       debugPrint(
         '[CommercialService] Auth code is null, stopping commercial checks',
       );
@@ -752,18 +786,27 @@ class CommercialService extends ChangeNotifier {
           '[CommercialService] Playing commercial block (${_commercialQueue.length} items): $blockName, tracks=${allTracks.length}',
         );
 
-        // Запускаем единый блок рекламы без промежуточного возврата к музыке
-        await onCommercialShouldPlay?.call(allTracks, blockName);
+        // Запускаем единый блок рекламы без промежуточного возврата к музыке.
+        // Callback возвращает true только если реклама реально проигралась.
+        final played = await onCommercialShouldPlay?.call(allTracks, blockName) ?? false;
 
-        // Фиксируем время проигрывания для всех коммерсий из блока
-        final playedAt = _getSyncedTime();
-        for (final commercial in _commercialQueue) {
-          _lastPlayTime[commercial.name] = playedAt;
-        debugPrint(
-          '[CommercialService] Saved play time for "${commercial.name}": ${_lastPlayTime[commercial.name]}',
-        );
+        if (played) {
+          // Фиксируем время проигрывания только при реальном успехе.
+          // Иначе пропуск (пауза/navigation) ложно блокировал бы повторные
+          // попытки до истечения period — реклама не сыграла бы никогда.
+          final playedAt = _getSyncedTime();
+          for (final commercial in _commercialQueue) {
+            _lastPlayTime[commercial.name] = playedAt;
+            debugPrint(
+              '[CommercialService] Saved play time for "${commercial.name}": ${_lastPlayTime[commercial.name]}',
+            );
+          }
+          await _saveLastPlayTimes();
+        } else {
+          debugPrint(
+            '[CommercialService] Commercial block not played — lastPlayTime NOT saved, will retry next tick',
+          );
         }
-        await _saveLastPlayTimes();
       }
     } catch (e) {
       debugPrint('[CommercialService] Error processing commercial queue: $e');

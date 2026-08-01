@@ -32,6 +32,13 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
   AppScreen _currentScreen = AppScreen.splash;
   AppScreen get currentScreen => _currentScreen;
 
+  // Экран "Подготовка плейлиста" (прогресс докачки первых треков) должен
+  // показываться ТОЛЬКО на самом первом входе (код введён заново, кеша ещё
+  // нет вообще). На рестарте с уже тёплым кэшем — сразу на плеер, даже если
+  // докачка части треков ещё продолжается в фоне; сплэш уже покрывает
+  // ожидание при слабом интернете, а этот экран только зависал.
+  bool _isFreshLogin = false;
+
   // ── Auth state (delegated to AuthManager) ──
   late final AuthManager _authManager;
   String? get _authCode => _authManager.authCode;
@@ -52,7 +59,6 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
   bool get _isSkeletonLoading => _loadingState.isSkeletonLoading;
   set _isSkeletonLoading(bool v) => _loadingState.isSkeletonLoading = v;
   bool _isPlaylistSwitching = false;
-  bool _isRefreshingPlaylists = false;
   bool _isMegaPlaylistRefreshing = false;
   bool _isAddingToBlacklist = false;
   bool _isOfflineNoTracks = false;
@@ -224,12 +230,23 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     // Устанавливаем callback для уведомления об изменении трека (включая рекламу)
     _scheduleService.audioService.onTrackChanged = () {
       debugPrint('[AppProvider] Track changed, notifying listeners');
-      // Сбрасываем этапы загрузки при переключении треков (не при начальной загрузке)
-      if (_currentLoadingStage != LoadingStage.none &&
-          _currentScreen == AppScreen.player) {
+      // Сбрасываем промежуточный loading-stage (например "playlistSwitching")
+      // при переключении треков. ВАЖНО: НЕ трогаем isLoadingFirstTracks здесь —
+      // _currentScreen уже равен AppScreen.player ВО ВРЕМЯ самой первой закачки
+      // (экран "Подготовка плейлиста" — это тело player-скрина), поэтому этот
+      // callback раньше гасил экран загрузки по первому же onTrackChanged от
+      // движка (когда setPlaylist() выставляет первый трек), ещё до реальной
+      // готовности — отсюда баг "звук уже играет, а экран подготовки висит".
+      // isLoadingFirstTracks гасится только _waitForFirstTracks()/
+      // onPlaylistReadyWithTwoTracks, когда треков реально достаточно.
+      if (_currentLoadingStage != LoadingStage.none) {
         _currentLoadingStage = LoadingStage.none;
-        _isLoadingFirstTracks = false;
       }
+
+      // Периодический пинг current_song + channel status на каждую смену
+      // трека — самовосстанавливающийся, чтобы разовый сетевой сбой не
+      // оставлял точку "оффлайн" навсегда (см. ScheduleService.notifyCurrentTrackChanged).
+      _scheduleService.notifyCurrentTrackChanged();
 
       notifyListeners();
     };
@@ -315,6 +332,13 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    // ВАЖНО для диагностики: логируем ЛЮБОЙ переход состояния, не только
+    // resumed. AppLifecycleState.detached — это тот самый сигнал, который
+    // Flutter шлёт прямо перед разрушением engine/окна (закрытие окна,
+    // завершение сессии Windows, WM_QUERYENDSESSION) — если плеер "сам
+    // закрывается" без единой ошибки в логе, эта строка — первое, что
+    // отличит управляемое закрытие ОС от тихого нативного краша.
+    debugPrint('[AppProvider] AppLifecycleState changed: $state');
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       _backgroundedAt = DateTime.now();
@@ -335,16 +359,16 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     // Пересборка движка не нужна, это только мешает воспроизведению.
     if (backgroundSec < 15) {
       debugPrint('[AppProvider] System resumed after ${backgroundSec}s — skipping engine recovery (brief)');
-      _scheduleService.syncNtpTime().catchError(
-        (e) => debugPrint('[AppProvider] NTP re-sync after resume failed: $e'),
+      _scheduleService.refreshServerTime().catchError(
+        (e) => debugPrint('[AppProvider] Time re-sync after resume failed: $e'),
       );
       return;
     }
 
     debugPrint('[AppProvider] System resumed after ${backgroundSec}s — recovering player');
     _scheduleService.audioService.recoverAfterSystemResume();
-    _scheduleService.syncNtpTime().catchError(
-      (e) => debugPrint('[AppProvider] NTP re-sync after resume failed: $e'),
+    _scheduleService.refreshServerTime().catchError(
+      (e) => debugPrint('[AppProvider] Time re-sync after resume failed: $e'),
     );
   }
 
@@ -431,8 +455,17 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
     }
 
-    // Обновляем текущий плейлист
-    _currentPlaylist = newActivePlaylist;
+    // Обновляем текущий плейлист — но только если реально есть активный по
+    // расписанию плейлист. Раньше это было безусловное присваивание, которое
+    // затирало _currentPlaylist в null всякий раз, когда currentActivePlaylist
+    // ещё не определён (типично в офлайне) — даже если реально уже играет
+    // валидный Mega Playlist, выставленный в _selectAndSetupPlaylist(). Из-за
+    // этого CurrentTrackInfo видел currentPlaylist=null и не показывал ни
+    // обложку, ни название трека, пока расписание не подтягивалось с сервера.
+    _currentPlaylist = resolveCurrentPlaylist(
+      current: _currentPlaylist,
+      newActive: newActivePlaylist,
+    );
 
     // Уведомляем Completer-ы об изменении состояния (event-driven ожидание)
     _notifyCompletors(megaPlaylistTracks: megaPlaylistTracks);
@@ -598,7 +631,6 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
   bool get isApiLoading => _loadingState.isApiLoading;
   bool get isPlaylistLoading => _isSkeletonLoading;
   bool get isPlaylistSwitching => _isPlaylistSwitching;
-  bool get isRefreshingPlaylists => _isRefreshingPlaylists;
   bool get isMegaPlaylistRefreshing => _isMegaPlaylistRefreshing;
   bool get isAuthenticated => _isAuthorized;
   String? get authCode => _authCode;
@@ -774,18 +806,9 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     _isInitialLoading = true;
     notifyListeners();
 
-    // 2. Синхронизируем NTP
-    try {
-      await _scheduleService.syncNtpTime().timeout(
-        const Duration(seconds: 10),
-        onTimeout: () {
-          throw TimeoutException('NTP sync timeout', const Duration(seconds: 10));
-        },
-      );
-    } catch (e) {
-      debugPrint('[AppProvider] NTP sync failed: $e, using device time');
-    }
-    debugPrint('[AppProvider] NTP done, reading prefs...');
+    // Время синхронизируется автоматически через заголовок Date на первом же
+    // HTTP-ответе после авторизации (см. ScheduleService._onServerDateReceived)
+    // — до этого момента (только auth-экран) точное время нигде не нужно.
 
     // 4. Проверяем сохранённый код и токен.
     // Используем предзагруженный экземпляр (set by main() pre-warm) чтобы не
@@ -827,12 +850,6 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     _pointName = prefs.getString('point_name');
     _orgAddress = prefs.getString('org_address');
 
-    // Autostart: читаем кешированное значение из prefs — без вызова schtasks/reg при каждом старте.
-    // schtasks на слабом железе (Atom+eMMC) вызывает дедлок если запускается параллельно.
-    // Реальная проверка делается лениво при открытии настроек через refreshAutostartState().
-    if (Platform.isWindows) {
-      _autostartEnabled = prefs.getBool('autostart_enabled') ?? false;
-    }
     if (Platform.isAndroid) {
       await _loadAndroidAutostart();
     }
@@ -950,6 +967,8 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
 
       debugPrint('[AppProvider] INIT STEP 1: staying on ${isSavedCode ? "splash" : "auth"} screen during network init');
 
+      _isFreshLogin = !isSavedCode;
+
       // STEP 2: инициализация ScheduleService
       debugPrint('[AppProvider] INIT STEP 2: ScheduleService.initialize() START');
       final success = await _scheduleService.initialize(
@@ -1036,10 +1055,6 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
         debugPrint('[AppProvider] INIT STEP 7: skipping autostart');
       }
 
-      if (Platform.isWindows) {
-        unawaited(fixAutostartPathIfNeeded().then((_) => refreshAutostartState()));
-      }
-
       // Обновляем счётчики скачанных треков по фактическому состоянию диска,
       // чтобы экран плейлистов сразу показывал настоящие данные.
       unawaited(_scheduleService.refreshAllPlaylistsCacheStatus());
@@ -1096,10 +1111,28 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _setupPlayerAfterAuth() async {
     debugPrint('[AppProvider] SETUP A: _setupPlayerAfterAuth started');
 
+    // ВАЖНО (Windows): в офлайн-сценарии треки уже в кеше — весь путь ниже
+    // резолвится через await на уже готовых Future (microtasks), которые НЕ
+    // отдают поток нативному message loop Windows. В онлайн-сценарии те же
+    // await упираются в реальный сетевой I/O, который сам по себе отдаёт
+    // поток на время ожидания. Из-за этой асимметрии офлайн-путь мог не
+    // давать Windows шанс отрисовать/спамповать сообщения достаточно долго,
+    // чтобы окно "зависало" на последнем кадре (лечится только ручным
+    // resize/minimize) — хотя Dart-состояние (isLoadingFirstTracks и т.д.)
+    // всё это время уже корректно. Явный yield здесь даёт движку и Windows
+    // шанс отрисовать кадр/спампить очередь ДО тяжёлой синхронной серии.
+    await Future.delayed(Duration.zero);
+
     // 1. Выбираем и настраиваем плейлист (мега-плейлист)
     debugPrint('[AppProvider] SETUP A1: _selectAndSetupPlaylist() START');
     await _selectAndSetupPlaylist();
     debugPrint('[AppProvider] SETUP A1: _selectAndSetupPlaylist() DONE, isLoadingFirstTracks=$_isLoadingFirstTracks, stage=$_currentLoadingStage, megaTracks=${_scheduleService.megaPlaylistTracks.length}');
+
+    // Второй yield: _selectAndSetupPlaylist() САМА содержит основную тяжёлую
+    // синхронную серию для офлайн-кейса (сборка мега-плейлиста из кэша,
+    // сопоставление путей файлов) — даём Windows шанс отрисовать кадр сразу
+    // после неё, а не только в начале функции.
+    await Future.delayed(Duration.zero);
 
     // Если нет активных плейлистов — завершаем (плеер покажет "нет активных плейлистов")
     if (_hasEmptyPlaylists || _hasNoActivePlaylists) {
@@ -1111,6 +1144,19 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     debugPrint('[AppProvider] SETUP A2: _waitForFirstTracks() START, isLoadingFirstTracks=$_isLoadingFirstTracks');
     await _waitForFirstTracks();
     debugPrint('[AppProvider] SETUP A2: _waitForFirstTracks() DONE');
+
+    // ВАЖНО: гасим экран "Подготовка плейлиста" СРАЗУ здесь, а не в конце
+    // функции (после блока 2b). _waitForFirstTracks() уже определился с
+    // исходом (треки готовы ИЛИ подтверждённый офлайн-стоп) — дальнейший
+    // setPlaylist() в 2b может незаметно запустить звук (движок стартует
+    // воспроизведение как часть инициализации), а track-init ниже может
+    // занять время. Раньше isLoadingFirstTracks гасился только в самом
+    // конце (после этих шагов), из-за чего на офлайн-рестарте пользователь
+    // слышал музыку при всё ещё видимом экране "Подготовка плейлиста" —
+    // setPlaylist() успевал стартовать звук раньше, чем этот флаг сбрасывался.
+    _currentLoadingStage = LoadingStage.mixingTracks;
+    _isLoadingFirstTracks = false;
+    notifyListeners();
 
     // 2b. Если мега-плейлист стал непустым в фоне (треки скачались), но setPlaylist()
     // ещё не вызывался (currentTrack == null) — инициализируем плеер сейчас.
@@ -1140,10 +1186,7 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     // 3. "Подготавливаем плеер" — ждём инициализации трека в аудио-движке
-    debugPrint('[AppProvider] SETUP A3: stage=mixingTracks, waiting for track init...');
-    _currentLoadingStage = LoadingStage.mixingTracks;
-    _isLoadingFirstTracks = false;
-    notifyListeners();
+    debugPrint('[AppProvider] SETUP A3: waiting for track init...');
 
     await _waitForTrackInitialization();
     debugPrint('[AppProvider] SETUP A3: track init DONE, currentTrack=${_scheduleService.audioService.currentTrack?.id}');
@@ -1160,6 +1203,10 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     _isOfflineNoTracks = false;
     _isRetryingSetup = true;
     _isLoadingFirstTracks = true;
+    // Ручной повтор после "нет кэша вообще" — показываем прогресс так же,
+    // как на первом входе (иначе _selectAndSetupPlaylist сразу сбросит флаг
+    // обратно, считая это рестартом с гейтом на _isFreshLogin).
+    _isFreshLogin = true;
     _firstTracksDownloaded = 0;
     _firstTracksTotal = _scheduleService.minTracksBeforePlay;
     notifyListeners();
@@ -1179,10 +1226,79 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  /// Ждёт скачивания первых N треков без polling-цикла.
-  /// Завершается по событию из _notifyCompletors() который вызывается
-  /// каждый раз когда ScheduleService сообщает об изменении состояния.
-  /// Нет фиксированного таймаута — ждёт ровно столько сколько нужно на конкретном ПК.
+  /// Watchdog-интервал для _waitForFirstTracks(): если событие из
+  /// _notifyCompletors() потерялось (race), перепроверяем реальное
+  /// состояние напрямую не реже этого периода — вместо того чтобы
+  /// зависнуть навсегда без ручного перезапуска.
+  static const _waitForFirstTracksWatchdogInterval = Duration(seconds: 15);
+
+  /// Итог одной итерации watchdog-цикла _waitForFirstTracks().
+  /// Публичный (без "_") и @visibleForTesting — используется в
+  /// test/providers/wait_for_first_tracks_decision_test.dart, чтобы
+  /// проверить логику цикла без поднятия AppProvider/ScheduleService
+  /// (у ScheduleService нативная аудио-зависимость, непригодная для юнит-тестов).
+  @visibleForTesting
+  static bool evaluateWaitForFirstTracksReady({
+    required int downloaded,
+    required int target,
+  }) =>
+      downloaded >= target;
+
+  /// true если по [isPreloading]/[isDownloading] закачка реально остановилась
+  /// (значит трек не хватает не потому что "ещё качаем", а потому что делать
+  /// нечего — офлайн или нет активных плейлистов).
+  @visibleForTesting
+  static bool evaluateWaitForFirstTracksStalled({
+    required bool isPreloading,
+    required bool isDownloading,
+  }) =>
+      !isPreloading && !isDownloading;
+
+  /// На рестарте с пустым мега-плейлистом помечает офлайн-фоллбек ТОЛЬКО
+  /// если закачка реально остановилась (см. evaluateWaitForFirstTracksStalled).
+  /// Пустой мега-плейлист сам по себе ничего не значит — он может быть просто
+  /// временно не пересобран, пока докачка идёт полным ходом при живом интернете.
+  void _markOfflineIfTrulyStalled() {
+    if (_scheduleService.megaPlaylistTracks.isNotEmpty) return;
+    if (!evaluateWaitForFirstTracksStalled(
+      isPreloading: _scheduleService.isPreloading,
+      isDownloading: _scheduleService.isDownloading,
+    )) {
+      return;
+    }
+    _isOfflineNoTracks = true;
+  }
+
+  /// Экран "Подготовка плейлиста" (прогресс докачки) должен показываться
+  /// ТОЛЬКО на первом входе — на рестарте с уже тёплым кэшем идём сразу на
+  /// плеер, даже если часть треков ещё докачивается в фоне (см. _isFreshLogin).
+  @visibleForTesting
+  static bool shouldShowDownloadingScreen({
+    required bool isFreshLogin,
+    required int downloaded,
+    required int total,
+  }) =>
+      isFreshLogin && downloaded < total;
+
+  /// Обновляет currentPlaylist ТОЛЬКО когда реально есть активный по
+  /// расписанию плейлист. Раньше это было безусловное присваивание —
+  /// затирало валидный Mega Playlist (выставленный в _selectAndSetupPlaylist)
+  /// в null всякий раз, когда currentActivePlaylist ещё не определён (типично
+  /// в офлайне), из-за чего пропадала обложка/название трека в UI.
+  @visibleForTesting
+  static Playlist? resolveCurrentPlaylist({
+    required Playlist? current,
+    required Playlist? newActive,
+  }) =>
+      newActive ?? current;
+
+  /// Ждёт скачивания первых N треков. Основной путь — событие из
+  /// _notifyCompletors(), вызываемое при любом изменении состояния
+  /// ScheduleService, без искусственного обрыва (медленный, но живой
+  /// интернет ждём сколько нужно — currentActivity проверяется явно).
+  /// Подстраховка: если это конкретное событие ни разу не пришло (race),
+  /// каждые [_waitForFirstTracksWatchdogInterval] перепроверяем состояние
+  /// напрямую, а не полагаемся только на уведомление.
   Future<void> _waitForFirstTracks() async {
     // Fast-path: флаг уже сброшен (треки были в кеше, нет нужды ждать)
     if (!_isLoadingFirstTracks) {
@@ -1190,23 +1306,62 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
 
-    // Fast-path: мега-плейлист уже содержит достаточно треков
-    final target = _scheduleService.minTracksBeforePlay;
-    _firstTracksTotal = target;
-    _firstTracksDownloaded = _countDownloadedTracks().clamp(0, target);
-    if (_firstTracksDownloaded >= target) {
-      debugPrint('[AppProvider] WAIT-TRACKS: треки уже готовы ($_firstTracksDownloaded/$target), пропускаем');
+    if (_scheduleService.audioService.currentTrack != null) {
+      debugPrint('[AppProvider] WAIT-TRACKS: currentTrack already initialized, clearing loading state');
+      _isLoadingFirstTracks = false;
+      _currentLoadingStage = LoadingStage.none;
+      notifyListeners();
       return;
     }
 
-    debugPrint('[AppProvider] WAIT-TRACKS: ждём $_firstTracksDownloaded/$target треков (event-driven, без таймера)...');
+    while (true) {
+      // Внешняя отмена (onPlaylistReadyWithTwoTracks сбросил флаг)
+      if (!_isLoadingFirstTracks) {
+        debugPrint('[AppProvider] WAIT-TRACKS: флаг сброшен извне, выходим');
+        return;
+      }
 
-    _tracksReadyCompleter = Completer<void>();
-    try {
-      await _tracksReadyCompleter!.future;
-      debugPrint('[AppProvider] WAIT-TRACKS: завершено (offline=$_isOfflineNoTracks, downloaded=$_firstTracksDownloaded/$_firstTracksTotal)');
-    } finally {
-      _tracksReadyCompleter = null;
+      final target = _scheduleService.minTracksBeforePlay;
+      _firstTracksTotal = target;
+      _firstTracksDownloaded = _countDownloadedTracks().clamp(0, target);
+      if (evaluateWaitForFirstTracksReady(
+        downloaded: _firstTracksDownloaded,
+        target: target,
+      )) {
+        debugPrint('[AppProvider] WAIT-TRACKS: треки готовы ($_firstTracksDownloaded/$target)');
+        return;
+      }
+
+      if (evaluateWaitForFirstTracksStalled(
+        isPreloading: _scheduleService.isPreloading,
+        isDownloading: _scheduleService.isDownloading,
+      )) {
+        // Активности нет, треков не хватает — офлайн или нет активных плейлистов
+        _isOfflineNoTracks = _scheduleService.megaPlaylistTracks.isEmpty;
+        debugPrint(
+          '[AppProvider] WAIT-TRACKS: активности нет ($_firstTracksDownloaded/$target) → offline=$_isOfflineNoTracks',
+        );
+        return;
+      }
+
+      debugPrint(
+        '[AppProvider] WAIT-TRACKS: ждём $_firstTracksDownloaded/$target треков '
+        '(watchdog ${_waitForFirstTracksWatchdogInterval.inSeconds}s, закачка активна)...',
+      );
+
+      _tracksReadyCompleter = Completer<void>();
+      try {
+        await _tracksReadyCompleter!.future.timeout(
+          _waitForFirstTracksWatchdogInterval,
+          onTimeout: () {
+            debugPrint('[AppProvider] WAIT-TRACKS: watchdog-тик — перепроверяю состояние напрямую');
+          },
+        );
+      } finally {
+        _tracksReadyCompleter = null;
+      }
+      // Цикл: следующая итерация перепроверит реальное состояние заново —
+      // не важно, пришло ли настоящее событие или сработал watchdog.
     }
   }
 
@@ -1475,6 +1630,14 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
           );
           debugPrint('[AppProvider] SELECT-PLAYLIST: setPlaylist() DONE, currentTrack=${_scheduleService.audioService.currentTrack?.id}');
 
+          if (_scheduleService.audioService.currentTrack != null && _isLoadingFirstTracks) {
+            debugPrint('[AppProvider] SELECT-PLAYLIST: currentTrack initialized from cache, clearing loading state');
+            _isLoadingFirstTracks = false;
+            _currentLoadingStage = LoadingStage.none;
+            _firstTracksDownloaded = _firstTracksTotal;
+            notifyListeners();
+          }
+
           // ВАЖНО: НЕ запускаем прогрессивную загрузку при инициализации
           // Это будет сделано автоматически через callback onPlaylistReadyWithTwoTracks
           // ВАЖНО: НЕ запускаем плеер здесь - это будет сделано в onPlaylistReadyWithTwoTracks
@@ -1545,20 +1708,35 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
               // Ждем инициализации трека в плеере
               await _waitForTrackInitialization();
             } else {
-              // Треки не нашлись даже после пересоздания — показываем прогресс скачивания
+              // Треки не нашлись даже после пересоздания — показываем прогресс
+              // скачивания, но только на первом входе (см. _isFreshLogin)
               _firstTracksDownloaded = totalDownloadedTracks.clamp(0, _firstTracksTotal);
-              _isLoadingFirstTracks = _firstTracksDownloaded < _firstTracksTotal;
+              _isLoadingFirstTracks = shouldShowDownloadingScreen(
+                isFreshLogin: _isFreshLogin,
+                downloaded: _firstTracksDownloaded,
+                total: _firstTracksTotal,
+              );
               if (_isLoadingFirstTracks) {
                 _currentLoadingStage = LoadingStage.downloadingTracks;
+              } else if (!_isFreshLogin) {
+                _markOfflineIfTrulyStalled();
               }
               notifyListeners();
             }
           } else {
-            // Треков нет в кеше — показываем экран скачивания
+            // Треков нет в кеше — показываем экран скачивания, но только на
+            // первом входе; на рестарте сразу переходим на плеер, докачка
+            // продолжится в фоне (см. _isFreshLogin)
             _firstTracksDownloaded = totalDownloadedTracks.clamp(0, _firstTracksTotal);
-            _isLoadingFirstTracks = _firstTracksDownloaded < _firstTracksTotal;
+            _isLoadingFirstTracks = shouldShowDownloadingScreen(
+              isFreshLogin: _isFreshLogin,
+              downloaded: _firstTracksDownloaded,
+              total: _firstTracksTotal,
+            );
             if (_isLoadingFirstTracks) {
               _currentLoadingStage = LoadingStage.downloadingTracks;
+            } else if (!_isFreshLogin) {
+              _markOfflineIfTrulyStalled();
             }
             notifyListeners();
           }
@@ -1627,20 +1805,6 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  // ===== АВТОЗАПУСК (только Windows, через Task Scheduler с задержкой) =====
-
-  // Task Scheduler: задержка 60с даёт Windows время полностью загрузиться.
-  // На слабом железе (Atom, eMMC) без задержки реестр/аудио ещё не готовы.
-  static const _taskName = 'SoundService';
-  static const _startupDelaySec = 60; // ISO 8601: PT60S
-
-  // Обратная совместимость: старый ключ реестра (для миграции старых установок)
-  static const _regRunKey =
-      r'HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run';
-  static const _regValueName = 'Sound Service';
-
-  bool _autostartEnabled = false;
-
   // ── Cache size ──────────────────────────────────────────────────────────
   int _cacheSizeBytes = 0;
   int get cacheSizeBytes => _cacheSizeBytes;
@@ -1652,180 +1816,12 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       notifyListeners();
     }
   }
-  bool get autostartEnabled => _autostartEnabled;
 
-  /// Проверяет, включён ли автозапуск (читает реестр напрямую).
-  static const _regTimeout = Duration(seconds: 5);
-
-  /// Реальная проверка наличия задачи — вызывается лениво из Settings, не при старте.
-  Future<bool> isAutostartEnabled() async {
-    if (!Platform.isWindows) return false;
-    try {
-      final task = await Process.run(
-        'schtasks', ['/query', '/tn', _taskName],
-      ).timeout(_regTimeout);
-      if (task.exitCode == 0) return true;
-      // Обратная совместимость: старый ключ реестра
-      final reg = await Process.run(
-        'reg', ['query', _regRunKey, '/v', _regValueName],
-      ).timeout(_regTimeout);
-      return reg.exitCode == 0;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  /// Обновляет _autostartEnabled через реальную проверку (для Settings-экрана).
-  Future<void> refreshAutostartState() async {
-    if (!Platform.isWindows) return;
-    final enabled = await isAutostartEnabled();
-    if (_autostartEnabled != enabled) {
-      _autostartEnabled = enabled;
-      // Синхронизируем кеш
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool('autostart_enabled', enabled);
-      notifyListeners();
-    }
-  }
-
-  /// Создаёт задачу Task Scheduler; при ошибке прав — fallback на HKCU registry.
-  Future<bool> enableAutostart() async {
-    if (!Platform.isWindows) return false;
-    // Оптимистичное обновление — свитч реагирует мгновенно
-    _autostartEnabled = true;
-    notifyListeners();
-    try {
-      final exePath = Platform.resolvedExecutable;
-      final result = await Process.run('schtasks', [
-        '/create',
-        '/tn', _taskName,
-        '/tr', '"$exePath"',
-        '/sc', 'onlogon',
-        '/delay', '${(_startupDelaySec ~/ 60).toString().padLeft(4, '0')}:${(_startupDelaySec % 60).toString().padLeft(2, '0')}',
-        '/f',
-      ]).timeout(const Duration(seconds: 10));
-
-      debugPrint('[AppProvider] enableAutostart exit=${result.exitCode}');
-      if (result.stderr.toString().trim().isNotEmpty) {
-        debugPrint('[AppProvider] enableAutostart stderr: ${result.stderr}');
-      }
-
-      if (result.exitCode == 0) {
-        // Убираем ограничение «не запускать на батарее» — важно для ноутбуков
-        await Process.run('powershell', [
-          '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command',
-          r'$t = Get-ScheduledTask -TaskName SoundService -ErrorAction SilentlyContinue; '
-          r'if ($t) { $t.Settings.DisallowStartIfOnBatteries = $false; '
-          r'$t.Settings.StopIfGoingOnBatteries = $false; Set-ScheduledTask -InputObject $t }',
-        ]).timeout(const Duration(seconds: 10))
-            .catchError((_) => ProcessResult(0, 1, '', ''));
-
-        // Удаляем старый ключ реестра если остался
-        await Process.run(
-          'reg', ['delete', _regRunKey, '/v', _regValueName, '/f'],
-        ).timeout(_regTimeout).catchError((_) => ProcessResult(0, 1, '', ''));
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.setBool('autostart_enabled', true);
-        return true;
-      }
-
-      // schtasks недоступен (нет прав) — fallback на HKCU registry
-      debugPrint('[AppProvider] enableAutostart: schtasks failed, using registry fallback');
-      final regResult = await Process.run(
-        'reg', ['add', _regRunKey, '/v', _regValueName, '/t', 'REG_SZ', '/d', exePath, '/f'],
-      ).timeout(_regTimeout);
-      debugPrint('[AppProvider] enableAutostart reg exit=${regResult.exitCode}');
-      if (regResult.exitCode == 0) {
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.setBool('autostart_enabled', true);
-        return true;
-      }
-
-      _autostartEnabled = false;
-      notifyListeners();
-      return false;
-    } catch (e) {
-      debugPrint('[AppProvider] enableAutostart error: $e');
-      _autostartEnabled = false;
-      notifyListeners();
-      return false;
-    }
-  }
-
-  /// Удаляет задачу Task Scheduler и ключ реестра; проверяет реальное состояние.
-  Future<bool> disableAutostart() async {
-    if (!Platform.isWindows) return false;
-    // Оптимистичное обновление — свитч реагирует мгновенно
-    _autostartEnabled = false;
-    notifyListeners();
-    try {
-      final result = await Process.run(
-        'schtasks', ['/delete', '/tn', _taskName, '/f'],
-      ).timeout(_regTimeout);
-      debugPrint('[AppProvider] disableAutostart schtasks exit=${result.exitCode}');
-    } catch (e) {
-      debugPrint('[AppProvider] disableAutostart schtasks error: $e');
-    }
-    try {
-      await Process.run(
-        'reg', ['delete', _regRunKey, '/v', _regValueName, '/f'],
-      ).timeout(_regTimeout);
-    } catch (_) {}
-    // Проверяем реальное состояние — не полагаемся на exitCode schtasks,
-    // т.к. задача могла не существовать (только реестр) или задача была
-    // создана под другим пользователем.
-    final stillEnabled = await isAutostartEnabled();
-    if (stillEnabled) {
-      _autostartEnabled = true;
-      notifyListeners();
-      return false;
-    }
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('autostart_enabled', false);
-    return true;
-  }
-
-  /// Больше не вызывается при старте — только из Settings после инициализации.
-  Future<void> fixAutostartPathIfNeeded() async {
-    if (!Platform.isWindows) return;
-    try {
-      final exePath = Platform.resolvedExecutable;
-      final taskQuery = await Process.run(
-        'schtasks', ['/query', '/tn', _taskName, '/fo', 'LIST', '/v'],
-      ).timeout(_regTimeout);
-      if (taskQuery.exitCode == 0) {
-        if (!taskQuery.stdout.toString().contains(exePath)) {
-          debugPrint('[AppProvider] Task path outdated, updating...');
-          await enableAutostart();
-        }
-        return;
-      }
-      // Нет задачи — проверяем старый реестр и мигрируем
-      final regQuery = await Process.run(
-        'reg', ['query', _regRunKey, '/v', _regValueName],
-      ).timeout(_regTimeout);
-      if (regQuery.exitCode == 0) {
-        debugPrint('[AppProvider] Migrating autostart: registry → Task Scheduler');
-        await enableAutostart();
-      }
-    } catch (_) {}
-  }
-
-  /// Нужно ли показать диалог автозапуска (один раз при первом запуске).
-  Future<bool> shouldAskAboutAutostart() async {
-    if (!Platform.isWindows) return false;
-    final prefs = await SharedPreferences.getInstance();
-    // Если уже спрашивали (в т.ч. старый ключ desktop_shortcut_asked) — не спрашиваем
-    if (prefs.getBool('autostart_asked') == true) return false;
-    if (prefs.getBool('desktop_shortcut_asked') == true) return false;
-    return true;
-  }
-
-  /// Сохранить что вопрос про автозапуск уже задавался.
-  Future<void> markAutostartAsked() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('autostart_asked', true);
-  }
+  // Автозапуск на Windows прописывается установщиком в HKLM\Run
+  // (см. installer.iss [Registry]). В рантайме плеер ничего не делает —
+  // не пишет в реестр, не дёргает schtasks. Это убирает зависимость от
+  // прав текущего пользователя и от COM-инициализации schtasks на слабом
+  // железе (раньше были дедлоки на Atom+eMMC).
 
   // ===== АВТОЗАПУСК (Android) =====
 
@@ -1905,261 +1901,6 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       debugPrint('[AppProvider] Error refreshing commercials: $e');
       _setError('Ошибка обновления рекламы: $e');
     }
-  }
-
-  // Обновление плейлистов
-  Future<void> refreshPlaylists() async {
-    if (!_isAuthorized || _isRefreshingPlaylists) return;
-
-    debugPrint('[AppProvider] ===== REFRESH PLAYLISTS STARTED =====');
-    debugPrint('[AppProvider] Current playlists count: ${_playlists.length}');
-
-    _isRefreshingPlaylists = true;
-    notifyListeners();
-
-    try {
-      debugPrint('[AppProvider] Starting playlist refresh...');
-
-      // Выполняем обновление без таймаута - ждем естественного завершения
-      await _performQuickRefresh();
-
-      debugPrint('[AppProvider] Refresh completed successfully');
-      debugPrint('[AppProvider] Final playlists count: ${_playlists.length}');
-      debugPrint('[AppProvider] ===== REFRESH PLAYLISTS COMPLETED =====');
-    } catch (e) {
-      debugPrint('[AppProvider] Error during playlist refresh: $e');
-      debugPrint('[AppProvider] ===== REFRESH PLAYLISTS FAILED =====');
-
-      // Проверяем тип ошибки для более понятного сообщения
-      if (e.toString().contains('Ошибка сети') ||
-          e.toString().contains('Тайм-аут подключения') ||
-          e.toString().contains('connectionTimeout') ||
-          e.toString().contains('connectionError')) {
-        _setError('У вас слабое интернет соединение, не можем обновить данные');
-      } else {
-        _setError('Ошибка обновления: $e');
-      }
-    } finally {
-      // КРИТИЧЕСКИ ВАЖНО: Всегда сбрасываем флаг лоадера
-      _isRefreshingPlaylists = false;
-      debugPrint('[AppProvider] Refresh completed, hiding loader');
-      notifyListeners();
-    }
-  }
-
-  // Полное обновление данных плейлистов с ожиданием готовности аудио
-  Future<void> _performQuickRefresh() async {
-    final startTime = DateTime.now();
-    debugPrint(
-      '[AppProvider] _performQuickRefresh started at ${startTime.toIso8601String()}',
-    );
-
-    // Синхронизируем время перед обновлением плейлистов
-    try {
-      final ntpStart = DateTime.now();
-      await _scheduleService.syncNtpTime();
-      final ntpDuration = DateTime.now().difference(ntpStart);
-      debugPrint(
-        '[AppProvider] NTP sync completed in ${ntpDuration.inMilliseconds}ms',
-      );
-    } catch (e) {
-      debugPrint(
-        '[AppProvider] NTP sync failed, continuing with local time: $e',
-      );
-    }
-
-    // Сохраняем текущий плейлист для проверки
-    final currentPlaylistId = _currentPlaylist?.id;
-    final currentPlaylistName = _currentPlaylist?.name;
-
-    // Используем refreshData для обычного обновления
-    try {
-      final refreshStart = DateTime.now();
-      await _scheduleService.refreshData();
-      final refreshDuration = DateTime.now().difference(refreshStart);
-      debugPrint(
-        '[AppProvider] refreshData completed in ${refreshDuration.inMilliseconds}ms',
-      );
-      _playlists = _scheduleService.playlists;
-    } catch (e) {
-      debugPrint('[AppProvider] Error during refreshData: $e');
-      // Если обновление не удалось, пробрасываем ошибку вверх
-      rethrow;
-    }
-
-    debugPrint(
-      '[AppProvider] Loaded ${_playlists.length} playlists after refresh',
-    );
-
-    // Сбрасываем флаги пустых плейлистов и отсутствия активных, если плейлисты загружены
-    if (_playlists.isNotEmpty) {
-      _hasEmptyPlaylists = false;
-      _hasNoActivePlaylists = false;
-      debugPrint(
-        '[AppProvider] Reset empty playlists and no active playlists flags - playlists found',
-      );
-    }
-
-    // Логируем все плейлисты и их расписание для отладки
-    for (final playlist in _playlists) {
-      debugPrint('[AppProvider] Playlist: ${playlist.name}');
-      debugPrint('[AppProvider] - Start: ${playlist.startTime}');
-      debugPrint('[AppProvider] - End: ${playlist.endTime}');
-      debugPrint(
-        '[AppProvider] - Active now: ${playlist.isActiveAt(_scheduleService.getNowSynced())}',
-      );
-    }
-
-    // Определяем новый текущий плейлист
-    _updateCurrentPlaylistAfterRefresh(currentPlaylistId, currentPlaylistName);
-
-    debugPrint(
-      '[AppProvider] Playlists refreshed - current playlist: ${_currentPlaylist?.name ?? "None"}',
-    );
-
-    // СИНХРОННО обновляем аудиосервис и ждем готовности только если есть активный плейлист
-    if (_currentPlaylist != null && !_hasNoActivePlaylists) {
-      debugPrint(
-        '[AppProvider] Setting playlist in audio service: ${_currentPlaylist!.name}',
-      );
-      final audioStart = DateTime.now();
-      await _scheduleService.audioService.setPlaylist(_currentPlaylist!);
-
-      // Ждем пока аудио будет готово к воспроизведению
-      await _waitForAudioReady();
-      final audioDuration = DateTime.now().difference(audioStart);
-      debugPrint(
-        '[AppProvider] Audio service setup completed in ${audioDuration.inMilliseconds}ms',
-      );
-    } else if (_hasNoActivePlaylists) {
-      debugPrint(
-        '[AppProvider] No active playlist found, skipping audio service setup',
-      );
-    }
-
-    final totalDuration = DateTime.now().difference(startTime);
-    debugPrint(
-      '[AppProvider] _performQuickRefresh completed in ${totalDuration.inMilliseconds}ms',
-    );
-    notifyListeners();
-  }
-
-  // Обновление текущего плейлиста после обновления данных
-  void _updateCurrentPlaylistAfterRefresh(
-    int? currentPlaylistId,
-    String? currentPlaylistName,
-  ) {
-    // Проверяем, существует ли текущий плейлист после обновления
-    bool currentPlaylistExists = false;
-    Playlist? updatedCurrentPlaylist;
-    if (currentPlaylistId != null) {
-      updatedCurrentPlaylist = _playlists.firstWhere(
-        (playlist) => playlist.id == currentPlaylistId,
-        orElse: () => Playlist(
-          id: -1,
-          name: '',
-          startTime: '',
-          endTime: '',
-          days: [],
-          startDate: '',
-          endDate: '',
-          tracks: [],
-        ),
-      );
-      currentPlaylistExists = updatedCurrentPlaylist.id != -1;
-    }
-
-    if (!currentPlaylistExists && currentPlaylistId != null) {
-      debugPrint(
-        '[AppProvider] Current playlist "$currentPlaylistName" (ID: $currentPlaylistId) was removed, switching to active playlist',
-      );
-
-      // Текущий плейлист был удален, ищем активный по расписанию
-      final activePlaylist = getActivePlaylistForTime(
-        _scheduleService.getNowSynced(),
-      );
-      if (activePlaylist != null) {
-        debugPrint(
-          '[AppProvider] Switching to active playlist: ${activePlaylist.name}',
-        );
-        _currentPlaylist = activePlaylist;
-        // Переключение по расписанию // Автоматический выбор по расписанию
-      } else if (_playlists.isNotEmpty) {
-        // Если нет активного по расписанию, устанавливаем флаг
-        debugPrint(
-          '[AppProvider] No active playlist found after refresh, setting no active playlists flag',
-        );
-        _hasNoActivePlaylists = true;
-        _currentPlaylist = null;
-        // Переключение по расписанию
-      } else {
-        // Нет плейлистов вообще
-        debugPrint('[AppProvider] No playlists available after refresh');
-        _currentPlaylist = null;
-        // Переключение по расписанию
-      }
-    } else if (currentPlaylistExists && updatedCurrentPlaylist != null) {
-      debugPrint(
-        '[AppProvider] Current playlist "$currentPlaylistName" still exists, updating it with new data',
-      );
-
-      // Обновляем текущий плейлист с новыми данными
-      _currentPlaylist = updatedCurrentPlaylist;
-
-      debugPrint(
-        '[AppProvider] Updated current playlist with new data: ${updatedCurrentPlaylist.name}',
-      );
-    } else {
-      debugPrint('[AppProvider] No current playlist to check');
-    }
-  }
-
-  // Ожидание готовности аудио к воспроизведению
-  Future<void> _waitForAudioReady() async {
-    final audioService = _scheduleService.audioService;
-    final waitStart = DateTime.now();
-
-    // Проверяем, что есть треки для воспроизведения
-    if (audioService.currentShuffledTracks.isEmpty) {
-      debugPrint('[AppProvider] No tracks available, audio not ready');
-      return;
-    }
-
-    // Ждем пока первый трек будет загружен и готов к воспроизведению
-    int attempts = 0;
-    const maxAttempts = 30; // Максимум 3 секунды (30 * 100ms)
-
-    while (attempts < maxAttempts) {
-      // Проверяем состояние плеера
-      final playerState = audioService.playerState;
-      final hasCurrentTrack = audioService.currentTrack != null;
-
-      debugPrint(
-        '[AppProvider] Audio ready check $attempts/$maxAttempts: '
-        'playerState=${playerState.processingState}, '
-        'hasCurrentTrack=$hasCurrentTrack',
-      );
-
-      // Если трек загружен и готов к воспроизведению
-      if (hasCurrentTrack &&
-          (playerState.processingState == ProcessingState.ready ||
-              playerState.processingState == ProcessingState.completed)) {
-        final waitDuration = DateTime.now().difference(waitStart);
-        debugPrint(
-          '[AppProvider] Audio is ready for playback after ${waitDuration.inMilliseconds}ms',
-        );
-        return;
-      }
-
-      // Ждем 100ms перед следующей проверкой
-      await Future.delayed(const Duration(milliseconds: 100));
-      attempts++;
-    }
-
-    final waitDuration = DateTime.now().difference(waitStart);
-    debugPrint(
-      '[AppProvider] Audio ready timeout after $maxAttempts attempts (${waitDuration.inMilliseconds}ms)',
-    );
   }
 
   // Обновление текущего плейлиста

@@ -87,17 +87,20 @@ void main() {
       expect(result, contains(42));
     });
 
-    test('getCachedTrackIds includes empty dir; getCachedTrackIdToPath does NOT',
+    test('both getCachedTrackIds and getCachedTrackIdToPath exclude orphan dirs',
         () async {
-      // This is the exact root-cause of the "plays after 1 track" bug:
-      // old code used getCachedTrackIds which counts any directory.
+      // After the orphan-folder fix, getCachedTrackIds also validates that
+      // audio.mp3 exists — so both methods agree on what "cached" means.
+      // Before the fix the two methods disagreed: an orphan dir was a
+      // false-positive "cached" for getCachedTrackIds → it ended up in the
+      // mega-playlist and triggered redundant downloads on every play.
       await _makeTrackDir(7); // no audio.mp3
 
       final ids = await cache.getCachedTrackIds(cacheDir: tempDir);
       final paths = await cache.getCachedTrackIdToPath(cacheDir: tempDir);
 
-      expect(ids, contains(7),
-          reason: 'getCachedTrackIds includes directory-only entries');
+      expect(ids, isNot(contains(7)),
+          reason: 'getCachedTrackIds must also exclude orphan dirs');
       expect(paths, isNot(contains(7)),
           reason: 'getCachedTrackIdToPath excludes entries without audio.mp3');
     });

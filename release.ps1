@@ -1,4 +1,16 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
+# ============================================================
+#  SoundService — ПУБЛИЧНЫЙ РЕЛИЗ (бампает версию, коммитит, тегает,
+#  пушит в git, публикует GitHub Release с бинарниками)
+#  Запуск: .\release.ps1 -Version 1.4.16
+#
+#  ЭТО НЕОБРАТИМОЕ ПУБЛИЧНОЕ ДЕЙСТВИЕ — клиенты с автообновлением подхватят
+#  этот релиз. Перед запуском обязательно сначала протестируй локально
+#  через .\build_release.ps1 (тот НЕ трогает git и ничего никуда не публикует).
+#
+#  Готовые файлы — в dist\<версия>\ (тот же формат, что у build_release.ps1),
+#  плюс они же уходят как GitHub Release assets.
+# ============================================================
 param(
     [Parameter(Mandatory)]
     [ValidatePattern('^\d+\.\d+\.\d+$')]
@@ -22,9 +34,17 @@ $ErrorActionPreference = 'Stop'
 $Root      = $PSScriptRoot
 $Pubspec   = Join-Path $Root 'pubspec.yaml'
 $IssFile   = Join-Path $Root 'installer.iss'
-$IsccPath  = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
 $RepoOwner = 'ambrose-spellman'
 $RepoName  = 'Soundservice-MP3-player-for-Android'
+
+# Ищем ISCC.exe: обычная (admin) установка и per-user установка (ставится
+# сюда без прав администратора — см. project-dev-environment memory).
+$IsccCandidates = @(
+    'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+    'C:\Program Files\Inno Setup 6\ISCC.exe',
+    "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+)
+$IsccPath = $IsccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 
 # GitHub token — read from an untracked file (release.token), never hardcoded.
 # Copy release.token.example -> release.token and paste your PAT.
@@ -59,6 +79,44 @@ $pub = $pub -replace '(?m)^version:.*$', "version: $Version+$BuildNumber"
 Set-Content $Pubspec $pub -Encoding utf8 -NoNewline
 Write-Host "      version: $Version+$BuildNumber  OK" -ForegroundColor Green
 
+# github_token.dart из release-read.token — read-only токен, зашиваемый в
+# клиент для проверки обновлений (UpdateService). release-read.token лежит
+# вне git (см. .gitignore) — бэкапь его сама, тогда github_token.dart
+# переживёт любую переустановку/новую машину без "ой, а токена нет".
+Write-Host "[*] Updating github_token.dart from release-read.token..." -ForegroundColor Yellow
+$readTokenFile = Join-Path $Root 'release-read.token'
+if (Test-Path $readTokenFile) {
+    $readToken = (Get-Content $readTokenFile -Raw).Trim()
+    if ($readToken) {
+        $tokenDartContent = @"
+// GitHub Personal Access Token for the Releases API (private repo).
+//
+// This file is intentionally NOT tracked in git (see .gitignore).
+// Auto-regenerated from release-read.token by build_release.ps1/release.ps1
+// on every build — edit release-read.token, not this file directly.
+//
+// SECURITY: a token embedded in the client is still extractable from the
+// shipped APK/EXE. Keep it low-privilege (read-only on releases) and rotate
+// it if leaked.
+const githubToken =
+    '$readToken';
+"@
+        $enc = New-Object System.Text.UTF8Encoding($false)
+        [System.IO.File]::WriteAllText((Join-Path $Root 'lib\services\github_token.dart'), $tokenDartContent, $enc)
+        Write-Host "      github_token.dart updated  OK" -ForegroundColor Green
+    } else {
+        Write-Warning "release-read.token is empty — github_token.dart NOT updated"
+    }
+} else {
+    Write-Warning "release-read.token not found — client update-check may ship with a stale/missing token"
+}
+
+# Local copy of everything that goes into the release — same dist\<version>\
+# folder that build_release.ps1 (the local pre-prod build script) uses, so
+# there's always one place to look for "what did we actually ship".
+$outputDir = Join-Path $Root "dist\$Version"
+New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
+
 # Artifacts to upload to the GitHub release
 $artifacts = @()
 
@@ -83,19 +141,22 @@ if ($BuildWindows) {
     Write-Host "      Windows build  OK" -ForegroundColor Green
 
     Write-Host "[*] Building installer (Inno Setup)..." -ForegroundColor Yellow
-    if (-not (Test-Path $IsccPath)) { throw "ISCC.exe not found: $IsccPath" }
+    if (-not $IsccPath) { throw "ISCC.exe not found (checked: $($IsccCandidates -join ', ')). Install Inno Setup: https://jrsoftware.org/isdl.php" }
     & $IsccPath $IssFile
     if ($LASTEXITCODE -ne 0) { throw "ISCC failed (exit $LASTEXITCODE)" }
 
-    $outputDir = Join-Path $Root 'installer_output'
-    $exeFile   = Get-ChildItem $outputDir -Filter '*.exe' |
+    $innoOutputDir = Join-Path $Root 'installer_output'
+    $exeFile       = Get-ChildItem $innoOutputDir -Filter '*.exe' |
                  Sort-Object LastWriteTime -Descending |
                  Select-Object -First 1
-    if (-not $exeFile) { throw "Installer .exe not found in $outputDir" }
+    if (-not $exeFile) { throw "Installer .exe not found in $innoOutputDir" }
     Write-Host "      Installer: $($exeFile.Name)  OK" -ForegroundColor Green
 
-    # Keep only the latest 2 installers locally
-    $allExes = Get-ChildItem $outputDir -Filter '*.exe' | Sort-Object LastWriteTime -Descending
+    # Local record in dist\<version>\ — same folder build_release.ps1 uses
+    Copy-Item $exeFile.FullName (Join-Path $outputDir $exeFile.Name) -Force
+
+    # Keep only the latest 2 installers in installer_output\ (scratch dir)
+    $allExes = Get-ChildItem $innoOutputDir -Filter '*.exe' | Sort-Object LastWriteTime -Descending
     if ($allExes.Count -gt 2) {
         $allExes | Select-Object -Skip 2 | ForEach-Object {
             Remove-Item $_.FullName -Force
@@ -122,8 +183,9 @@ if ($BuildAndroid) {
     $apkSrc = Join-Path $Root 'build\app\outputs\flutter-apk\app-release.apk'
     if (-not (Test-Path $apkSrc)) { throw "APK not found: $apkSrc" }
 
-    # Versioned, descriptive name for the release asset
-    $apkDest = Join-Path $env:TEMP "SoundService_$Version.apk"
+    # Versioned, descriptive name for the release asset — lands directly in
+    # dist\<version>\ (not %TEMP%, which can get cleared before upload).
+    $apkDest = Join-Path $outputDir "SoundService_$Version.apk"
     Copy-Item $apkSrc $apkDest -Force
     Write-Host "      APK: SoundService_$Version.apk  OK" -ForegroundColor Green
 

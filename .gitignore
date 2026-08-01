@@ -44,7 +44,38 @@ app.*.map.json
 /android/app/profile
 /android/app/release
 
-# Secrets — GitHub token (untracked). NOTE: the old token is already in git
+# Secrets — GitHub tokens (untracked). NOTE: the old token is already in git
 # history and in previously shipped binaries — rotate it on GitHub.
+# release.token       = read+write, used by release.ps1 to publish releases.
+# release-read.token  = read-only, the single source of truth for the token
+#                       baked into the shipped client (github_token.dart) —
+#                       build_release.ps1/release.ps1 regenerate that file
+#                       from this one on every build, so it survives a
+#                       reinstall/new machine as long as this file is backed
+#                       up somewhere (password manager, etc).
 /release.token
+/release-read.token
 /lib/services/github_token.dart
+
+# Build output — build_release.ps1 (local pre-prod) and release.ps1 (public
+# release) both write finished artifacts to dist\<version>\; installer_output\
+# is Inno Setup's own scratch dir. Neither belongs in git.
+/dist/
+/installer_output/
+/android/build/
+/macos/Flutter/ephemeral/
+
+# Claude Code local project config — machine-specific, not shared.
+/.claude/
+
+# Large third-party installers placed manually next to installer.iss per its
+# own [Files] comment (download from microsoft.com / vb-audio.com). Not ours
+# to redistribute via git.
+/VC_redist.x64.exe
+/VBCABLE_Setup_x64.exe
+
+# flutter_soloud_fork is a vendored plugin (path dependency in pubspec.yaml)
+# and its source IS committed, but its local CMake/Ninja build cache (350MB+,
+# regenerated on every build) is not.
+/flutter_soloud_fork/android/.cxx/
+/flutter_soloud_fork/android/build/

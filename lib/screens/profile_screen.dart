@@ -25,7 +25,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final provider = context.read<AppProvider>();
       provider.refreshCacheSize();
-      if (Platform.isWindows) provider.refreshAutostartState();
     });
   }
 
@@ -75,13 +74,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 _buildCommercialSection(provider),
                 const SizedBox(height: 24),
 
-                // Автозапуск (только Windows)
-                if (Platform.isWindows) ...[
-                  _buildAutostartSection(provider),
-                  const SizedBox(height: 24),
-                ],
-
-                // Автозапуск (только Android — для ТВ-приставок)
+                // Автозапуск (только Android — для ТВ-приставок).
+                // На Windows автозапуск прописывает установщик в HKLM\Run —
+                // UI-свитч не нужен, оператор магазина его не трогает.
                 if (Platform.isAndroid) ...[
                   _buildAndroidAutostartSection(provider),
                   const SizedBox(height: 24),
@@ -281,41 +276,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
               onPressed: () => _refreshCommercials(context, provider),
               icon: const Icon(Icons.refresh, color: AppColors.accent),
               tooltip: 'Обновить рекламу',
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildAutostartSection(AppProvider provider) {
-    return Container(
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
-        child: Row(
-          children: [
-            const Icon(Icons.launch, color: AppColors.accent, size: 24),
-            const SizedBox(width: 16),
-            const Expanded(
-              child: Text(
-                'Автозапуск при старте Windows',
-                style: TextStyle(color: AppColors.textPrimary, fontSize: 15),
-              ),
-            ),
-            Switch(
-              value: provider.autostartEnabled,
-              activeColor: AppColors.accent,
-              onChanged: (value) async {
-                if (value) {
-                  await provider.enableAutostart();
-                } else {
-                  await provider.disableAutostart();
-                }
-              },
             ),
           ],
         ),

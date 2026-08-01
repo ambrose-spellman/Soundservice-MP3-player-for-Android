@@ -15,9 +15,7 @@ import 'package:flutter/foundation.dart' as foundation;
 import 'package:path/path.dart';
 import 'package:path_provider/path_provider.dart';
 import '../utils/app_directories.dart';
-import 'package:ntp/ntp.dart';
 import 'timezone_service.dart';
-import 'package:just_audio/just_audio.dart' as ja;
 
 const bool _scheduleServiceLogsEnabled = true;
 
@@ -44,74 +42,16 @@ class ScheduleService extends ChangeNotifier {
   List<Playlist> _playlists = [];
   Playlist? _currentActivePlaylist;
   Timer? _scheduleTimer;
-  Timer? _syncTimer;
   Timer? _cacheStatusTimer;
   Timer? _playlistCheckTimer; // Таймер проверки плейлистов каждые 3 минуты
   Timer? _downloadProgressTimer; // Периодическое обновление UI во время скачивания
+  /// Время последнего успешного запроса /schedule/playlists — для де-дупа
+  /// близких подряд запросов (например стартовый дубль init + «+5s» тик таймера).
+  DateTime? _lastPlaylistsFetchedAt;
+  /// Время последнего успешного запроса song_is_random — настройка меняется
+  /// редко, поэтому в 1-мин тике проверяем не чаще раза в сутки.
+  DateTime? _lastSongRandomFetchedAt;
   String? _authCode;
-  int? _lastSentCurrentSongId;
-  StreamSubscription<ja.PlayerState>? _playerStateSubscription;
-  bool _wasPlaying = false;
-
-  // Отправка current_song с ожиданием фактического начала воспроизведения
-  // Ждём до maxWaitMs пока плеер реально начнёт воспроизведение, затем отправляем один POST
-  Future<void> _sendCurrentSongWhenPlaying(int trackId) async {
-    try {
-      // Дедупликация: если уже отправляли этот id — пропускаем
-      if (_lastSentCurrentSongId != null && _lastSentCurrentSongId == trackId) {
-        return;
-      }
-
-      // Ждём короткий порог воспроизведения (например 500ms) для уверенности,
-      // но не дольше maxWaitMs (защитный таймаут). Если к моменту отправки
-      // текущий трек отличается от ожидаемого, отправим фактический текущий id.
-      final thresholdMs = 500; // ждать ~0.5 секунды воспроизведения
-      final maxWaitMs = 3000; // ждать не более 3 секунд в сумме
-      final checkIntervalMs = 150;
-      var waited = 0;
-
-      // Ждем, пока плеер действительно начнёт воспроизведение (playing == true)
-      while (waited < maxWaitMs) {
-        try {
-          final isPlaying = _audioService.playing;
-          final current = _audioService.currentTrack;
-          final posMs = _audioService.position.inMilliseconds;
-
-          // Если текущий трек совпадает и позиция >= threshold — готово
-          if (current != null && current.id == trackId && posMs >= thresholdMs) {
-            break;
-          }
-          // Иначе продолжаем ждать до таймаута. Не выходим раньше — возможно
-          // плеер ещё кеширует/инициализирует трек и временно current==null.
-        } catch (_) {}
-
-        await Future.delayed(Duration(milliseconds: checkIntervalMs));
-        waited += checkIntervalMs;
-      }
-
-      // Определяем фактический текущий трек к моменту отправки и отправляем его.
-      final finalCurrent = _audioService.currentTrack;
-      if (finalCurrent == null) {
-        return;
-      }
-
-      final idToSend = finalCurrent.id;
-
-      if (_lastSentCurrentSongId != null && _lastSentCurrentSongId == idToSend) {
-        return;
-      }
-
-      if (_authCode != null) {
-        debugPrint('[ScheduleService] Sending current_song id=$idToSend (expected was $trackId)');
-        _apiService.sendCurrentSong(idToSend, _authCode!).catchError((e) {
-          debugPrint('[ScheduleService] Error sending current_song: $e');
-        });
-        _lastSentCurrentSongId = idToSend;
-      }
-    } catch (e) {
-      debugPrint('[ScheduleService] Exception in _sendCurrentSongWhenPlaying: $e');
-    }
-  }
 
   // Флаг для отслеживания пользовательского выбора плейлиста
   // Удален флаг _isUserSelectedPlaylist - плейлисты переключаются только по расписанию
@@ -188,9 +128,9 @@ class ScheduleService extends ChangeNotifier {
   // Дебаунс на connectivity events — при флапе не реагируем на каждое событие
   Timer? _connectivityDebounceTimer;
 
-  // Качество соединения: если сервер отвечает дольше 5с — считаем "слабым"
-  // и пропускаем пересборку мегаплейлиста (играем из кеша).
-  static const Duration _connectionQualityTimeout = Duration(seconds: 5);
+  // Качество соединения: устанавливается по результату самого _fetchPlaylistsFromServer
+  // (успех → true, ошибка/таймаут → false). Раньше был отдельный 5-сек ping
+  // getSettings() каждую минуту — лишний трафик, теперь сигнал берём из основного запроса.
   bool _connectionIsGoodEnough = true;
 
   // ========== МЕГА-ПЛЕЙЛИСТ ==========
@@ -770,6 +710,13 @@ class ScheduleService extends ChangeNotifier {
     final perPlaylistTracks = <int, List<Track>>{}; // playlistId -> tracks
     for (final playlist in activePlaylists) {
       final downloadedTracks = await _getDownloadedTracksForPlaylist(playlist);
+      // ДИАГНОСТИКА: ловим случаи, когда в кэше плейлиста числится мало треков
+      // (playlist.tracks — устаревший локальный список), но на диске реально
+      // скачано намного больше — тогда мега-плейлист занижает вклад этого
+      // плейлиста, хотя пользователь видит полный кэш на диске.
+      debugPrint(
+        '[ScheduleService] MEGA-DEBUG "${playlist.name}": playlist.tracks=${playlist.tracks.length}, downloaded=${downloadedTracks.length}',
+      );
       // ВАЖНО: Перемешиваем треки внутри плейлиста только в режиме random
       // В режиме round-robin сохраняем порядок для строгого чередования
       if (_songIsRandom) {
@@ -1137,6 +1084,40 @@ class ScheduleService extends ChangeNotifier {
               rebuilt.where((t) => !existingIds.contains(t.id)).toList();
           if (toAdd.isNotEmpty) {
             _megaPlaylistTracks.addAll(toAdd);
+
+            // ВАЖНО: Чистый append() сам по себе означает, что дописанные
+            // треки НИКОГДА не будут достигнуты — кроссфейд идёт строго
+            // (currentIndex + 1) % length, а порядок уже установленной части
+            // списка append-only никогда не меняет. За долгую сессию плеер
+            // застревает в круге из тех нескольких треков, что изначально
+            // оказались рядом с текущим — десятки скачанных позже треков
+            // в хвосте физически недостижимы (баг с 1.4.10, залипание на
+            // нескольких треках по кругу).
+            //
+            // Перемешиваем хвост НАЧИНАЯ С currentIndex+2 (не +1!) — то есть
+            // всё, что ещё не проиграно и не является уже поставленным «на
+            // подгрузку» следующим треком. currentIndex+1 не трогаем: он
+            // мог быть уже предзагружен в SoLoud до вызова этой функции
+            // (_preloadNextTrackForCrossfade срабатывает за ~30с до конца
+            // трека), и подмена его здесь рассинхронизировала бы реально
+            // играющий (предзагруженный) файл с тем, что кроссфейд возьмёт
+            // из списка.
+            final currentTrackId = _audioService.currentTrack?.id;
+            final currentIndex = currentTrackId != null
+                ? _megaPlaylistTracks.indexWhere((t) => t.id == currentTrackId)
+                : -1;
+            if (currentIndex != -1 &&
+                currentIndex + 2 < _megaPlaylistTracks.length) {
+              final shuffleFrom = currentIndex + 2;
+              final tail = _megaPlaylistTracks.sublist(shuffleFrom)
+                ..shuffle();
+              _megaPlaylistTracks.replaceRange(
+                shuffleFrom,
+                _megaPlaylistTracks.length,
+                tail,
+              );
+            }
+
             _audioService.setShuffledTracks(_megaPlaylistTracks);
           }
         } else {
@@ -1238,34 +1219,6 @@ class ScheduleService extends ChangeNotifier {
     return set1.containsAll(set2) && set2.containsAll(set1);
   }
 
-  /// Проверяет качество соединения: делает HEAD-запрос к серверу с коротким таймаутом.
-  /// Если сервер не ответил за [_connectionQualityTimeout] — считаем соединение слабым.
-  /// Результат сохраняется в [_connectionIsGoodEnough] и возвращается.
-  /// При слабом соединении мегаплейлист не пересобирается — играем из кеша.
-  Future<bool> _checkConnectionQuality() async {
-    if (!_isOnline) {
-      _connectionIsGoodEnough = false;
-      return false;
-    }
-    try {
-      final sw = Stopwatch()..start();
-      await _apiService.getSettings().timeout(
-        _connectionQualityTimeout,
-        onTimeout: () => null,
-      );
-      sw.stop();
-      final good = sw.elapsed < _connectionQualityTimeout;
-      _connectionIsGoodEnough = good;
-      debugPrint(
-        '[ScheduleService] Connection quality: ${sw.elapsed.inMilliseconds}ms → ${good ? "good" : "slow (skip mega rebuild)"}',
-      );
-      return good;
-    } catch (_) {
-      _connectionIsGoodEnough = false;
-      return false;
-    }
-  }
-
   /// Запускает периодическое обновление мега-плейлиста
   void _startMegaPlaylistUpdateTimer() {
     _megaPlaylistUpdateTimer?.cancel();
@@ -1294,8 +1247,22 @@ class ScheduleService extends ChangeNotifier {
   StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
 
   ScheduleService() {
+    // Синхронизация времени по заголовку Date с любого HTTP-ответа —
+    // см. _onServerDateReceived.
+    _apiService.onServerDate = _onServerDateReceived;
+
     // Подключаем callback для уведомления о начале воспроизведения трека
     _audioService.onTrackStarted = onTrackStarted;
+
+    // После рекламы плеер возвращается на ТОТ ЖЕ трек, что играл до неё —
+    // де-дуп в notifyCurrentTrackChanged() посчитает его уже отправленным
+    // и не пошлёт current_song повторно. Но пока крутилась реклама, сервер
+    // получил current_commercial и его "сейчас играет" уже не указывает на
+    // этот трек — в админке имя трека пропадает, хотя канал остаётся "в
+    // эфире". Форсируем повторную отправку именно на этот переход.
+    _audioService.onMusicResumedAfterCommercial = () {
+      _forceResendCurrentSong = true;
+    };
 
     // Подключаем callback для завершения трека: подгружаем треки и обновляем мега-плейлист
     _audioService.onTrackCompleted = () async {
@@ -1425,58 +1392,12 @@ class ScheduleService extends ChangeNotifier {
       }
     };
 
-    // Подписываемся на изменения состояния плеера, чтобы отлавливать паузы/возобновления
-    try {
-      _playerStateSubscription = _audioService.playerStateStream.cast<ja.PlayerState>().listen((playerState) {
-        try {
-          final isPlaying = playerState.playing;
-
-          // Переход: paused -> playing (resume)
-          if (!_wasPlaying && isPlaying) {
-            debugPrint('[ScheduleService] Detected resume from pause');
-            // Сбрасываем дедупликацию, чтобы принудительно отправить текущий трек
-            _lastSentCurrentSongId = null;
-            final curr = _audioService.currentTrack;
-            if (curr != null && _authCode != null) {
-                debugPrint('[ScheduleService] Sending current song on resume id=${curr.id}');
-              _apiService.sendCurrentSong(curr.id, _authCode!).catchError((e) {
-                debugPrint('[ScheduleService] Error sending current_song on resume: $e');
-              });
-              _lastSentCurrentSongId = curr.id;
-            }
-          }
-
-          // Переход: playing -> paused
-          if (_wasPlaying && !isPlaying) {
-            _lastSentCurrentSongId = null;
-          }
-
-          _wasPlaying = isPlaying;
-        } catch (e) {
-          debugPrint('[ScheduleService] Error in playerState listener: $e');
-        }
-      });
-    } catch (e) {
-      debugPrint('[ScheduleService] Failed to subscribe to playerStateStream: $e');
-    }
-
     // Подключаем callback для смены трека: сразу обновляем UI
     _audioService.onTrackSwitched = () {
       // Синхронизируем индекс трека с реально играющим
       _audioService.syncCurrentTrackWithPlayer();
       // Сразу обновляем UI, чтобы инфо о треке обновилось немедленно
       notifyListeners();
-      // При естественном переключении также инициируем отправку current_song.
-      // Используем _sendCurrentSongWhenPlaying чтобы дождаться реального начала проигрывания
-      try {
-        final curr = _audioService.currentTrack;
-        if (curr != null) {
-
-          _sendCurrentSongWhenPlaying(curr.id);
-        }
-      } catch (e) {
-        debugPrint('[ScheduleService] Error scheduling send on track switch: $e');
-      }
     };
 
     // Подключаем callback для уведомления о смене плейлиста
@@ -1562,21 +1483,14 @@ class ScheduleService extends ChangeNotifier {
         // Используем unawaited для асинхронных операций
         Future.microtask(() async {
           try {
-            // Пересинхронизируем NTP сразу — системное время могло быть неверным
-            // (ПК загрузился без сети) и только что исправилось OS.
-            // Если дельта изменилась > 30 сек — расписание пересчитается автоматически.
-            await _resyncNtpAndCheckSchedule();
-
-            // Повторная синхронизация через 15 сек: Windows NTP иногда срабатывает
-            // через несколько секунд ПОСЛЕ появления интернета, а не одновременно.
-            // Второй вызов ловит этот "поздний" прыжок системных часов.
-            Future.delayed(const Duration(seconds: 15), () {
-              if (!_isDisposed && _isOnline) {
-                _resyncNtpAndCheckSchedule().catchError((e) {
-                  debugPrint('[ScheduleService] Delayed NTP re-sync error: $e');
-                });
-              }
-            });
+            // Время синхронизируется автоматически через заголовок Date на
+            // любом успешном HTTP-ответе (см. _onServerDateReceived — HTTPS,
+            // в отличие от NTP/UDP-123, почти никогда не блокируется сетью).
+            // Этот запрос — повод получить свежий Date сразу после восстановления
+            // связи (заодно обновляет и сами плейлисты). Если часы устройства
+            // были неверны, дельта изменится и _onServerDateReceived сам
+            // пересчитает расписание/разморозит плеер.
+            await _checkAndUpdatePlaylists();
 
             // Если была загрузка когда отключился интернет, возобновляем
             if (_wasDownloadingWhenOffline) {
@@ -1665,8 +1579,12 @@ class ScheduleService extends ChangeNotifier {
       debugPrint(
         '[ScheduleService] Получен запрос на воспроизведение рекламы: $commercialName (${commercialTracks.length} треков)',
       );
-      await _playCommercial(commercialTracks, commercialName);
+      return await _playCommercial(commercialTracks, commercialName);
     };
+
+    // Проверка состояния плеера: на паузе вообще не запускаем проверку
+    // расписания рекламы (не дёргаем сервер, не помечаем как сыграно).
+    _commercialService?.isPlayerActive = () => _audioService.playing;
 
     // Настраиваем callback для обработки ошибок авторизации
     _commercialService?.onUnauthorized = () {
@@ -1723,8 +1641,8 @@ class ScheduleService extends ChangeNotifier {
     }
   }
 
-  /// Воспроизведение рекламы
-  Future<void> _playCommercial(
+  /// Воспроизведение рекламы. Возвращает true если реклама реально проигралась.
+  Future<bool> _playCommercial(
     List<CommercialTrack> commercialTracks,
     String commercialName,
   ) async {
@@ -1733,11 +1651,16 @@ class ScheduleService extends ChangeNotifier {
     );
 
     try {
-      // Передаем рекламу в AudioService для воспроизведения
-      await _audioService.playCommercials(commercialTracks, commercialName);
-      debugPrint('[ScheduleService] Реклама успешно воспроизведена');
+      final played = await _audioService.playCommercials(commercialTracks, commercialName);
+      if (played) {
+        debugPrint('[ScheduleService] Реклама успешно воспроизведена');
+      } else {
+        debugPrint('[ScheduleService] Реклама пропущена (пауза/navigation), retry в следующем тике');
+      }
+      return played;
     } catch (e) {
       debugPrint('[ScheduleService] Ошибка воспроизведения рекламы: $e');
+      return false;
     }
   }
 
@@ -1748,6 +1671,90 @@ class ScheduleService extends ChangeNotifier {
   CacheService get cacheService => _cacheService;
   ApiService get apiService =>
       _apiService; // Для настройки callback onUnauthorized
+
+  int? _lastSentCurrentSongId;
+  bool _isSendingCurrentSong = false;
+  int? _pendingCurrentSongTrackId;
+  bool _forceResendCurrentSong = false;
+
+  /// Чистое решение "нужно ли слать current_song/channel для этого трека" —
+  /// вынесено отдельно от notifyCurrentTrackChanged() чтобы быть тестируемым
+  /// без поднятия ScheduleService/AudioPlayerService (у AudioPlayerService
+  /// нативная аудио-зависимость, непригодная для юнит-тестов).
+  /// См. test/services/notify_current_track_changed_test.dart.
+  @foundation.visibleForTesting
+  static bool shouldNotifyCurrentTrackChanged({
+    required int? trackId,
+    required String? authCode,
+    required int? lastSentTrackId,
+  }) {
+    if (trackId == null) return false;
+    if (authCode == null || authCode.isEmpty) return false;
+    if (lastSentTrackId == trackId) return false; // де-дуп повторных вызовов на тот же трек
+    return true;
+  }
+
+  /// Отправляет current_song + повторно шлёт channel status=active.
+  /// Вызывается на КАЖДУЮ смену трека (см. onTrackChanged в AppProvider) —
+  /// это тот самый периодический самовосстанавливающийся пинг, который был
+  /// до 360ceb0/d62daec и который делал статус точки живучим к разовым
+  /// сетевым сбоям. Без него единственная отправка при play/pause не
+  /// восстанавливается, если однажды не дошла (см. audio_service.dart
+  /// playerStateStream — тот шлёт только на смену isPlaying, без ретраев).
+  ///
+  /// ВАЖНО: запросы отправляются строго по одному (не параллельно). Если
+  /// треки меняются быстрее, чем успевает пройти round-trip, параллельные
+  /// POST'ы могут дойти до сервера не в том порядке — медленный ответ за
+  /// старый трек приходит ПОСЛЕ быстрого за новый и отматывает индикатор
+  /// "В ЭФИРЕ" в админке назад. Пока предыдущий запрос ещё летит, просто
+  /// запоминаем актуальный трек и досылаем его сразу по завершении текущего.
+  void notifyCurrentTrackChanged() {
+    final track = _audioService.currentTrack;
+
+    // Форс-пересылка после рекламы (см. onMusicResumedAfterCommercial в
+    // конструкторе): сбрасываем "последний отправленный", чтобы обычный
+    // де-дуп ниже не заблокировал повторную отправку того же трека.
+    final forceResend = _forceResendCurrentSong;
+    _forceResendCurrentSong = false;
+    if (forceResend && track != null && track.id == _lastSentCurrentSongId) {
+      _lastSentCurrentSongId = null;
+    }
+
+    if (!shouldNotifyCurrentTrackChanged(
+      trackId: track?.id,
+      authCode: _authCode,
+      lastSentTrackId: _lastSentCurrentSongId,
+    )) {
+      return;
+    }
+
+    if (_isSendingCurrentSong) {
+      _pendingCurrentSongTrackId = track!.id;
+      return;
+    }
+
+    _sendCurrentSongSerialized(track!.id);
+  }
+
+  Future<void> _sendCurrentSongSerialized(int trackId) async {
+    _isSendingCurrentSong = true;
+    _lastSentCurrentSongId = trackId;
+    try {
+      await _apiService.sendCurrentSong(trackId, _authCode!);
+      await _apiService.sendChannelStatus('active', _authCode!);
+    } catch (e) {
+      debugPrint('[ScheduleService] sendCurrentSong/sendChannelStatus error: $e');
+    }
+    _isSendingCurrentSong = false;
+
+    final pendingTrackId = _pendingCurrentSongTrackId;
+    _pendingCurrentSongTrackId = null;
+    if (pendingTrackId != null &&
+        pendingTrackId != _lastSentCurrentSongId &&
+        _authCode != null) {
+      _sendCurrentSongSerialized(pendingTrackId);
+    }
+  }
 
   // Инициализация с кодом авторизации
   Future<bool> initialize(
@@ -1771,6 +1778,12 @@ class ScheduleService extends ChangeNotifier {
     // Сбрасываем флаги загрузки
     _isDownloading = false;
     _isDownloadPaused = false;
+
+    // Удаляем orphan-папки от прерванных загрузок (выключение питания, краш,
+    // потеря сети). Без этого они: занимают место, искажают getCacheSizeBytes,
+    // и копятся бесконечно на TV-box'ах с нестабильным интернетом.
+    // Fire-and-forget — не блокируем splash.
+    unawaited(_cacheService.cleanupOrphanTrackDirectories());
 
     // Очищаем старые плейлисты при смене аккаунта
     _playlists.clear();
@@ -1807,18 +1820,14 @@ class ScheduleService extends ChangeNotifier {
         '[ScheduleService] Playlists ready, callback executed for splash screen',
       );
 
-      // Синхронизируем NTP сразу при старте — до проверки расписания.
-      // _startSyncTimer() только запускает 30-минутный таймер без немедленного вызова,
-      // поэтому _serverTimeDelta оставался null и getNowSynced() возвращало
-      // неправильное системное время → плейлисты не активны → автозапуск не срабатывал.
-      await syncNtpTime().timeout(
-        const Duration(seconds: 5),
-        onTimeout: () => debugPrint('[NTP] Initial sync timeout — using system time'),
-      );
+      // Время синхронизируется автоматически через заголовок Date на любом
+      // успешном HTTP-ответе (см. _onServerDateReceived) — без отдельного
+      // блокирующего вызова: getSongIsRandomSetting ниже и первый тик
+      // _playlistCheckTimer дадут первый Date в течение секунд после старта.
+      // До этого getNowSynced() использует TimezoneService-фоллбэк.
 
       // Запускаем таймеры (быстрая операция)
       _startScheduleTimer();
-      _startSyncTimer();
       _startPlaylistCheckTimer();
 
       // Загружаем song_is_random в фоне — некритичная настройка, не должна
@@ -1835,6 +1844,7 @@ class ScheduleService extends ChangeNotifier {
                   (e) => debugPrint('[ScheduleService] Error applying song_is_random: $e'),
                 );
               }
+              _lastSongRandomFetchedAt = DateTime.now();
             })
             .catchError((e) {
               debugPrint('[ScheduleService] Error loading song_is_random: $e');
@@ -1914,7 +1924,6 @@ class ScheduleService extends ChangeNotifier {
             debugPrint('[ScheduleService] Error creating mega playlist in offline mode: $e');
           });
           _startScheduleTimer();
-          _startSyncTimer();
           _startPlaylistCheckTimer();
           _isInitializing = true;
         }
@@ -1927,15 +1936,38 @@ class ScheduleService extends ChangeNotifier {
     }
   }
 
+  /// Единая точка контакта с /schedule/playlists: вызов + метка времени.
+  /// Раньше API дёргался в двух местах с почти одинаковой обвязкой
+  /// (_loadPlaylistsFromApi и _updatePlaylistsFromServer); теперь они оба
+  /// идут через этот метод — одна точка для timestamp и любых будущих
+  /// сквозных правок (ретраи, метрики и т.п.).
+  Future<List<Playlist>> _fetchPlaylistsFromServer(
+    String code, {
+    bool checkAuth = true,
+  }) async {
+    try {
+      final playlists = await _apiService.getPlaylists(
+        code,
+        checkAuth: checkAuth,
+      );
+      _lastPlaylistsFetchedAt = DateTime.now();
+      // Успешный ответ сервера — соединение в порядке. Раньше это решал отдельный
+      // getSettings()-пинг, теперь сигнал берём из самого playlists-запроса.
+      _connectionIsGoodEnough = true;
+      return playlists;
+    } catch (_) {
+      _connectionIsGoodEnough = false;
+      rethrow;
+    }
+  }
+
   // Загрузка плейлистов из API
   Future<void> _loadPlaylistsFromApi() async {
     if (_authCode == null) return;
 
     try {
-      _playlists = await _apiService.getPlaylists(
-        _authCode!,
-        checkAuth: _checkAuth,
-      );
+      _playlists =
+          await _fetchPlaylistsFromServer(_authCode!, checkAuth: _checkAuth);
 
       await _cacheService.cachePlaylists(_playlists);
 
@@ -2007,10 +2039,31 @@ class ScheduleService extends ChangeNotifier {
   }
 
   /// Периодическая проверка и обновление плейлистов
+  /// Форсирует свежий Date-заголовок с сервера (см. _onServerDateReceived) —
+  /// используется после долгого простоя (система была в сне), когда часы
+  /// устройства могли уйти в сторону, а ждать следующего планового запроса
+  /// нежелательно. Без авторизации (ещё нет authCode) ничего не делает — тот
+  /// же де-дуп/интернет-гейт, что и у планового тика.
+  Future<void> refreshServerTime() => _checkAndUpdatePlaylists();
+
   Future<void> _checkAndUpdatePlaylists() async {
     if (_authCode == null) {
       debugPrint('[ScheduleService] No auth code, skipping playlist check');
       return;
+    }
+
+    // Де-дуп: пропускаем тик, если плейлисты только что успешно прилетели
+    // (< 30 сек назад). Чинит стартовый дубль: initialize вызывает getPlaylists,
+    // и через 5 сек +5s-тик _playlistCheckTimer повторял тот же запрос.
+    if (_lastPlaylistsFetchedAt != null) {
+      final sinceLast =
+          DateTime.now().difference(_lastPlaylistsFetchedAt!).inSeconds;
+      if (sinceLast < 30) {
+        debugPrint(
+          '[ScheduleService] _checkAndUpdatePlaylists skipped — playlists fetched ${sinceLast}s ago',
+        );
+        return;
+      }
     }
 
     // ВАЖНО: Проверяем интернет перед обновлением плейлистов
@@ -2026,34 +2079,32 @@ class ScheduleService extends ChangeNotifier {
       return;
     }
 
-    // Проверяем качество соединения. getSettings() уже делает реальный запрос →
-    // используем его как ping. Если медленно — пропускаем обновление с сервера,
-    // играем из кеша. Это также покрывает проверку токена (401 → auto-logout).
+    // Раньше тут был отдельный getSettings()-пинг как проверка соединения и
+    // токена — лишний серверный круг каждую минуту. Сам getPlaylists ниже
+    // делает auth-check (checkAuth: true), а его латентность обновляет
+    // _connectionIsGoodEnough внутри _fetchPlaylistsFromServer. Авто-логаут
+    // по UnauthorizedException приходит из ApiService-колбэка как раньше.
     try {
-      // Проверяем качество соединения И валидность токена одним запросом.
-      // Если сервер отвечает медленно — продолжаем с кешем, мегаплейлист не трогаем.
-      try {
-        final connectionGood = await _checkConnectionQuality();
-        if (!connectionGood) {
-          debugPrint(
-            '[ScheduleService] Connection too slow — skipping server update, keeping cache',
-          );
-          if (_playlists.isNotEmpty) {
-            await _checkLocalScheduleOnly();
-          }
-          return;
-        }
-      } on UnauthorizedException {
-        debugPrint('[ScheduleService] Token invalidated (another device logged in?) — logging out');
-        rethrow;
-      } catch (_) {
-        // Сетевая ошибка — не критично, продолжаем
-      }
-
       await _updatePlaylistsFromServer(_authCode!);
 
-      // ВАЖНО: Также проверяем настройки воспроизведения при периодической проверке
-      if (_authCode != null) {
+      // song_is_random: настройка меняется редко — проверяем не чаще раза в
+      // сутки (вместо каждой минуты). Init/manual refresh трогают её отдельно.
+      final songRandomStale = _lastSongRandomFetchedAt == null ||
+          DateTime.now()
+                  .difference(_lastSongRandomFetchedAt!)
+                  .inHours >=
+              24;
+      if (_authCode != null && !songRandomStale) {
+        final hoursSince = _lastSongRandomFetchedAt == null
+            ? null
+            : DateTime.now()
+                .difference(_lastSongRandomFetchedAt!)
+                .inHours;
+        debugPrint(
+          '[ScheduleService] song_is_random skipped — fetched ${hoursSince}h ago (24h guard)',
+        );
+      }
+      if (_authCode != null && songRandomStale) {
         try {
           final setting = await _apiService.getSongIsRandomSetting(_authCode!);
           if (setting != null) {
@@ -2062,6 +2113,7 @@ class ScheduleService extends ChangeNotifier {
               source: 'periodic_check',
             );
           }
+          _lastSongRandomFetchedAt = DateTime.now();
         } catch (e) {
           debugPrint(
             '[ScheduleService] Error loading song_is_random during periodic check: $e',
@@ -2148,10 +2200,7 @@ class ScheduleService extends ChangeNotifier {
       final oldCurrentPlaylistId = _currentActivePlaylist?.id;
 
       // Загружаем новые данные с сервера
-      final newPlaylists = await _apiService.getPlaylists(
-        code,
-        checkAuth: true,
-      );
+      final newPlaylists = await _fetchPlaylistsFromServer(code);
 
       debugPrint(
         '[ScheduleService] Server returned ${newPlaylists.length} playlists',
@@ -2755,8 +2804,53 @@ class ScheduleService extends ChangeNotifier {
           .firstOrNull;
 
       if (activePlaylist != null) {
-        // Переключение по расписанию
-        await _switchToPlaylist(activePlaylist);
+        // ВАЖНО: Как и при обычной смене по расписанию (СЛУЧАЙ 2) — если трек
+        // играет, НЕ обрываем его резким _switchToPlaylist()/stop(). Даём
+        // доиграть, следующий трек естественно возьмётся из нового активного
+        // плейлиста через обычный кроссфейд. Раньше здесь был безусловный
+        // _switchToPlaylist() с жёстким stop() — на удалении плейлиста в
+        // админке это давало тишину на время докачки нового плейлиста, затем
+        // рестарт того же трека с нуля и обрыв на середине, когда новый
+        // плейлист наконец становился готов.
+        final isPlayingCommercial = _audioService.isPlayingCommercial;
+        final isPlaying =
+            _audioService.playing || _audioService.currentTrack != null;
+
+        if (isPlaying && !isPlayingCommercial) {
+          debugPrint(
+            '[ScheduleService] Track is playing, updating mega playlist safely to let current track finish',
+          );
+          _currentActivePlaylist = activePlaylist;
+          final activePlaylists = getAllActivePlaylists(now);
+          _audioService.updateActivePlaylists(activePlaylists);
+          await _updateMegaPlaylist();
+          if (_megaPlaylistTracks.isNotEmpty) {
+            debugPrint(
+              '[ScheduleService] Forcing immediate track list update to ensure next track is from active playlist',
+            );
+            _audioService.setShuffledTracks(_megaPlaylistTracks);
+          }
+        } else if (isPlayingCommercial) {
+          debugPrint(
+            '[ScheduleService] Commercial is playing, will update mega playlist after commercial completes',
+          );
+          _currentActivePlaylist = activePlaylist;
+          final activePlaylists = getAllActivePlaylists(now);
+          _audioService.updateActivePlaylists(activePlaylists);
+          await _updateMegaPlaylist();
+          if (_megaPlaylistTracks.isNotEmpty) {
+            debugPrint(
+              '[ScheduleService] Forcing immediate track list update after commercial (next track from active playlist)',
+            );
+            _audioService.setShuffledTracks(_megaPlaylistTracks);
+          }
+        } else {
+          // Плеер не играет - можно переключиться сразу
+          debugPrint(
+            '[ScheduleService] Player is not playing, switching to active playlist immediately',
+          );
+          await _switchToPlaylist(activePlaylist);
+        }
       } else {
         debugPrint('[ScheduleService] No active playlist found, stopping');
         await _audioService.stop();
@@ -3184,28 +3278,6 @@ class ScheduleService extends ChangeNotifier {
       debugPrint('[ScheduleService] No new tracks to download');
     } else {
     }
-  }
-
-  // Запуск таймера синхронизации NTP времени
-  void _startSyncTimer() {
-    _syncTimer?.cancel();
-
-    // ВАЖНО: Периодическая синхронизация NTP каждые 30 минут
-    // чтобы время оставалось точным независимо от часового пояса устройства
-    _syncTimer = Timer.periodic(const Duration(minutes: 30), (_) async {
-      debugPrint('[ScheduleService] Periodic NTP sync started...');
-      try {
-        await syncNtpTime();
-        debugPrint(
-          '[ScheduleService] Periodic NTP sync completed successfully',
-        );
-      } catch (e) {
-        debugPrint('[ScheduleService] Periodic NTP sync failed: $e');
-        // Продолжаем работу с текущим _serverTimeDelta или TimezoneService
-      }
-    });
-
-    debugPrint('[ScheduleService] NTP sync timer started (every 30 minutes)');
   }
 
   // Переключение на объединенный список активных плейлистов (УДАЛЕНО - больше не используется)
@@ -3900,39 +3972,6 @@ class ScheduleService extends ChangeNotifier {
     }
   }
 
-  // Синхронизация плейлистов
-  Future<void> _syncPlaylists() async {
-    if (_authCode == null) return;
-
-    final connectivityResult = await Connectivity().checkConnectivity();
-    if (connectivityResult.contains(ConnectivityResult.none)) return;
-
-    try {
-      // Загружаем новые плейлисты с сервера
-      await _loadPlaylistsFromApi();
-
-      // Также подтягиваем настройки воспроизведения
-      if (_authCode != null) {
-        final setting = await _apiService.getSongIsRandomSetting(_authCode!);
-        if (setting != null) {
-          await _applySongRandomSetting(
-            setting,
-            source: 'sync',
-          );
-        }
-      }
-
-      // УБРАНО: Автоматическое переключение плейлистов при синхронизации
-      // Синхронизация теперь только обновляет данные, но не переключает плейлисты
-      debugPrint(
-        '[ScheduleService] Playlists synced, but not switching automatically',
-      );
-    } catch (e) {
-      debugPrint('[ScheduleService] Ошибка синхронизации: $e');
-      // Ошибка синхронизации - продолжаем работать с кэшем
-    }
-  }
-
   // Получение всех активных плейлистов для текущего времени
   List<Playlist> getAllActivePlaylists([DateTime? time]) {
     final now = time ?? getNowSynced();
@@ -4014,120 +4053,19 @@ class ScheduleService extends ChangeNotifier {
     _isDisposed = true;
     _isDownloading = false;
     _scheduleTimer?.cancel();
-    _syncTimer?.cancel();
     _cacheStatusTimer?.cancel();
     _playlistCheckTimer?.cancel(); // Отменяем таймер проверки плейлистов
     _stopMegaPlaylistUpdateTimer(); // Останавливаем таймер мега-плейлиста
     _downloadProgressController.close();
     _notificationController.close();
     _audioService.dispose();
-    _playerStateSubscription?.cancel();
     _connectivitySubscription?.cancel();
     _connectivityDebounceTimer?.cancel();
     super.dispose();
   }
 
-  // Принудительная синхронизация с очисткой кеша (для полного обновления)
-  Future<void> forceSync() async {
-    // Проверяем интернет соединение
-    final connectivityResult = await Connectivity().checkConnectivity();
-    if (connectivityResult.contains(ConnectivityResult.none)) {
-      return;
-    }
-
-    // Очищаем кеш плейлистов для принудительной загрузки из API
-    await _cacheService.clearCache();
-
-    // Очищаем текущие плейлисты
-    _playlists = [];
-    notifyListeners();
-
-    await _syncPlaylists();
-  }
-
-  // Обновление данных с API без очистки кеша (для кнопки "Обновить")
-  Future<void> refreshData() async {
-    // Проверяем интернет соединение
-    final connectivityResult = await Connectivity().checkConnectivity();
-    if (connectivityResult.contains(ConnectivityResult.none)) {
-      debugPrint('[ScheduleService] No internet connection, skipping refresh');
-      return;
-    }
-
-    debugPrint('[ScheduleService] ===== REFRESH DATA STARTED =====');
-    debugPrint(
-      '[ScheduleService] Refreshing data from API without clearing cache...',
-    );
-    debugPrint(
-      '[ScheduleService] Current playlists count: ${_playlists.length}',
-    );
-
-    try {
-      // Сохраняем старые плейлисты для сравнения
-      final oldPlaylists = List<Playlist>.from(_playlists);
-      final oldPlaylistsCount = oldPlaylists.length;
-
-      debugPrint('[ScheduleService] Old playlists count: $oldPlaylistsCount');
-
-      // Загружаем свежие данные с API
-      debugPrint('[ScheduleService] Calling _loadPlaylistsFromApi...');
-      await _loadPlaylistsFromApi();
-
-      final newPlaylistsCount = _playlists.length;
-      debugPrint('[ScheduleService] New playlists count: $newPlaylistsCount');
-
-      // Проверяем, изменились ли плейлисты
-      final hasChanges = _comparePlaylists(oldPlaylists, _playlists);
-      debugPrint('[ScheduleService] Playlists changed: $hasChanges');
-
-      if (hasChanges) {
-        debugPrint('[ScheduleService] Playlists were updated from server');
-      } else {
-        debugPrint('[ScheduleService] No changes detected in playlists');
-      }
-
-      debugPrint('[ScheduleService] ===== REFRESH DATA COMPLETED =====');
-    } catch (e) {
-      debugPrint('[ScheduleService] Error refreshing data: $e');
-      debugPrint('[ScheduleService] ===== REFRESH DATA FAILED =====');
-      // Пробрасываем ошибку вверх для обработки в AppProvider
-      rethrow;
-    }
-  }
-
   // Проверка авторизации
   bool get isAuthenticated => _authCode != null;
-
-  Future<void> authorize(String code) async {
-    if (_isDisposed) return;
-
-    _authCode = code;
-    await _loadPlaylistsFromApi();
-
-    // Начинаем прогрессивную загрузку активного плейлиста
-    final now = getNowSynced();
-    final activePlaylist = _playlists
-        .where((playlist) => playlist.isActiveAt(now))
-        .firstOrNull;
-
-    if (activePlaylist != null) {
-      await startProgressiveDownload(activePlaylist);
-
-      // Устанавливаем плейлист в аудиосервис
-      await _audioService.setPlaylist(activePlaylist);
-
-      // Начинаем воспроизведение ТОЛЬКО если пользователь не поставил на паузу
-      if (!_audioService.isPausedByUser) {
-        await _audioService.play();
-      } else {
-        debugPrint(
-          '[ScheduleService] Skipping auto-play after playlist switch - user has paused playback',
-        );
-      }
-    }
-
-    notifyListeners();
-  }
 
   Future<void> logout() async {
     debugPrint('[ScheduleService] Logout called - stopping all processes');
@@ -4151,7 +4089,6 @@ class ScheduleService extends ChangeNotifier {
 
     // Останавливаем все таймеры
     _scheduleTimer?.cancel();
-    _syncTimer?.cancel();
     _cacheStatusTimer?.cancel();
     _playlistCheckTimer?.cancel();
 
@@ -4259,46 +4196,25 @@ class ScheduleService extends ChangeNotifier {
     return result;
   }
 
-  Future<void> syncNtpTime() async {
-    try {
-      final localTime = DateTime.now();
-      final localUtc = localTime.toUtc();
-
-      // Получаем «сырое» время от NTP и принудительно переводим его в UTC,
-      // чтобы исключить влияние локального часового пояса устройства.
-      final ntpRaw = await NTP.now();
-      final ntpUtcTime = ntpRaw.toUtc();
-
-      // Сохраняем дельту между локальным UTC и NTP UTC
-      _serverTimeDelta = ntpUtcTime.difference(localUtc);
-
-      // Для логов отображаем текущее серверное время (Алматы, UTC+5).
-      final serverLocalTime = ntpUtcTime.add(
-        Duration(hours: TimezoneService.serverUtcOffset),
-      );
-
-      TimezoneService.logTimezoneInfo();
-    } catch (e) {
-      debugPrint('[NTP] Error syncing time: $e');
-      _serverTimeDelta = null;
-    }
-  }
-
-  /// Пересинхронизирует NTP и, если время изменилось значительно (>30 сек),
-  /// пересчитывает расписание и размораживает плеер.
+  /// Источник синхронизации времени — заголовок Date с любого успешного или
+  /// неуспешного HTTP-ответа (см. ApiService.onServerDate). Раньше это был
+  /// NTP/UDP-123, который на части сетей (гостевой Wi-Fi, дешёвые роутеры)
+  /// молча блокируется — запрос зависал навсегда и утекал открытый сокет.
+  /// HTTPS так не блокируется, а Date приходит бесплатно на каждый уже
+  /// происходящий запрос (плейлисты раз в минуту и чаще).
   ///
-  /// Вызывается при восстановлении интернета — Windows NTP может исправить
-  /// системное время через несколько секунд после появления соединения,
-  /// что делает _serverTimeDelta устаревшим и вызывает заморозку плеера.
-  Future<void> _resyncNtpAndCheckSchedule() async {
+  /// Если дельта между показаниями скакнула больше чем на 30 сек — часы
+  /// устройства скорректировались (типично: ПК загрузился без сети, ОС
+  /// подтянула время чуть позже) — пересчитываем расписание и размораживаем
+  /// плеер, если появились активные плейлисты.
+  void _onServerDateReceived(DateTime serverUtc) {
     if (_isDisposed) return;
+    final localUtc = DateTime.now().toUtc();
     final oldDelta = _serverTimeDelta;
-    await syncNtpTime();
-    final newDelta = _serverTimeDelta;
-    if (newDelta == null) return;
+    _serverTimeDelta = serverUtc.difference(localUtc);
 
     final oldMs = oldDelta?.inMilliseconds ?? 0;
-    final newMs = newDelta.inMilliseconds;
+    final newMs = _serverTimeDelta!.inMilliseconds;
     final driftMs = (newMs - oldMs).abs();
 
     if (driftMs > 30000) {
@@ -4306,15 +4222,14 @@ class ScheduleService extends ChangeNotifier {
         '[ScheduleService] System clock corrected by ${driftMs ~/ 1000}s — '
         'refreshing schedule (old Δ=${oldMs ~/ 1000}s, new Δ=${newMs ~/ 1000}s)',
       );
-      // Пересчитываем активный плейлист с правильным временем
       final now = getNowSynced();
       _currentActivePlaylist = getAllActivePlaylists(now).firstOrNull;
       // Пересобираем мега-плейлист → вызывает notifyListeners() →
       // AppProvider._onScheduleServiceChanged() разморозит плеер если
       // появились активные плейлисты.
-      await _updateMegaPlaylist();
-    } else {
-      debugPrint('[ScheduleService] NTP re-sync: drift=${driftMs}ms — no schedule change needed');
+      _updateMegaPlaylist().catchError((e) {
+        debugPrint('[ScheduleService] Error refreshing schedule after clock correction: $e');
+      });
     }
   }
 
@@ -4322,7 +4237,7 @@ class ScheduleService extends ChangeNotifier {
     final localTime = DateTime.now();
     final localUtc = localTime.toUtc();
 
-    // Если NTP синхронизация не удалась, используем TimezoneService
+    // Если ещё не пришло ни одного Date-заголовка, используем TimezoneService
     if (_serverTimeDelta == null) {
       final serverTime = TimezoneService.getServerTime();
       debugPrint(
@@ -4331,7 +4246,7 @@ class ScheduleService extends ChangeNotifier {
       return serverTime;
     }
 
-    // Используем NTP синхронизированное время
+    // Используем время, синхронизированное по заголовку Date
     final syncedUtc = localUtc.add(_serverTimeDelta!);
     final serverTimeUtc = syncedUtc.add(
       Duration(hours: TimezoneService.serverUtcOffset),
@@ -4934,11 +4849,6 @@ class ScheduleService extends ChangeNotifier {
         '[ScheduleService] Cannot process track started - service is disposed',
       );
       return;
-    }
-    if (_authCode != null) {
-      // Отправляем current_song только когда плеер действительно начал воспроизведение
-      // и только если не отправляли этот id недавно (дедупликация)
-      _sendCurrentSongWhenPlaying(trackId);
     }
     await initializeCommercialsIfReady();
 

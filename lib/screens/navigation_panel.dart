@@ -18,52 +18,9 @@ class _NavigationPanelState extends State<NavigationPanel> {
   bool _showSettings = false;
   final GlobalKey<ScaffoldState> _mobileScaffoldKey = GlobalKey<ScaffoldState>();
 
-  @override
-  void initState() {
-    super.initState();
-    if (Platform.isWindows) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _checkAutostart());
-    }
-  }
-
-  Future<void> _checkAutostart() async {
-    final provider = context.read<AppProvider>();
-    final shouldAsk = await provider.shouldAskAboutAutostart();
-    if (!shouldAsk || !mounted) return;
-
-    await provider.markAutostartAsked();
-
-    final confirmed = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: AppColors.surface,
-        title: const Text(
-          'Автозапуск',
-          style: TextStyle(color: AppColors.textPrimary),
-        ),
-        content: const Text(
-          'Запускать Sound Service автоматически при старте Windows?',
-          style: TextStyle(color: AppColors.textSecondary),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Нет', style: TextStyle(color: AppColors.textSecondary)),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text('Да', style: TextStyle(color: AppColors.accent)),
-          ),
-        ],
-      ),
-    );
-
-    if (confirmed == true) {
-      await provider.enableAutostart();
-      await provider.createDesktopShortcut();
-    }
-  }
+  // Автозапуск на Windows прописывает установщик в HKLM\Run (см. installer.iss).
+  // UI-диалог "включить автозапуск?" больше не показываем — оператору не нужно
+  // решать это, установка делает всё сама.
 
   @override
   Widget build(BuildContext context) {
@@ -78,6 +35,7 @@ class _NavigationPanelState extends State<NavigationPanel> {
   Widget _buildDesktopLayout() {
     return WillPopScope(
       onWillPop: () async {
+        debugPrint('[NavigationPanel] onWillPop (desktop) fired — closing via SystemNavigator.pop()');
         SystemNavigator.pop();
         return false;
       },
@@ -210,6 +168,7 @@ class _NavigationPanelState extends State<NavigationPanel> {
           setState(() => _showSettings = false);
           return false;
         }
+        debugPrint('[NavigationPanel] onWillPop (mobile) fired — closing via SystemNavigator.pop()');
         SystemNavigator.pop();
         return false;
       },

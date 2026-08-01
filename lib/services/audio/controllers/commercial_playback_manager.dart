@@ -17,29 +17,33 @@ class CommercialPlaybackManager {
 
   CommercialPlaybackManager(this._state, this._trackResolver, this._volumeFade);
 
-  /// Проигрывает блок рекламных роликов с crossfade переходами
-  Future<void> playCommercials(
+  /// Проигрывает блок рекламных роликов с crossfade переходами.
+  /// Возвращает true если реклама реально проигралась (или начала проигрываться
+  /// до точки невозврата — resume-after-commercial). false если skipped по
+  /// гарду (паузе, navigation, пустой список, уже играет другая реклама).
+  /// Caller должен сохранять lastPlayTime только при true.
+  Future<bool> playCommercials(
     List<CommercialTrack> commercialTracks,
     String commercialName,
   ) async {
     if (_state.isPlayingCommercial) {
       debugPrint('[AudioService] Already playing commercial, skipping');
-      return;
+      return false;
     }
 
     if (commercialTracks.isEmpty) {
       debugPrint('[AudioService] No commercial tracks to play');
-      return;
+      return false;
     }
 
     if (_state.isNavigating) {
       debugPrint('[AudioService] Player is navigating, skipping commercial');
-      return;
+      return false;
     }
 
     if (!_state.audioPlayer.playing) {
       debugPrint('[AudioService] Player is not playing, skipping commercial');
-      return;
+      return false;
     }
 
     _state.isPlayingCommercial = true;
@@ -55,8 +59,13 @@ class CommercialPlaybackManager {
     _state.savedMusicVolume = _state.audioPlayer.volume;
     debugPrint('[AudioService] Saved music volume: ${_state.savedMusicVolume}');
 
+    // ВАЖНО: +0.2 — это буст громкости рекламы НАД текущей громкостью музыки,
+    // а не абсолютный минимум. Если пользователь замьютил плеер (volume=0),
+    // буст всё равно даёт 0.2 — слышимый звук на замьюченном плеере. Реклама
+    // должна уважать mute так же, как обычные треки.
+    final savedVolume = _state.savedMusicVolume ?? _state.normalVolume;
     final targetCommercialVolume =
-        ((_state.savedMusicVolume ?? _state.normalVolume) + 0.2).clamp(0.0, 2.0);
+        savedVolume <= 0.0 ? 0.0 : (savedVolume + 0.2).clamp(0.0, 2.0);
 
     try {
       // ===== CROSSFADE: Музыка → Первый рекламный ролик (2 сек) =====
@@ -122,6 +131,19 @@ class CommercialPlaybackManager {
           }
 
           _state.onTrackChanged?.call();
+
+          // POST /schedule/current_commercial — для сервера это impression
+          // конкретного ролика. Fire-and-forget; сетевой сбой не должен
+          // прерывать рекламный блок.
+          final apiService = _state.apiService;
+          final authCode = _state.authCode;
+          if (apiService != null && authCode != null && authCode.isNotEmpty) {
+            apiService
+                .sendCurrentCommercial(commercial.id, authCode)
+                .catchError((e) {
+              debugPrint('[AudioService] sendCurrentCommercial error: $e');
+            });
+          }
 
           int attempts = 0;
           while (_state.audioPlayer.duration == null && attempts < 50) {
@@ -203,7 +225,7 @@ class CommercialPlaybackManager {
             _state.isResumingAfterCommercial = false;
             _state.resumeStartTime = null;
             _state.savedMusicVolume = null;
-            return;
+            return true; // реклама уже проиграла, не смогли только вернуться к музыке
           }
           debugPrint('[AudioService] Resuming with: $audioSource');
 
@@ -256,6 +278,7 @@ class CommercialPlaybackManager {
           _state.resumeStartTime = null;
           _state.savedMusicVolume = null;
 
+          _state.onMusicResumedAfterCommercial?.call();
           _state.onTrackChanged?.call();
         } catch (e) {
           debugPrint('[AudioService] Error resuming track: $e');
@@ -281,6 +304,7 @@ class CommercialPlaybackManager {
               '[AudioService] Resuming flag cleared after error restoration',
             );
 
+            _state.onMusicResumedAfterCommercial?.call();
             _state.onTrackChanged?.call();
           } catch (e2) {
             debugPrint(
@@ -294,5 +318,6 @@ class CommercialPlaybackManager {
         _state.resumeStartTime = null;
       }
     }
+    return true;
   }
 }

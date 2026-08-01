@@ -67,6 +67,10 @@ class AudioServiceState {
   ProcessingState? lastLoggedProcessingState;
   bool? lastLoggedPlayingState;
   StreamSubscription<bool>? playingStateSubscription;
+  /// Последний отправленный на сервер статус канала ('active' | 'inactive').
+  /// Де-дуп для PATCH /schedule/channel: шлём только когда статус реально
+  /// поменялся, иначе playerStateStream тикал бы спам.
+  String? lastSentChannelStatus;
   // ── Track start notification ──
   bool shouldNotifyTrackStarted = false;
   int? pendingTrackId;
@@ -108,6 +112,7 @@ class AudioServiceState {
   Function()? onTrackCompleted;
   Function()? onTrackChanged;
   Function()? onTrackSwitched;
+  Function()? onMusicResumedAfterCommercial;
   Function()? onPlaylistChanged;
   Function()? onPlaylistReady;
   Function()? onCheckActivePlaylists;

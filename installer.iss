@@ -2,7 +2,7 @@
 ; Installs to AppData\Local\SoundService
 
 #define MyAppName "Sound Service"
-#define MyAppVersion "1.5.0"
+#define MyAppVersion "1.4.21"
 #define MyAppExeName "SoundService.exe"
 #define MyBuildDir "build\windows\x64\runner\Release"
 
@@ -69,6 +69,14 @@ Source: "vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 Source: "vc_redist.x64.exe"; DestDir: "{app}"; DestName: "VC_redist.x64.exe"; Flags: ignoreversion
 
 
+[Registry]
+; Автозапуск на уровне машины (HKLM) — срабатывает для любого пользователя,
+; который логинится. Делаем здесь чтобы не требовать UAC в самом приложении.
+; uninsdeletevalue — запись удаляется при деинсталляции.
+Root: HKLM; Subkey: "SOFTWARE\Microsoft\Windows\CurrentVersion\Run"; \
+  ValueType: string; ValueName: "{#MyAppName}"; ValueData: """{app}\{#MyAppExeName}"""; \
+  Flags: uninsdeletevalue
+
 [UninstallDelete]
 ; Remove entire app folder including cache, tracks and settings
 Type: filesandordirs; Name: "{app}"
@@ -81,15 +89,19 @@ Filename: "taskkill.exe"; Parameters: "/f /im {#MyAppExeName}"; \
 Filename: "taskkill.exe"; Parameters: "/f /im music_player_v3.exe"; \
   Flags: runhidden; RunOnceId: "KillLegacyProcess"
 
-; 2. Удаляем задачу автозапуска из Планировщика задач Windows
+; 2. Миграция: удаляем старый Task Scheduler trigger (если остался от 1.4.12 и ниже)
 Filename: "schtasks.exe"; Parameters: "/delete /tn ""SoundService"" /f"; \
-  Flags: runhidden; RunOnceId: "RemoveAutostartTask"
+  Flags: runhidden; RunOnceId: "RemoveLegacyAutostartTask"
 
-; 3. Пауза чтобы ОС освободила файловые дескрипторы после завершения процесса
+; 3. Миграция: удаляем старый HKCU\Run (был fallback в старых версиях)
+Filename: "reg.exe"; Parameters: "delete ""HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"" /v ""Sound Service"" /f"; \
+  Flags: runhidden; RunOnceId: "RemoveLegacyHKCURun"
+
+; 4. Пауза чтобы ОС освободила файловые дескрипторы после завершения процесса
 Filename: "cmd.exe"; Parameters: "/c ping -n 2 127.0.0.1 > nul"; \
   Flags: runhidden; RunOnceId: "WaitForProcessExit"
 
-; 4. Remove desktop shortcut created programmatically via PowerShell (createDesktopShortcut)
+; 5. Remove desktop shortcut created programmatically via PowerShell (createDesktopShortcut)
 ; The [Icons] shortcut is removed automatically, but the PowerShell one may be at a different path
 Filename: "powershell.exe"; \
   Parameters: "-Command ""Remove-Item -Path '$env:USERPROFILE\Desktop\Sound Service.lnk' -ErrorAction SilentlyContinue"""; \
@@ -105,7 +117,16 @@ Filename: "{tmp}\vc_redist.x64.exe"; Parameters: "/install /quiet /norestart"; \
   StatusMsg: "Installing Visual C++ Runtime..."; \
   Flags: waituntilterminated; Check: ShouldInstallVCRedist
 
-; 2. Launch Sound Service after installation
+; 2. Миграция при апгрейде: убираем старый Task Scheduler trigger
+; (использовался до 1.4.12, теперь автозапуск через HKLM\Run в [Registry])
+Filename: "schtasks.exe"; Parameters: "/delete /tn ""SoundService"" /f"; \
+  Flags: runhidden
+
+; 3. Миграция: убираем старый HKCU\Run fallback
+Filename: "reg.exe"; Parameters: "delete ""HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"" /v ""Sound Service"" /f"; \
+  Flags: runhidden
+
+; 4. Launch Sound Service after installation
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch Sound Service"; Flags: nowait postinstall
 
 [Code]

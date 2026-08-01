@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io' show HttpDate;
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import '../models/playlist.dart';
@@ -7,13 +8,22 @@ import '../exceptions/api_exceptions.dart';
 
 class ApiService {
   static const String baseUrl = 'https://soundservice.me/api/v1';
-  final Dio _dio = Dio();
+  final Dio _dio;
 
   /// Callback для обработки неавторизованного доступа
   /// Вызывается при получении 401, 403, 404 от сервера
   Function()? onUnauthorized;
 
-  ApiService() {
+  /// Вызывается на КАЖДЫЙ успешный или неуспешный HTTP-ответ, если сервер
+  /// прислал заголовок Date. Источник синхронизации времени вместо NTP —
+  /// см. ScheduleService._onServerDateReceived(). HTTPS (в отличие от
+  /// NTP/UDP-123) практически никогда не блокируется сетью/роутером, и этот
+  /// заголовок приходит бесплатно на каждый уже происходящий запрос.
+  void Function(DateTime serverUtc)? onServerDate;
+
+  /// [dio] — тестовый seam: позволяет подставить Dio с моком
+  /// httpClientAdapter вместо реальной сети (см. test/services/api_service_test.dart).
+  ApiService({Dio? dio}) : _dio = dio ?? Dio() {
     // Настройка таймаутов и параметров соединения
     _dio.options.connectTimeout = const Duration(seconds: 30);
     _dio.options.receiveTimeout = const Duration(seconds: 30);
@@ -28,6 +38,28 @@ class ApiService {
       'Pragma': 'no-cache',
       'Expires': '0',
     };
+
+    _dio.interceptors.add(
+      InterceptorsWrapper(
+        onResponse: (response, handler) {
+          _captureServerDate(response.headers.value('date'));
+          handler.next(response);
+        },
+        onError: (error, handler) {
+          _captureServerDate(error.response?.headers.value('date'));
+          handler.next(error);
+        },
+      ),
+    );
+  }
+
+  void _captureServerDate(String? dateHeader) {
+    if (dateHeader == null || onServerDate == null) return;
+    try {
+      onServerDate!(HttpDate.parse(dateHeader));
+    } catch (e) {
+      debugPrint('[ApiService] Could not parse Date header "$dateHeader": $e');
+    }
   }
 
   // ─────────────────────────────────────────────────────────────
@@ -411,45 +443,13 @@ class ApiService {
     }
   }
 
-  /// Отправляет ID текущего играющего трека (музыки) на сервер
-  Future<void> sendCurrentSong(int songId, String authCode) async {
-    if (authCode.isEmpty || authCode.trim().isEmpty) return;
-
-    try {
-      debugPrint('[ApiService] POST /schedule/current_song id=$songId');
-      // Отправляем id трека вместе с кодом безопасности в теле запроса
-      final response = await _dio.post(
-        '$baseUrl/schedule/current_song',
-        data: {'id': songId, 'code': authCode},
-        options: Options(
-          contentType: 'application/json',
-        ),
-      );
-
-      if (response.statusCode == 401 || response.statusCode == 403) {
-        debugPrint('[ApiService] Unauthorized (${response.statusCode})');
-        return;
-      }
-    } on DioException catch (e) {
-      debugPrint('[ApiService] DioException in sendCurrentSong: ${e.message}');
-      if (e.response != null) {
-        debugPrint('[ApiService] Response status: ${e.response?.statusCode}');
-        try {
-          debugPrint('[ApiService] Response data: ${e.response?.data}');
-        } catch (_) {}
-      }
-      try {
-        debugPrint('[ApiService] Request headers: ${e.requestOptions.headers}');
-      } catch (_) {}
-      if (e.response?.statusCode == 401) {
-        debugPrint('[ApiService] Unauthorized (401)');
-      }
-    } catch (e) {
-      // Не критично
-    }
-  }
-
-  /// Добавляет песню в черный список на сервере
+  /// Добавляет песню в черный список на сервере.
+  ///
+  /// Swagger: POST /schedule/ban_song — {in: formData, name: id}, никакого
+  /// поля code. Раньше слали id в JSON-теле — сервер, читающий form-data
+  /// (request.form), получал пустой id и бан тихо не применялся. Авторизация
+  /// уже едет глобальным заголовком X-Auth-Token (см. setToken()), поэтому
+  /// authCode здесь только как readiness-guard, в запрос не идёт.
   Future<void> banSong(int songId, String authCode) async {
     if (authCode.isEmpty || authCode.trim().isEmpty) {
       throw Exception('authCode пустой');
@@ -459,8 +459,8 @@ class ApiService {
     try {
       final response = await _dio.post(
         '$baseUrl/schedule/ban_song',
-        data: {'id': songId, 'code': authCode},
-        options: Options(contentType: 'application/json'),
+        data: {'id': songId},
+        options: Options(contentType: Headers.formUrlEncodedContentType),
       );
 
       final status = response.statusCode ?? 0;
@@ -486,7 +486,26 @@ class ApiService {
     }
   }
 
-  /// Отправляет ID текущей играющей рекламы на сервер
+  /// Отправляет ID текущего трека на сервер (для истории проигрывания /
+  /// индикатора "В ЭФИРЕ" в админке). Swagger: POST /schedule/current_song
+  /// — {in: formData, name: id}. Fire-and-forget, сетевой сбой не должен
+  /// влиять на воспроизведение.
+  Future<void> sendCurrentSong(int songId, String authCode) async {
+    if (authCode.isEmpty || authCode.trim().isEmpty) return;
+    try {
+      debugPrint('[ApiService] POST /schedule/current_song id=$songId');
+      await _dio.post(
+        '$baseUrl/schedule/current_song',
+        data: {'id': songId},
+        options: Options(contentType: Headers.formUrlEncodedContentType),
+      );
+    } catch (e) {
+      debugPrint('[ApiService] sendCurrentSong error: $e');
+    }
+  }
+
+  /// Отправляет ID текущей играющей рекламы на сервер.
+  /// Swagger: POST /schedule/current_commercial — {in: formData, name: id}.
   Future<void> sendCurrentCommercial(int commercialId, String authCode) async {
     try {
       debugPrint(
@@ -495,29 +514,25 @@ class ApiService {
       await _dio.post(
         '$baseUrl/schedule/current_commercial',
         data: {'id': commercialId},
-        options: Options(
-          contentType: 'application/json',
-          headers: {'X-Auth-Token': authCode},
-        ),
+        options: Options(contentType: Headers.formUrlEncodedContentType),
       );
     } catch (_) {
       // Не критично
     }
   }
 
-  /// Отправляет статус канала (active/inactive)
+  /// Отправляет статус канала (active/inactive).
+  /// Тот же контракт что и у ban_song/current_song/current_commercial —
+  /// form-data, без code в теле (авторизация глобальным заголовком).
   Future<void> sendChannelStatus(String status, String authCode) async {
     if (authCode.isEmpty || authCode.trim().isEmpty) return;
 
     try {
       debugPrint('[ApiService] PATCH /schedule/channel status=$status');
-      // Отправляем статус канала вместе с кодом безопасности в теле запроса
       await _dio.patch(
         '$baseUrl/schedule/channel',
-        data: {'status': status, 'code': authCode},
-        options: Options(
-          contentType: 'application/json',
-        ),
+        data: {'status': status},
+        options: Options(contentType: Headers.formUrlEncodedContentType),
       );
       debugPrint('[ApiService] Channel status sent: $status');
     } on DioException catch (e) {
