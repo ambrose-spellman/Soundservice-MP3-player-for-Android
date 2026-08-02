@@ -610,13 +610,14 @@ class ScheduleService extends ChangeNotifier {
       // реконструкция была источником ложных "плейлисты изменились" на
       // каждом тике, пока не все активные плейлисты успевали скачать хотя
       // бы 1 трек.
-      final deactivatedIds =
-          _lastKnownActivePlaylistIds.difference(currentActivePlaylistIds);
-      _downloadTriggeredPlaylistIds.removeAll(deactivatedIds);
+      final diff = diffActivePlaylistIds(
+        currentActivePlaylistIds: currentActivePlaylistIds,
+        lastKnownActivePlaylistIds: _lastKnownActivePlaylistIds,
+        downloadTriggeredPlaylistIds: _downloadTriggeredPlaylistIds,
+      );
+      _downloadTriggeredPlaylistIds.removeAll(diff.deactivated);
 
-      final newActivePlaylistIds = currentActivePlaylistIds
-          .difference(_lastKnownActivePlaylistIds)
-          .difference(_downloadTriggeredPlaylistIds);
+      final newActivePlaylistIds = diff.newlyActivated;
 
       if (newActivePlaylistIds.isNotEmpty) {
         debugPrint(
@@ -653,7 +654,7 @@ class ScheduleService extends ChangeNotifier {
   }
 
   /// Сравнивает два списка треков
-  bool _tracksListsEqual(List<Track> list1, List<Track> list2) {
+  static bool _tracksListsEqual(List<Track> list1, List<Track> list2) {
     if (list1.length != list2.length) return false;
 
     final ids1 = list1.map((t) => t.id).toSet();
@@ -666,6 +667,25 @@ class ScheduleService extends ChangeNotifier {
   bool _setsEqual<T>(Set<T> set1, Set<T> set2) {
     if (set1.length != set2.length) return false;
     return set1.containsAll(set2) && set2.containsAll(set1);
+  }
+
+  /// Вычисляет, какие плейлисты стали активны с последнего цикла (и ещё не
+  /// запускали докачку) и какие деактивировались. Раньше это реконструировалось
+  /// задним числом из содержимого мега-плейлиста, что давало ложные "плейлисты
+  /// изменились" на каждом тике, пока не все активные плейлисты успевали
+  /// скачать хотя бы 1 трек. Static + pure — чтобы можно было протестировать
+  /// именно этот diff без поднятия всего ScheduleService.
+  static ({Set<int> newlyActivated, Set<int> deactivated}) diffActivePlaylistIds({
+    required Set<int> currentActivePlaylistIds,
+    required Set<int> lastKnownActivePlaylistIds,
+    required Set<int> downloadTriggeredPlaylistIds,
+  }) {
+    final deactivated =
+        lastKnownActivePlaylistIds.difference(currentActivePlaylistIds);
+    final newlyActivated = currentActivePlaylistIds
+        .difference(lastKnownActivePlaylistIds)
+        .difference(downloadTriggeredPlaylistIds);
+    return (newlyActivated: newlyActivated, deactivated: deactivated);
   }
 
   /// Запускает периодическое обновление мега-плейлиста
