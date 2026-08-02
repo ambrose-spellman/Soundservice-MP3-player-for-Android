@@ -123,28 +123,4 @@ class PlaybackHistoryManager {
 
     return null;
   }
-
-  /// Устанавливает трек из истории как текущий
-  Future<void> setHistoryTrack(int index, Track track) async {
-    final trackPath = _trackResolver.getLocalPathForTrack(track);
-    if (trackPath == null) {
-      throw Exception('History track ${track.id} has no local path');
-    }
-
-    await _state.audioPlayer.stop();
-    await _state.audioPlayer.setSource(trackPath);
-    await _state.audioPlayer.setVolume(_state.normalVolume);
-    _state.currentTrackIndex = index;
-
-    if (index < _state.currentShuffledTracks.length) {
-      _state.currentShuffledTracks[index] = track;
-    }
-
-    _state.shouldNotifyTrackStarted = true;
-    _state.pendingTrackId = track.id;
-    _state.isHistoryNavigation = true;
-    debugPrint(
-      '[AudioService] History track set, will notify when ready: ${track.id}',
-    );
-  }
 }

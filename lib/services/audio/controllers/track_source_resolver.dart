@@ -262,9 +262,16 @@ class TrackSourceResolver {
   }
 
   /// Обновление плейлиста с новыми скачанными треками
+  ///
+  /// Queue-driven (PlaybackQueue) режим: no-op. `_state.currentShuffledTracks`
+  /// — это лишь зеркало `[current, next?]` очереди; массовый addAll сюда
+  /// (как раньше) расшатывает это зеркало (наблюдали рост до 23 элементов
+  /// вживую в QA-логе) и вообще не нужен — очередь сама подхватывает новые
+  /// скачанные треки через reconcile()/refill().
   Future<void> refreshDownloadedTracks({
     required Future<void> Function() syncWithPlayer,
   }) async {
+    if (_state.onRequestNextTrack != null) return;
     if (_state.currentPlaylist == null || _state.cacheService == null) return;
 
     debugPrint('[AudioService] Обновляем список скачанных треков...');

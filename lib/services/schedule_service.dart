@@ -69,9 +69,15 @@ class ScheduleService extends ChangeNotifier {
   bool _isDownloadPaused = false;
 
   // Плейлисты, для которых уже запущено скачивание. Предотвращает повторный
-  // запуск preload каждую минуту когда треки из нового плейлиста ещё не попали
-  // в мега-плейлист (prevActivePlaylistIds выводится из текущих треков).
+  // запуск preload каждую минуту после активации плейлиста.
   final Set<int> _downloadTriggeredPlaylistIds = {};
+
+  // Реальный набор активных плейлистов на момент последнего _updateMegaPlaylist().
+  // ВАЖНО: раньше "предыдущий" набор восстанавливался задним числом из треков,
+  // уже попавших в _megaPlaylistTracks — это давало ложные "плейлисты изменились"
+  // почти на каждом тике, пока не все активные плейлисты успевали скачать хотя бы
+  // 1 трек (см. диагностику зацикливания мега-плейлиста). Держим реальное состояние.
+  Set<int> _lastKnownActivePlaylistIds = {};
 
   // Минимальное количество треков в кеше перед стартом воспроизведения.
   // По умолчанию 5 (безопасное значение). После замера скорости первого
@@ -215,7 +221,10 @@ class ScheduleService extends ChangeNotifier {
 
     _songIsRandom = isRandom;
 
-    // Перестраиваем мега‑плейлист согласно новому режиму
+    // Перестраиваем мега‑плейлист (для UI) и синхронизируем режим с очередью —
+    // _createMegaPlaylist() уже вызывает _reconcileQueue(), которая пробрасывает
+    // song_is_random в PlaybackQueue (будущий буфер пересобирается под новый
+    // режим, текущий трек не трогается).
     await _createMegaPlaylist();
 
     if (_megaPlaylistTracks.isEmpty) {
@@ -223,17 +232,8 @@ class ScheduleService extends ChangeNotifier {
       return;
     }
 
-    // Обновляем треки в аудиосервисе без прерывания текущего трека
-    _audioService.setShuffledTracks(_megaPlaylistTracks);
-
-    // Если плеер уже играет — принудительно обновляем список треков,
-    // чтобы следующий трек был по новому режиму
     if (_audioService.playing || _audioService.currentTrack != null) {
-      final activePlaylists = getAllActivePlaylists();
-      _audioService.updateActivePlaylists(activePlaylists);
-      _audioService.setShuffledTracks(_megaPlaylistTracks);
-    } else {
-      _audioService.setShuffledTracks(_megaPlaylistTracks);
+      _audioService.updateActivePlaylists(getAllActivePlaylists());
     }
 
     notifyListeners();
@@ -473,164 +473,31 @@ class ScheduleService extends ChangeNotifier {
       return;
     }
 
-    // Собираем скачанные треки по плейлистам.
+    // Собираем скачанные треки по всем активным плейлистам.
     // getCachedTrackIdToPath(): один listdir + File.exists() для audio.mp3 —
     // быстро и фильтрует in-progress .tmp загрузки. Также возвращает пути,
-    // поэтому треки в мега-плейлисте сразу получают localPath (AudioService
-    // не делает дополнительных I/O для поиска файла при воспроизведении).
+    // поэтому треки сразу получают localPath.
+    //
+    // ВАЖНО: этот список больше НЕ определяет порядок/выбор воспроизведения —
+    // это делает PlaybackQueue (через _reconcileQueue() выше). Он служит только
+    // источником для UI (список треков мега-плейлиста, счётчик для блэклиста),
+    // поэтому порядок/балансировка/шаффл здесь не нужны — просто объединение
+    // без дублей. (Раньше здесь был round-robin/random balancing с решаффлом
+    // хвоста — именно этот код годами давал баг "залипание на паре треков",
+    // который мы фиксировали весь день; в queue-driven режиме он не нужен.)
     final cachedIdToPath = await _cacheService.getCachedTrackIdToPath();
-    final perPlaylistTracks = <int, List<Track>>{}; // playlistId -> tracks
-    for (final playlist in activePlaylists) {
-      final downloadedTracks = playlist.tracks
-          .where((t) => cachedIdToPath.containsKey(t.id))
-          .map((t) => t.localPath != null
-              ? t
-              : t.copyWith(localPath: cachedIdToPath[t.id]))
-          .toList();
-      // ВАЖНО: Перемешиваем треки внутри плейлиста только в режиме random
-      // В режиме round-robin сохраняем порядок для равномерного чередования
-      if (_songIsRandom) {
-        downloadedTracks.shuffle();
-      }
-      perPlaylistTracks[playlist.id] = downloadedTracks;
-      // Маппим трек -> имя плейлиста
-      for (final t in downloadedTracks) {
-        _trackIdToPlaylistName[t.id] = playlist.name;
-      }
-    }
-
+    final seen = <int>{};
     final result = <Track>[];
-    if (_songIsRandom) {
-      // ВАЖНО: В режиме random тоже используем балансировку для равномерного распределения
-      // Сначала равномерно чередуем треки из всех плейлистов (как в round-robin),
-      // затем перемешиваем результат. Это гарантирует, что треки из разных плейлистов
-      // будут играть с примерно одинаковой вероятностью, даже если один плейлист
-      // имеет намного больше треков, чем другой.
-      
-      final ids = perPlaylistTracks.keys.toList();
-      final indices = <int, int>{for (final id in ids) id: 0};
-      final trackCounts = <int, int>{
-        for (final id in ids) id: perPlaylistTracks[id]!.length,
-      };
-
-      // Находим минимальное количество треков (количество, которое есть во всех плейлистах)
-      final minCount = trackCounts.values.reduce((a, b) => a < b ? a : b);
-
-
-      // Сначала равномерно чередуем треки из всех плейлистов
-      // Это гарантирует балансировку даже при большом дисбалансе количества треков
-      final balancedTracks = <Track>[];
-      for (int round = 0; round < minCount; round++) {
-        // Перемешиваем порядок плейлистов в каждом раунде для большей случайности
-        final shuffledIds = List<int>.from(ids)..shuffle();
-        for (final id in shuffledIds) {
-          final list = perPlaylistTracks[id]!;
-          if (round < list.length) {
-            balancedTracks.add(list[round]);
-            indices[id] = round + 1;
-          }
-        }
+    for (final playlist in activePlaylists) {
+      for (final t in playlist.tracks) {
+        final path = cachedIdToPath[t.id];
+        if (path == null) continue;
+        _trackIdToPlaylistName[t.id] = playlist.name;
+        if (!seen.add(t.id)) continue;
+        result.add(t.localPath != null ? t : t.copyWith(localPath: path));
       }
-
-      // Затем добавляем оставшиеся треки из плейлистов с большим количеством
-      // Они также распределяются равномерно
-      final remainingPlaylists = <int>[];
-      for (final id in ids) {
-        final remainingInPlaylist = trackCounts[id]! - minCount;
-        if (remainingInPlaylist > 0) {
-          for (int i = 0; i < remainingInPlaylist; i++) {
-            remainingPlaylists.add(id);
-          }
-        }
-      }
-      // Перемешиваем список плейлистов для случайного распределения оставшихся треков
-      remainingPlaylists.shuffle();
-
-      // Распределяем оставшиеся треки
-      for (int i = 0; i < remainingPlaylists.length; i++) {
-        final id = remainingPlaylists[i];
-        final list = perPlaylistTracks[id]!;
-        final idx = indices[id] ?? 0;
-        if (idx < list.length) {
-          balancedTracks.add(list[idx]);
-          indices[id] = idx + 1;
-        }
-      }
-
-      // ВАЖНО: Перемешиваем финальный результат для случайного порядка
-      // но балансировка уже обеспечена равномерным распределением выше
-      balancedTracks.shuffle();
-      result.addAll(balancedTracks);
-
-    } else {
-      // Равномерное распределение: round-robin по активным плейлистам
-      // ВАЖНО: Сначала равномерно чередуем треки из всех плейлистов (по 1 из каждого),
-      // пока есть треки во всех плейлистах. Затем добавляем оставшиеся треки из плейлистов с большим количеством
-      final ids = perPlaylistTracks.keys.toList();
-      final indices = <int, int>{for (final id in ids) id: 0};
-      final trackCounts = <int, int>{
-        for (final id in ids) id: perPlaylistTracks[id]!.length,
-      };
-
-      // Находим минимальное количество треков (количество, которое есть во всех плейлистах)
-      final minCount = trackCounts.values.reduce((a, b) => a < b ? a : b);
-
-
-      // Сначала равномерно чередуем треки из всех плейлистов
-      // Это гарантирует, что из каждого плейлиста будет сыграно примерно одинаковое количество
-      for (int round = 0; round < minCount; round++) {
-        // ВАЖНО: В режиме round-robin НЕ перемешиваем порядок плейлистов для строгого чередования
-        // Используем фиксированный порядок для равномерного распределения
-        final orderedIds = List<int>.from(ids);
-        for (final id in orderedIds) {
-          final list = perPlaylistTracks[id]!;
-          if (round < list.length) {
-            result.add(list[round]);
-            indices[id] = round + 1;
-          }
-        }
-      }
-
-      // Затем добавляем оставшиеся треки из плейлистов, где их больше минимального
-      // Они также распределяются равномерно через round-robin
-      var remaining = trackCounts.values.fold<int>(
-        0,
-        (sum, count) => sum + (count > minCount ? count - minCount : 0),
-      );
-
-      if (remaining > 0) {
-        debugPrint(
-          '[ScheduleService] Adding remaining $remaining tracks from playlists with more tracks',
-        );
-
-        // Создаем список плейлистов, у которых остались треки
-        final remainingPlaylists = <int>[];
-        for (final id in ids) {
-          final remainingInPlaylist = trackCounts[id]! - minCount;
-          if (remainingInPlaylist > 0) {
-            for (int i = 0; i < remainingInPlaylist; i++) {
-              remainingPlaylists.add(id);
-            }
-          }
-        }
-        // ВАЖНО: В режиме round-robin НЕ перемешиваем оставшиеся треки для строгого чередования
-        // Оставляем их в порядке плейлистов для равномерного распределения
-
-        // Распределяем оставшиеся треки
-        for (int i = 0; i < remainingPlaylists.length; i++) {
-          final id = remainingPlaylists[i];
-          final list = perPlaylistTracks[id]!;
-          final idx = indices[id] ?? 0;
-          if (idx < list.length) {
-            result.add(list[idx]);
-            indices[id] = idx + 1;
-          }
-        }
-      }
-
     }
     _megaPlaylistTracks = result;
-
   }
 
   /// Получает скачанные треки для плейлиста
@@ -647,7 +514,14 @@ class ScheduleService extends ChangeNotifier {
     return downloadedTracks;
   }
 
-  /// Обновляет мега-плейлист (добавляет новые треки, убирает старые)
+  /// Обновляет мега-плейлист. ВАЖНО: это больше не влияет на то, что реально
+  /// играет — выбор трека полностью делает PlaybackQueue (через
+  /// _reconcileQueue() ниже). Этот список — источник для UI (список треков
+  /// мега-плейлиста в player_screen, счётчик для блэклиста), поэтому здесь
+  /// просто объединение скачанных треков активных плейлистов, без
+  /// балансировки/шаффла/решаффла хвоста — раньше именно эта логика годами
+  /// давала баг "залипание на паре треков, пока десятки скачанных лежат
+  /// недостижимыми в хвосте".
   Future<void> _updateMegaPlaylist() async {
     // ВАЖНО: В офлайне НЕ обновляем мега-плейлист, чтобы не нарушить текущее воспроизведение
     // Мега-плейлист остается с текущими скачанными треками из кеша
@@ -656,8 +530,6 @@ class ScheduleService extends ChangeNotifier {
     }
 
     // Мьютекс: при флапе интернета несколько вызовов могут прийти параллельно.
-    // Каждый пересобирает _currentShuffledTracks и смещает _currentTrackIndex —
-    // это приводит к зависанию плеера. Пропускаем если уже идёт обновление.
     if (_isUpdatingMegaPlaylist) {
       debugPrint('[ScheduleService] _updateMegaPlaylist skipped — already updating');
       return;
@@ -672,532 +544,109 @@ class ScheduleService extends ChangeNotifier {
 
     _isUpdatingMegaPlaylist = true;
     try {
-    await _reconcileQueue(); // migration: держим очередь тёплой (источник + буфер)
+      await _reconcileQueue(); // migration: держим очередь тёплой (источник + буфер)
 
-    final now = getNowSynced();
-    final activePlaylists = getAllActivePlaylists(now);
+      final now = getNowSynced();
+      final activePlaylists = getAllActivePlaylists(now);
+      final currentActivePlaylistIds = activePlaylists.map((p) => p.id).toSet();
 
-    if (activePlaylists.isEmpty) {
-      debugPrint(
-        '[ScheduleService] No active playlists, clearing mega playlist',
-      );
-      _megaPlaylistTracks.clear();
-
-      // Если плеер играл — останавливаем немедленно, не ждём следующего тика
-      if (_currentActivePlaylist != null) {
+      if (activePlaylists.isEmpty) {
         debugPrint(
-          '[ScheduleService] Active playlist gone — stopping playback immediately',
+          '[ScheduleService] No active playlists, clearing mega playlist',
         );
-        _currentActivePlaylist = null;
-        final isPlaying =
-            _audioService.playing || _audioService.currentTrack != null;
-        try {
-          if (isPlaying) {
-            await _audioService.fadeOut(const Duration(milliseconds: 2000));
-          }
-          await _audioService.stop();
-        } catch (_) {
-          await _audioService.stop();
-        }
-        _audioService.updateActivePlaylists([]);
-        _audioService.clearAllTracks();
-        notifyListeners();
-      }
-      return;
-    }
+        _megaPlaylistTracks.clear();
+        _lastKnownActivePlaylistIds = {};
+        _downloadTriggeredPlaylistIds.clear();
 
-    // Собираем скачанные треки по плейлистам
-    final perPlaylistTracks = <int, List<Track>>{}; // playlistId -> tracks
-    for (final playlist in activePlaylists) {
-      final downloadedTracks = await _getDownloadedTracksForPlaylist(playlist);
-      // ДИАГНОСТИКА: ловим случаи, когда в кэше плейлиста числится мало треков
-      // (playlist.tracks — устаревший локальный список), но на диске реально
-      // скачано намного больше — тогда мега-плейлист занижает вклад этого
-      // плейлиста, хотя пользователь видит полный кэш на диске.
-      debugPrint(
-        '[ScheduleService] MEGA-DEBUG "${playlist.name}": playlist.tracks=${playlist.tracks.length}, downloaded=${downloadedTracks.length}',
-      );
-      // ВАЖНО: Перемешиваем треки внутри плейлиста только в режиме random
-      // В режиме round-robin сохраняем порядок для строгого чередования
-      if (_songIsRandom) {
-        downloadedTracks.shuffle();
-      }
-      perPlaylistTracks[playlist.id] = downloadedTracks;
-      for (final t in downloadedTracks) {
-        _trackIdToPlaylistName[t.id] = playlist.name;
-      }
-    }
-
-    // Формируем новый список в зависимости от режима
-    final rebuilt = <Track>[];
-    if (_songIsRandom) {
-      // ВАЖНО: В режиме random тоже используем балансировку для равномерного распределения
-      // Сначала равномерно чередуем треки из всех плейлистов (как в round-robin),
-      // затем перемешиваем результат. Это гарантирует, что треки из разных плейлистов
-      // будут играть с примерно одинаковой вероятностью, даже если один плейлист
-      // имеет намного больше треков, чем другой.
-      
-      final ids = perPlaylistTracks.keys.toList();
-      final indices = <int, int>{for (final id in ids) id: 0};
-      final trackCounts = <int, int>{
-        for (final id in ids) id: perPlaylistTracks[id]!.length,
-      };
-
-      // Находим минимальное количество треков
-      final minCount = trackCounts.values.reduce((a, b) => a < b ? a : b);
-
-      // Сначала равномерно чередуем треки из всех плейлистов
-      // Перемешиваем порядок плейлистов в каждом раунде для большей случайности
-      for (int round = 0; round < minCount; round++) {
-        final shuffledIds = List<int>.from(ids)..shuffle();
-        for (final id in shuffledIds) {
-          final list = perPlaylistTracks[id]!;
-          if (round < list.length) {
-            rebuilt.add(list[round]);
-            indices[id] = round + 1;
-          }
-        }
-      }
-
-      // Затем добавляем оставшиеся треки из плейлистов с большим количеством
-      final remainingPlaylists = <int>[];
-      for (final id in ids) {
-        final remainingInPlaylist = trackCounts[id]! - minCount;
-        if (remainingInPlaylist > 0) {
-          for (int i = 0; i < remainingInPlaylist; i++) {
-            remainingPlaylists.add(id);
-          }
-        }
-      }
-      // Перемешиваем список плейлистов для случайного распределения оставшихся треков
-      remainingPlaylists.shuffle();
-
-      // Распределяем оставшиеся треки
-      for (int i = 0; i < remainingPlaylists.length; i++) {
-        final id = remainingPlaylists[i];
-        final list = perPlaylistTracks[id]!;
-        final idx = indices[id] ?? 0;
-        if (idx < list.length) {
-          rebuilt.add(list[idx]);
-          indices[id] = idx + 1;
-        }
-      }
-
-      // ВАЖНО: Перемешиваем финальный результат для случайного порядка
-      // но балансировка уже обеспечена равномерным распределением выше
-      rebuilt.shuffle();
-    } else {
-      // Равномерное распределение для обновления мега-плейлиста
-      final ids = perPlaylistTracks.keys.toList();
-      final indices = <int, int>{for (final id in ids) id: 0};
-      final trackCounts = <int, int>{
-        for (final id in ids) id: perPlaylistTracks[id]!.length,
-      };
-
-      // Находим минимальное количество треков
-      final minCount = trackCounts.values.reduce((a, b) => a < b ? a : b);
-
-      // Сначала равномерно чередуем треки из всех плейлистов
-      // ВАЖНО: В режиме round-robin НЕ перемешиваем порядок плейлистов для строгого чередования
-      for (int round = 0; round < minCount; round++) {
-        final orderedIds = List<int>.from(ids);
-        for (final id in orderedIds) {
-          final list = perPlaylistTracks[id]!;
-          if (round < list.length) {
-            rebuilt.add(list[round]);
-            indices[id] = round + 1;
-          }
-        }
-      }
-
-      // Затем добавляем оставшиеся треки
-      final remainingPlaylists = <int>[];
-      for (final id in ids) {
-        final remainingInPlaylist = trackCounts[id]! - minCount;
-        if (remainingInPlaylist > 0) {
-          for (int i = 0; i < remainingInPlaylist; i++) {
-            remainingPlaylists.add(id);
-          }
-        }
-      }
-      // ВАЖНО: В режиме round-robin НЕ перемешиваем оставшиеся треки для строгого чередования
-      // Оставляем их в порядке плейлистов для равномерного распределения
-
-      for (int i = 0; i < remainingPlaylists.length; i++) {
-        final id = remainingPlaylists[i];
-        final list = perPlaylistTracks[id]!;
-        final idx = indices[id] ?? 0;
-        if (idx < list.length) {
-          rebuilt.add(list[idx]);
-          indices[id] = idx + 1;
-        }
-      }
-    }
-
-    // ВАЖНО: Проверяем, изменились ли активные плейлисты
-    // Если изменились, нужно перестроить мега-плейлист полностью, даже во время воспроизведения
-    final prevActivePlaylistIds = _megaPlaylistTracks
-        .map((t) => _trackIdToPlaylistName[t.id])
-        .where((name) => name != null)
-        .map(
-          (name) => _playlists
-              .where((p) => p.name == name)
-              .map((p) => p.id)
-              .firstOrNull,
-        )
-        .where((id) => id != null)
-        .cast<int>()
-        .toSet();
-
-    final currentActivePlaylistIds = activePlaylists.map((p) => p.id).toSet();
-    final activePlaylistsChanged = !_setsEqual(
-      prevActivePlaylistIds,
-      currentActivePlaylistIds,
-    );
-
-    // Если активные плейлисты изменились, перестраиваем полностью
-    if (activePlaylistsChanged) {
-      debugPrint(
-        '[ScheduleService] Active playlists changed: previous=$prevActivePlaylistIds, current=$currentActivePlaylistIds',
-      );
-
-      // Полностью перестраиваем мега-плейлист
-      _megaPlaylistTracks = rebuilt;
-
-      // Обновляем треки в аудиосервисе
-      if (_megaPlaylistTracks.isNotEmpty) {
-        final currentTrack = _audioService.currentTrack;
-
-        // ВАЖНО: НЕ останавливаем текущий трек, даже если он из неактивного плейлиста
-        // Позволяем ему доиграть до конца, следующий трек будет из нового активного плейлиста
-        if (currentTrack != null) {
-          final currentTrackPlaylistName =
-              _trackIdToPlaylistName[currentTrack.id];
-          final isCurrentTrackFromActivePlaylist =
-              currentTrackPlaylistName != null &&
-              activePlaylists.any((p) => p.name == currentTrackPlaylistName);
-
-          if (!isCurrentTrackFromActivePlaylist) {
-          }
-
-          // Проверяем, есть ли текущий трек в новом мега-плейлисте
-          final currentTrackInNewPlaylist = _megaPlaylistTracks.any(
-            (t) => t.id == currentTrack.id,
+        // Если плеер играл — останавливаем немедленно, не ждём следующего тика
+        if (_currentActivePlaylist != null) {
+          debugPrint(
+            '[ScheduleService] Active playlist gone — stopping playback immediately',
           );
-
-          if (currentTrackInNewPlaylist) {
-            // Текущий трек есть в новом плейлисте - находим его индекс
-            final newIndex = _megaPlaylistTracks.indexWhere(
-              (t) => t.id == currentTrack.id,
-            );
-            if (newIndex != -1) {
-              // ВАЖНО: Используем безопасное обновление - не останавливаем воспроизведение
-              // Текущий трек доиграет до конца, затем переключится на следующий из нового плейлиста
-              _audioService.setShuffledTracks(_megaPlaylistTracks);
-              // ВАЖНО: Не меняем текущий индекс сейчас - текущий трек доиграет до конца
-              // После завершения трека метод next() автоматически переключится на следующий трек
-              // из нового плейлиста (newIndex + 1)
-            } else {
-              // Текущий трек не найден в новом плейлисте - обновляем треки
-              // Следующий трек будет первым из нового активного плейлиста
-              debugPrint(
-                '[ScheduleService] Current track not found in new mega playlist, next track will be first from active playlist',
-              );
-              _audioService.setShuffledTracks(_megaPlaylistTracks);
-              // Устанавливаем индекс на -1 (последний трек), чтобы следующий был первым (0) из нового плейлиста
-              // Это гарантирует, что при завершении текущего трека next() переключится на первый трек нового плейлиста
-              _audioService.setCurrentTrackIndexForNext(
-                _megaPlaylistTracks.length - 1,
-              );
+          _currentActivePlaylist = null;
+          final isPlaying =
+              _audioService.playing || _audioService.currentTrack != null;
+          try {
+            if (isPlaying) {
+              await _audioService.fadeOut(const Duration(milliseconds: 2000));
             }
-          } else {
-            // Текущего трека нет в новом плейлисте - обновляем треки
-            // ВАЖНО: Текущий трек будет сохранен в AudioService как временный трек
-            // Следующий трек будет первым из нового активного плейлиста
-            debugPrint(
-              '[ScheduleService] Current track not in new mega playlist, will be preserved as temporary. Next track will be first from active playlist.',
-            );
-            _audioService.setShuffledTracks(_megaPlaylistTracks);
-            // ВАЖНО: НЕ устанавливаем индекс здесь - AudioService сам сохранит текущий трек
-            // и установит индекс на 0 (временный трек), после завершения переключится на новый плейлист
+            await _audioService.stop();
+          } catch (_) {
+            await _audioService.stop();
           }
-        } else {
-          // Нет текущего трека - просто обновляем треки
-          _audioService.setShuffledTracks(_megaPlaylistTracks);
+          _audioService.updateActivePlaylists([]);
+          _audioService.clearAllTracks();
+          notifyListeners();
         }
-
-        debugPrint(
-          '[ScheduleService] Updated AudioService with rebuilt mega playlist (${_megaPlaylistTracks.length} tracks). Current track will finish, then switch to new active playlist.',
-        );
+        return;
       }
 
-      // ВАЖНО: Начинаем скачивание для новых активных плейлистов
-      // чтобы их треки были доступны для воспроизведения
+      // Собираем скачанные треки по всем активным плейлистам (без дублей).
+      final cachedIdToPath = await _cacheService.getCachedTrackIdToPath();
+      final seen = <int>{};
+      final result = <Track>[];
+      for (final playlist in activePlaylists) {
+        // ДИАГНОСТИКА: ловим случаи, когда в кэше плейлиста числится мало
+        // треков (playlist.tracks — устаревший локальный список), но на диске
+        // реально скачано намного больше.
+        final downloadedCount =
+            playlist.tracks.where((t) => cachedIdToPath.containsKey(t.id)).length;
+        debugPrint(
+          '[ScheduleService] MEGA-DEBUG "${playlist.name}": playlist.tracks=${playlist.tracks.length}, downloaded=$downloadedCount',
+        );
+        for (final t in playlist.tracks) {
+          final path = cachedIdToPath[t.id];
+          if (path == null) continue;
+          _trackIdToPlaylistName[t.id] = playlist.name;
+          if (!seen.add(t.id)) continue;
+          result.add(t.localPath != null ? t : t.copyWith(localPath: path));
+        }
+      }
 
-      // Очищаем ID деактивированных плейлистов чтобы при повторной активации
-      // скачивание запустилось снова.
-      final deactivatedIds = prevActivePlaylistIds.difference(currentActivePlaylistIds);
+      // Начинаем скачивание для новых активных плейлистов, чтобы их треки
+      // стали доступны для воспроизведения. Используем реальный "предыдущий"
+      // набор активных плейлистов (_lastKnownActivePlaylistIds), а не
+      // восстановленный задним числом из содержимого мега-плейлиста — та
+      // реконструкция была источником ложных "плейлисты изменились" на
+      // каждом тике, пока не все активные плейлисты успевали скачать хотя
+      // бы 1 трек.
+      final deactivatedIds =
+          _lastKnownActivePlaylistIds.difference(currentActivePlaylistIds);
       _downloadTriggeredPlaylistIds.removeAll(deactivatedIds);
 
-      // prevActivePlaylistIds выводится из треков в мега-плейлисте, а не из
-      // расписания. Пока треки нового плейлиста не скачаны, его ID отсутствует
-      // в prevActivePlaylistIds и каждый вызов _updateMegaPlaylist() видит его
-      // как «новый» — это приводит к повторному запуску скачивания каждую минуту.
-      // _downloadTriggeredPlaylistIds запоминает, для каких плейлистов скачивание
-      // уже было запущено, и предотвращает дублирование.
       final newActivePlaylistIds = currentActivePlaylistIds
-          .difference(prevActivePlaylistIds)
+          .difference(_lastKnownActivePlaylistIds)
           .difference(_downloadTriggeredPlaylistIds);
 
       if (newActivePlaylistIds.isNotEmpty) {
         debugPrint(
-          '[ScheduleService] New active playlists detected in mega playlist update: $newActivePlaylistIds, starting download',
+          '[ScheduleService] New active playlists detected: $newActivePlaylistIds, starting download',
         );
-
         for (final playlistId in newActivePlaylistIds) {
-          final newPlaylist = activePlaylists.firstWhere(
-            (p) => p.id == playlistId,
-            orElse: () => Playlist(
-              id: -1,
-              name: '',
-              startTime: '',
-              endTime: '',
-              days: [],
-              startDate: '',
-              endDate: '',
-              tracks: [],
-            ),
+          final newPlaylist = activePlaylists.firstWhere((p) => p.id == playlistId);
+          _downloadTriggeredPlaylistIds.add(playlistId);
+          debugPrint(
+            '[ScheduleService] Starting download for newly activated playlist: ${newPlaylist.name}',
           );
-
-          if (newPlaylist.id != -1) {
-            _downloadTriggeredPlaylistIds.add(playlistId);
+          _preloadPlaylistFirstTracksForAll(newPlaylist).catchError((e) {
             debugPrint(
-              '[ScheduleService] Starting download for newly activated playlist: ${newPlaylist.name}',
+              '[ScheduleService] Error starting download for ${newPlaylist.name}: $e',
             );
-            // Начинаем скачивание в фоне, не блокируя основной поток
-            _preloadPlaylistFirstTracksForAll(newPlaylist).catchError((e) {
-              debugPrint(
-                '[ScheduleService] Error starting download for ${newPlaylist.name}: $e',
-              );
-            });
-          }
+          });
         }
       }
 
-      notifyListeners();
-      return;
-    }
+      _lastKnownActivePlaylistIds = currentActivePlaylistIds;
 
-    // Если активные плейлисты не изменились, используем безопасное обновление
-    final prevIds = _megaPlaylistTracks.map((t) => t.id).toSet();
-    final newIds = rebuilt.map((t) => t.id).toSet();
-    final addedIds = newIds.difference(prevIds);
-    final removedIds = prevIds.difference(newIds);
+      final changed = result.length != _megaPlaylistTracks.length ||
+          !_tracksListsEqual(result, _megaPlaylistTracks);
+      _megaPlaylistTracks = result;
 
-    if (_audioService.playing) {
-      // Во время воспроизведения: удаляем треки из неактивных плейлистов и добавляем новые
-      if (removedIds.isNotEmpty || addedIds.isNotEmpty) {
-        // Удаляем треки из неактивных плейлистов
-        _megaPlaylistTracks.removeWhere((t) => removedIds.contains(t.id));
-
-        // ВАЖНО: Если добавляются новые треки, проверяем, не является ли это новым активным плейлистом
-        // Если да, перестраиваем мега-плейлист полностью с балансировкой, чтобы новый плейлист
-        // сразу попал в воспроизведение
-        if (addedIds.isNotEmpty) {
-          // Определяем, из каких плейлистов новые треки
-          final newTracks = <Track>[];
-          for (final t in rebuilt) {
-            if (addedIds.contains(t.id)) newTracks.add(t);
-          }
-
-          // Проверяем, есть ли треки из нового плейлиста (которого еще нет в текущем мега-плейлисте)
-          final currentPlaylistIds = _megaPlaylistTracks
-              .map((t) => _trackIdToPlaylistName[t.id])
-              .where((name) => name != null)
-              .map(
-                (name) => _playlists
-                    .where((p) => p.name == name)
-                    .map((p) => p.id)
-                    .firstOrNull,
-              )
-              .where((id) => id != null)
-              .cast<int>()
-              .toSet();
-
-          final newPlaylistIds = <int>{};
-          for (final track in newTracks) {
-            final playlistName = _trackIdToPlaylistName[track.id];
-            if (playlistName != null) {
-              final playlist = _playlists.firstWhere(
-                (p) => p.name == playlistName,
-                orElse: () => Playlist(
-                  id: -1,
-                  name: '',
-                  startTime: '',
-                  endTime: '',
-                  days: [],
-                  startDate: '',
-                  endDate: '',
-                  tracks: [],
-                ),
-              );
-              if (playlist.id != -1 &&
-                  !currentPlaylistIds.contains(playlist.id)) {
-                newPlaylistIds.add(playlist.id);
-              }
-            }
-          }
-
-          // Если это новый активный плейлист, перестраиваем мега-плейлист полностью
-          // чтобы его треки сразу попали в балансированное распределение
-          if (newPlaylistIds.isNotEmpty) {
-
-            // Полностью перестраиваем мега-плейлист с балансировкой
-            _megaPlaylistTracks = List<Track>.from(rebuilt);
-            _audioService.setShuffledTracks(_megaPlaylistTracks);
-
-          } else {
-            // Это просто новые треки из существующего плейлиста - добавляем их
-            _megaPlaylistTracks.addAll(newTracks);
-            _audioService.setShuffledTracks(_megaPlaylistTracks);
-
-          }
-        } else {
-          // Только удаление треков - просто обновляем
-          _audioService.setShuffledTracks(_megaPlaylistTracks);
-
-        }
-      } else {
-        // ВАЖНО: Даже если ID треков не изменились, нужно проверить количество скачанных треков
-        // Если количество увеличилось, значит появились новые скачанные треки
-        // Нужно обновить мега-плейлист, чтобы новые треки были доступны
-        final rebuiltCount = rebuilt.length;
-        final currentCount = _megaPlaylistTracks.length;
-
-        if (rebuiltCount > currentCount) {
-          // APPEND-ONLY: добавляем ТОЛЬКО реально новые треки в хвост, не
-          // пересобирая и не решаффля живой список и не трогая играющий индекс.
-          // Подмена на перешаффленный `rebuilt` во время игры была источником
-          // «скролл прыгает в 0 + шум» при периодическом апдейте (Баг 2).
-          final existingIds = _megaPlaylistTracks.map((t) => t.id).toSet();
-          final toAdd =
-              rebuilt.where((t) => !existingIds.contains(t.id)).toList();
-          if (toAdd.isNotEmpty) {
-            _megaPlaylistTracks.addAll(toAdd);
-
-            // ВАЖНО: Чистый append() сам по себе означает, что дописанные
-            // треки НИКОГДА не будут достигнуты — кроссфейд идёт строго
-            // (currentIndex + 1) % length, а порядок уже установленной части
-            // списка append-only никогда не меняет. За долгую сессию плеер
-            // застревает в круге из тех нескольких треков, что изначально
-            // оказались рядом с текущим — десятки скачанных позже треков
-            // в хвосте физически недостижимы (баг с 1.4.10, залипание на
-            // нескольких треках по кругу).
-            //
-            // Перемешиваем хвост НАЧИНАЯ С currentIndex+2 (не +1!) — то есть
-            // всё, что ещё не проиграно и не является уже поставленным «на
-            // подгрузку» следующим треком. currentIndex+1 не трогаем: он
-            // мог быть уже предзагружен в SoLoud до вызова этой функции
-            // (_preloadNextTrackForCrossfade срабатывает за ~30с до конца
-            // трека), и подмена его здесь рассинхронизировала бы реально
-            // играющий (предзагруженный) файл с тем, что кроссфейд возьмёт
-            // из списка.
-            final currentTrackId = _audioService.currentTrack?.id;
-            final currentIndex = currentTrackId != null
-                ? _megaPlaylistTracks.indexWhere((t) => t.id == currentTrackId)
-                : -1;
-            if (currentIndex != -1 &&
-                currentIndex + 2 < _megaPlaylistTracks.length) {
-              final shuffleFrom = currentIndex + 2;
-              final tail = _megaPlaylistTracks.sublist(shuffleFrom)
-                ..shuffle();
-              _megaPlaylistTracks.replaceRange(
-                shuffleFrom,
-                _megaPlaylistTracks.length,
-                tail,
-              );
-            }
-
-            _audioService.setShuffledTracks(_megaPlaylistTracks);
-          }
-        } else {
-          // Проверяем, появились ли localPath у существующих треков
-          final rebuiltIds = rebuilt.map((t) => t.id).toSet();
-          final currentIds = _megaPlaylistTracks.map((t) => t.id).toSet();
-
-          // Если списки треков совпадают по ID, но могут отличаться по localPath,
-          // обновляем мега-плейлист, чтобы получить актуальные localPath
-          if (rebuiltIds.length == currentIds.length &&
-              rebuiltIds.difference(currentIds).isEmpty) {
-            // Проверяем, есть ли изменения в localPath
-            bool hasLocalPathChanges = false;
-            for (
-              int i = 0;
-              i < rebuilt.length && i < _megaPlaylistTracks.length;
-              i++
-            ) {
-              final rebuiltTrack = rebuilt[i];
-              final currentTrack = _megaPlaylistTracks[i];
-              if (rebuiltTrack.localPath != currentTrack.localPath) {
-                hasLocalPathChanges = true;
-                break;
-              }
-            }
-
-            if (hasLocalPathChanges) {
-              // Обновляем localPath У СУЩЕСТВУЮЩИХ треков НА МЕСТЕ (сохраняя
-              // порядок), не пересобирая и не решаффля живой список — иначе
-              // периодический апдейт дёргал бы играющий индекс (Баг 2).
-              final pathById = <int, String>{
-                for (final t in rebuilt)
-                  if (t.localPath != null && t.localPath!.isNotEmpty)
-                    t.id: t.localPath!,
-              };
-              for (var i = 0; i < _megaPlaylistTracks.length; i++) {
-                final t = _megaPlaylistTracks[i];
-                final p = pathById[t.id];
-                if (p != null && t.localPath != p) {
-                  _megaPlaylistTracks[i] = t.copyWith(localPath: p);
-                }
-              }
-              _audioService.setShuffledTracks(_megaPlaylistTracks);
-            } else {
-            }
-          } else {
-          }
-        }
+      if (changed) {
+        // ВАЖНО: Уведомляем UI об обновлении мега-плейлиста, чтобы список
+        // треков/счётчик для блэклиста обновились.
+        notifyListeners();
       }
-      return;
-    }
-
-    // Если не играет — можно перестроить полностью
-    if (rebuilt.length != _megaPlaylistTracks.length ||
-        !_tracksListsEqual(rebuilt, _megaPlaylistTracks)) {
-      _megaPlaylistTracks = rebuilt;
-      if (addedIds.isNotEmpty) {
-        for (final id in addedIds) {
-          final addedTrack = _megaPlaylistTracks.firstWhere(
-            (t) => t.id == id,
-            orElse: () => Track(
-              id: id,
-              title: 'Unknown',
-              artist: '',
-              url: '',
-              duration: 0,
-            ),
-          );
-          final fromPlaylist = _trackIdToPlaylistName[id] ?? 'Unknown playlist';
-        }
-      }
-      if (_megaPlaylistTracks.isNotEmpty) {
-        _audioService.setShuffledTracks(_megaPlaylistTracks);
-      }
-    } else {
-    }
-
-    // ВАЖНО: Уведомляем UI об обновлении мега-плейлиста
-    // чтобы кнопка черного списка обновилась при изменении количества треков
-    notifyListeners();
     } finally {
       _isUpdatingMegaPlaylist = false;
     }
@@ -1555,7 +1004,6 @@ class ScheduleService extends ChangeNotifier {
         if (_megaPlaylistTracks.isNotEmpty) {
           // Обновляем список треков, сохраняя временные треки из кеша
           // ВАЖНО: Делаем это даже если плеер не играет, чтобы треки были доступны для переключения
-          _audioService.setShuffledTracks(_megaPlaylistTracks);
         } else {
         }
 
@@ -2487,8 +1935,7 @@ class ScheduleService extends ChangeNotifier {
                     debugPrint(
                       '[ScheduleService] Player is playing, updating shuffled tracks directly',
                     );
-                    _audioService.setShuffledTracks(_megaPlaylistTracks);
-                    // Обновляем список активных плейлистов без остановки
+                              // Обновляем список активных плейлистов без остановки
                     _audioService.updateActivePlaylists(active);
                   } else {
                     // Если плейлист уже был установлен, просто обновляем треки
@@ -2596,8 +2043,7 @@ class ScheduleService extends ChangeNotifier {
                   }
 
                   // Обновляем треки в аудиосервисе
-                  _audioService.setShuffledTracks(_megaPlaylistTracks);
-                  // Обновляем список активных плейлистов без остановки
+                          // Обновляем список активных плейлистов без остановки
                   _audioService.updateActivePlaylists(active);
 
                   debugPrint(
@@ -2828,8 +2274,7 @@ class ScheduleService extends ChangeNotifier {
             debugPrint(
               '[ScheduleService] Forcing immediate track list update to ensure next track is from active playlist',
             );
-            _audioService.setShuffledTracks(_megaPlaylistTracks);
-          }
+            }
         } else if (isPlayingCommercial) {
           debugPrint(
             '[ScheduleService] Commercial is playing, will update mega playlist after commercial completes',
@@ -2842,8 +2287,7 @@ class ScheduleService extends ChangeNotifier {
             debugPrint(
               '[ScheduleService] Forcing immediate track list update after commercial (next track from active playlist)',
             );
-            _audioService.setShuffledTracks(_megaPlaylistTracks);
-          }
+            }
         } else {
           // Плеер не играет - можно переключиться сразу
           debugPrint(
@@ -2920,8 +2364,7 @@ class ScheduleService extends ChangeNotifier {
             debugPrint(
               '[ScheduleService] Forcing immediate track list update to ensure next track is from active playlist',
             );
-            _audioService.setShuffledTracks(_megaPlaylistTracks);
-          }
+            }
         } else if (isPlayingCommercial) {
           debugPrint(
             '[ScheduleService] Commercial is playing, will update mega playlist after commercial completes',
@@ -2940,8 +2383,7 @@ class ScheduleService extends ChangeNotifier {
             debugPrint(
               '[ScheduleService] Forcing immediate track list update after commercial (next track from active playlist)',
             );
-            _audioService.setShuffledTracks(_megaPlaylistTracks);
-          }
+            }
         } else {
           // Плеер не играет - можно переключиться сразу
           debugPrint(
@@ -3082,7 +2524,6 @@ class ScheduleService extends ChangeNotifier {
         
         await _updateMegaPlaylist();
         if (_megaPlaylistTracks.isNotEmpty) {
-          _audioService.setShuffledTracks(_megaPlaylistTracks);
         }
       }
       return;
@@ -4462,7 +3903,6 @@ class ScheduleService extends ChangeNotifier {
       );
       _updateMegaPlaylist().then((_) {
         if (_megaPlaylistTracks.isNotEmpty) {
-          _audioService.setShuffledTracks(_megaPlaylistTracks);
         }
       }).catchError((e) {
         debugPrint(
@@ -4515,8 +3955,7 @@ class ScheduleService extends ChangeNotifier {
         );
         _updateMegaPlaylist().then((_) {
           if (_megaPlaylistTracks.isNotEmpty) {
-            _audioService.setShuffledTracks(_megaPlaylistTracks);
-          }
+            }
         }).catchError((e) {
           debugPrint(
             '[ScheduleService] Error updating mega playlist for cached playlist: $e',
@@ -4760,8 +4199,7 @@ class ScheduleService extends ChangeNotifier {
             _updateMegaPlaylist().then((_) {
               // Обновляем треки в аудиосервисе после обновления мега-плейлиста
               if (_megaPlaylistTracks.isNotEmpty) {
-                _audioService.setShuffledTracks(_megaPlaylistTracks);
-              }
+                    }
             }).catchError((e) {
               debugPrint(
                 '[ScheduleService] Error updating mega playlist after track download: $e',
@@ -4812,19 +4250,16 @@ class ScheduleService extends ChangeNotifier {
     return null;
   }
 
-  // Удаляет трек из мега-плейлиста (например, при добавлении в черный список)
+  // Удаляет трек из мега-плейлиста (например, при добавлении в черный список).
+  // Список — только для UI (счётчик/список треков); выбор трека для
+  // воспроизведения делает PlaybackQueue независимо и получает бан трека
+  // через обычный reconcile (трек просто пропадёт из кэша активных ID).
   void removeTrackFromMegaPlaylist(int trackId) {
     final initialLength = _megaPlaylistTracks.length;
     _megaPlaylistTracks.removeWhere((track) => track.id == trackId);
     final removed = initialLength - _megaPlaylistTracks.length;
-    
+
     if (removed > 0) {
-      
-      // Обновляем треки в аудиосервисе безопасно
-      if (_megaPlaylistTracks.isNotEmpty) {
-        _audioService.setShuffledTracks(_megaPlaylistTracks);
-      }
-      
       notifyListeners();
     } else {
       debugPrint(
