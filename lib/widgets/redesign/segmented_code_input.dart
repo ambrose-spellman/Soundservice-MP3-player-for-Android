@@ -1,0 +1,164 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import '../../theme/redesign_tokens.dart';
+
+/// Ввод кода безопасности из 6 симоволов в отдельных клетках (формат XXX-XXX),
+/// как на экране авторизации нового дизайна.
+class SegmentedCodeInput extends StatefulWidget {
+  const SegmentedCodeInput({
+    super.key,
+    required this.onChanged,
+    this.onSubmitted,
+    this.hasError = false,
+    this.length = 6,
+  });
+
+  final ValueChanged<String> onChanged;
+  final VoidCallback? onSubmitted;
+  final bool hasError;
+  final int length;
+
+  @override
+  State<SegmentedCodeInput> createState() => _SegmentedCodeInputState();
+}
+
+class _SegmentedCodeInputState extends State<SegmentedCodeInput> {
+  late final List<TextEditingController> _controllers;
+  late final List<FocusNode> _focusNodes;
+
+  @override
+  void initState() {
+    super.initState();
+    _controllers = List.generate(widget.length, (_) => TextEditingController());
+    _focusNodes = List.generate(widget.length, (_) => FocusNode());
+  }
+
+  @override
+  void dispose() {
+    for (final c in _controllers) {
+      c.dispose();
+    }
+    for (final f in _focusNodes) {
+      f.dispose();
+    }
+    super.dispose();
+  }
+
+  String get _combinedCode => _controllers.map((c) => c.text).join();
+
+  void _handleChanged(int index, String value) {
+    if (value.isNotEmpty && index < widget.length - 1) {
+      _focusNodes[index + 1].requestFocus();
+    }
+    widget.onChanged(_combinedCode);
+    if (_combinedCode.length == widget.length) {
+      widget.onSubmitted?.call();
+    }
+  }
+
+  void _handleBackspace(int index) {
+    if (_controllers[index].text.isEmpty && index > 0) {
+      _focusNodes[index - 1].requestFocus();
+      _controllers[index - 1].clear();
+      widget.onChanged(_combinedCode);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final borderColor = widget.hasError ? RColors.errorBorder : RColors.border;
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: List.generate(widget.length, (index) {
+        final children = <Widget>[
+          _CodeBox(
+            controller: _controllers[index],
+            focusNode: _focusNodes[index],
+            borderColor: borderColor,
+            onChanged: (v) => _handleChanged(index, v),
+            onBackspace: () => _handleBackspace(index),
+          ),
+        ];
+        // Разделитель после первой половины символов (XXX-XXX).
+        if (index == (widget.length ~/ 2) - 1 && index != widget.length - 1) {
+          children.add(
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: RSpacing.xs),
+              child: Text('-', style: RText.codeDigit),
+            ),
+          );
+        } else if (index != widget.length - 1) {
+          children.add(const SizedBox(width: RSpacing.xs));
+        }
+        return Row(mainAxisSize: MainAxisSize.min, children: children);
+      }),
+    );
+  }
+}
+
+class _CodeBox extends StatelessWidget {
+  const _CodeBox({
+    required this.controller,
+    required this.focusNode,
+    required this.borderColor,
+    required this.onChanged,
+    required this.onBackspace,
+  });
+
+  final TextEditingController controller;
+  final FocusNode focusNode;
+  final Color borderColor;
+  final ValueChanged<String> onChanged;
+  final VoidCallback onBackspace;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 44,
+      height: 52,
+      decoration: BoxDecoration(
+        color: RColors.surfaceRaised,
+        borderRadius: RRadius.mdBr,
+        border: Border.all(color: borderColor, width: 1),
+      ),
+      child: Focus(
+        // Событие всплывает от TextField к этому Focus, если поле само его
+        // не обработало (EditableText игнорирует backspace на пустом поле) —
+        // так и переходим к предыдущей клетке.
+        onKeyEvent: (node, event) {
+          if (event is KeyDownEvent &&
+              event.logicalKey == LogicalKeyboardKey.backspace &&
+              controller.text.isEmpty) {
+            onBackspace();
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
+        child: TextField(
+          controller: controller,
+          focusNode: focusNode,
+          maxLength: 1,
+          textAlign: TextAlign.center,
+          style: RText.codeDigit,
+          cursorColor: RColors.accent,
+          textCapitalization: TextCapitalization.characters,
+          inputFormatters: [
+            FilteringTextInputFormatter.allow(RegExp(r'[a-zA-Z0-9]')),
+            TextInputFormatter.withFunction(
+              (oldValue, newValue) => newValue.copyWith(
+                text: newValue.text.toUpperCase(),
+              ),
+            ),
+          ],
+          decoration: const InputDecoration(
+            counterText: '',
+            border: InputBorder.none,
+            contentPadding: EdgeInsets.zero,
+          ),
+          onChanged: onChanged,
+        ),
+      ),
+    );
+  }
+}
