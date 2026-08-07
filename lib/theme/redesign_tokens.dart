@@ -1,9 +1,5 @@
-// Токены нового дизайна (Figma: Sound Service, QR5jOu09VR9JU28wMGA4U8).
-//
-// Цвета сняты приблизительно со скриншотов Figma-фреймов, т.к. на момент
-// написания MCP-коннектор к Figma был недоступен — при следующем подключении
-// стоит сверить hex-коды через get_design_context и поправить здесь же,
-// одним файлом, без правок по экранам.
+// Токены нового дизайна (Figma: Sound Service, QR5jOu09VR9JU28wMGA4U8,
+// node 1:1189 "Player"). Значения сверены через get_design_context.
 library;
 
 import 'package:flutter/material.dart';
@@ -13,41 +9,61 @@ class RColors {
   RColors._();
 
   // Фон
-  static const Color background = Color(0xFF0F0D13);
+  static const Color background = Color(0xFF201C26); // Player blur bg
   static const Color glowPurple = Color(0xFF6A3FA0);
   static const Color glowOrange = Color(0xFFB85C2E);
 
   // Поверхности / панели
   static const Color surface = Color(0xFF17151C);
   static const Color surfaceRaised = Color(0xFF1C1A22);
-  static const Color border = Color(0x33FFFFFF); // white @ 20%
-  static const Color borderStrong = Color(0x33FFFFFF); // white @ 20%
+  static const Color border = Color(0x14FFFFFF); // white @ 8%
+  static const Color overlayLight = Color(0x1FFFFFFF); // white @ 12%
+  static const Color borderStrong = Color(0x7AFFFFFF); // white @ 48%
 
   // Акцент
-  static const Color accent = Color(0xFFF6B90A);
+  static const Color accent = Color(0xFFFAC114); // Main yellow
   static const Color accentPressed = Color(0xFFDBA309);
-  static const Color accentDisabled = Color(0x33F6B90A); // accent @ 20%
+  static const Color accentDisabled = Color(0x33FAC114); // accent @ 20%
 
   // Текст
-  static const Color textPrimary = Color(0xFFFFFFFF);
-  static const Color textSecondary = Color(0xB3FFFFFF); // white @ 70%
+  static const Color textPrimary = Color(0xFFFFFFFF); // Main white
+  static const Color textSecondary = Color(0xA3FFFFFF); // white @ 64%
   static const Color textTertiary = Color(0x66FFFFFF); // white @ 40%
-  static const Color textOnAccent = Color(0xFF1A1300);
+  static const Color textOnAccent = Color(0xFF09080F); // Main black
 
   // Статусы / тосты
-  static const Color errorSurface = Color(0xFF3A2A12);
-  static const Color errorBorder = Color(0x59F6B90A); // accent @ 35%
-  static const Color errorText = Color(0xFFF3D9A6);
+  static const Color errorSurface = Color(0x29FAC114); // yellow @ 16%
+  static const Color errorBorder = Color(0x80FAC114); // accent @ 50%
+  static const Color errorText = Color(0xA3FFFFFF); // white @ 64%
+  // Настоящий красный (не жёлтый errorSurface/errorBorder выше) — только для
+  // инлайн-текста валидации неверного кода под SegmentedCodeInput (Figma
+  // node 74:934, text-[#fa1414]).
+  static const Color validationError = Color(0xFFFA1414);
 
+  // Навигация (сайдбар)
+  static const Color navBackground = Color(0xFF09080F); // Main black
+  static const Color navIconInactive = Color(0xFF89898C); // Gray
+  static const Color navSelectedBg = Color(0x29FAC114); // yellow @ 16%
+
+  // Списки (плейлисты и т.п.)
+  static const Color rowHoverBg = Color(0x29FFFFFF); // white @ 16%
+
+  // Плеер: круглые кнопки управления
+  static const Color playerButtonBg = Color(0x14FFFFFF); // white @ 8%
+  static const Color playerButtonBgHover = Color(0x14FAC114); // yellow @ 8%
+  static const Color toastSurface = Color(0x29FAC114); // yellow @ 16%
+
+  // Позиции пятен взяты из геометрии эллипсов на фрейме "Player" (960x600):
+  // фиолетовое — снизу-слева, оранжевое — по всей правой стороне.
   static const RadialGradient backgroundGlow = RadialGradient(
-    center: Alignment(-0.6, -0.7),
-    radius: 1.2,
+    center: Alignment(-0.7, 0.85),
+    radius: 1.3,
     colors: [Color(0x666A3FA0), Color(0x006A3FA0)],
   );
 
   static const RadialGradient backgroundGlowSecondary = RadialGradient(
-    center: Alignment(0.9, 0.9),
-    radius: 1.1,
+    center: Alignment(0.95, 0.7),
+    radius: 1.4,
     colors: [Color(0x59B85C2E), Color(0x00B85C2E)],
   );
 }
@@ -80,48 +96,147 @@ class RRadius {
   static BorderRadius get xlBr => BorderRadius.circular(xl);
 }
 
-/// Типографика.
+/// Типографика. Шрифт — Manrope (assets/fonts/Manrope-Variable.ttf).
+///
+/// Каждый стиль явно задаёт `decoration: TextDecoration.none` — у TextStyle
+/// неуказанные поля наследуются от ближайшего `DefaultTextStyle` в дереве
+/// (его выставляют Scaffold/Dialog/Material и т.п.), и если где-то по цепочке
+/// придёт decoration: underline, оно бы протекло во все токены без явного
+/// сброса.
 class RText {
   RText._();
 
+  static const String fontFamily = 'Manrope';
+
   static const TextStyle screenTitle = TextStyle(
-    fontSize: 24,
-    fontWeight: FontWeight.w700,
+    fontFamily: fontFamily,
+    fontSize: 20,
+    fontWeight: FontWeight.w500,
     color: RColors.textPrimary,
     height: 1.3,
+    decoration: TextDecoration.none,
   );
 
   static const TextStyle body = TextStyle(
-    fontSize: 15,
-    fontWeight: FontWeight.w400,
+    fontFamily: fontFamily,
+    fontSize: 16,
+    fontWeight: FontWeight.w500,
     color: RColors.textSecondary,
-    height: 1.4,
+    height: 1.5,
+    decoration: TextDecoration.none,
   );
 
   static const TextStyle caption = TextStyle(
+    fontFamily: fontFamily,
     fontSize: 13,
     fontWeight: FontWeight.w400,
     color: RColors.textTertiary,
+    decoration: TextDecoration.none,
   );
 
   static const TextStyle button = TextStyle(
+    fontFamily: fontFamily,
     fontSize: 16,
-    fontWeight: FontWeight.w600,
+    fontWeight: FontWeight.w500,
     color: RColors.textOnAccent,
-    letterSpacing: 0.2,
+    decoration: TextDecoration.none,
   );
 
   static const TextStyle codeDigit = TextStyle(
-    fontSize: 22,
-    fontWeight: FontWeight.w600,
+    fontFamily: fontFamily,
+    fontSize: 12,
+    fontWeight: FontWeight.w500,
     color: RColors.textPrimary,
+    decoration: TextDecoration.none,
   );
 
-  static const TextStyle logoWordmark = TextStyle(
-    fontSize: 15,
-    fontWeight: FontWeight.w800,
+  static const TextStyle codeSeparator = TextStyle(
+    fontFamily: fontFamily,
+    fontSize: 12,
+    fontWeight: FontWeight.w500,
+    color: RColors.textSecondary,
+    decoration: TextDecoration.none,
+  );
+
+  static const TextStyle navItem = TextStyle(
+    fontFamily: fontFamily,
+    fontSize: 14,
+    fontWeight: FontWeight.w500,
     color: RColors.textPrimary,
-    height: 1.15,
-    letterSpacing: 0.5,
+    decoration: TextDecoration.none,
+  );
+
+  static const TextStyle navVenueName = TextStyle(
+    fontFamily: fontFamily,
+    fontSize: 14,
+    fontWeight: FontWeight.w500,
+    color: RColors.textSecondary,
+    decoration: TextDecoration.none,
+  );
+
+  static const TextStyle navAddress = TextStyle(
+    fontFamily: fontFamily,
+    fontSize: 12,
+    fontWeight: FontWeight.w500,
+    color: RColors.textSecondary,
+    decoration: TextDecoration.none,
+  );
+
+  static const TextStyle sectionLabel = TextStyle(
+    fontFamily: fontFamily,
+    fontSize: 14,
+    fontWeight: FontWeight.w500,
+    color: RColors.textSecondary,
+    decoration: TextDecoration.none,
+  );
+
+  static const TextStyle trackTitle = TextStyle(
+    fontFamily: fontFamily,
+    fontSize: 16,
+    fontWeight: FontWeight.w500,
+    color: RColors.textPrimary,
+    decoration: TextDecoration.none,
+  );
+
+  static const TextStyle trackSubtitle = TextStyle(
+    fontFamily: fontFamily,
+    fontSize: 12,
+    fontWeight: FontWeight.w500,
+    color: RColors.textSecondary,
+    decoration: TextDecoration.none,
+  );
+
+  static const TextStyle timeLabel = TextStyle(
+    fontFamily: fontFamily,
+    fontSize: 12,
+    fontWeight: FontWeight.w500,
+    color: RColors.textSecondary,
+    decoration: TextDecoration.none,
+  );
+
+  static const TextStyle toastText = TextStyle(
+    fontFamily: fontFamily,
+    fontSize: 12,
+    fontWeight: FontWeight.w500,
+    color: RColors.accent,
+    decoration: TextDecoration.none,
+  );
+
+  static const TextStyle playlistTitle = TextStyle(
+    fontFamily: fontFamily,
+    fontSize: 24,
+    fontWeight: FontWeight.w500,
+    color: RColors.textPrimary,
+    height: 1.2,
+    decoration: TextDecoration.none,
+  );
+
+  static const TextStyle infoBanner = TextStyle(
+    fontFamily: fontFamily,
+    fontSize: 14,
+    fontWeight: FontWeight.w500,
+    color: RColors.textSecondary,
+    height: 20 / 14,
+    decoration: TextDecoration.none,
   );
 }

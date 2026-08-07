@@ -35,6 +35,15 @@ class LoadingStateManager {
 
   // ── Error state ──
   String? errorMessage;
+  // Заголовок тоста (Figma node 1:1189/74:934 — "Ошибка" по умолчанию, но
+  // "Вход с другого устройства" для performAutomaticLogout — разные тексты,
+  // разные сценарии).
+  String errorTitle = 'Ошибка';
+  // true только для "неверный код" (auth_manager.checkAuthorization) — эта
+  // ошибка ещё дублируется инлайн-текстом под SegmentedCodeInput на
+  // AuthScreen, в отличие от остальных ошибок (сеть, сервер, другое
+  // устройство), у которых есть только тост.
+  bool isCodeError = false;
 
   LoadingStateManager(this._scheduleService, this._notifyListeners);
 
@@ -48,9 +57,15 @@ class LoadingStateManager {
     }
   }
 
-  /// Sets error message and notifies listeners
-  void setError(String error) {
+  /// Sets error message and notifies listeners.
+  /// [title] — заголовок тоста ("Ошибка" по умолчанию, либо специфичный
+  /// вроде "Вход с другого устройства"). [isCodeError] — true только когда
+  /// ошибка означает "неверный код" (показывает доп. инлайн-текст и красную
+  /// обводку под SegmentedCodeInput на AuthScreen).
+  void setError(String error, {String title = 'Ошибка', bool isCodeError = false}) {
     errorMessage = error;
+    errorTitle = title;
+    this.isCodeError = isCodeError;
     try {
       _notifyListeners();
     } catch (e) {
@@ -61,6 +76,8 @@ class LoadingStateManager {
   /// Clears error message and notifies listeners
   void clearError() {
     errorMessage = null;
+    errorTitle = 'Ошибка';
+    isCodeError = false;
     try {
       _notifyListeners();
     } catch (e) {

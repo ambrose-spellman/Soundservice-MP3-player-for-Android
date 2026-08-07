@@ -12,6 +12,10 @@ class CachedTrack {
   final String? coverPath;
   final DateTime cachedAt;
   final int? expectedAudioSize; // Ожидаемый размер аудио файла в байтах
+  // Когда трек последний раз реально играл — для LRU-вытеснения при
+  // превышении лимита кэша. null для треков, скачанных но ни разу не
+  // сыгранных (тогда для сортировки LRU используем cachedAt как fallback).
+  final DateTime? lastPlayedAt;
 
   CachedTrack({
     required this.id,
@@ -24,7 +28,24 @@ class CachedTrack {
     this.coverPath,
     required this.cachedAt,
     this.expectedAudioSize,
+    this.lastPlayedAt,
   });
+
+  CachedTrack copyWith({DateTime? lastPlayedAt}) {
+    return CachedTrack(
+      id: id,
+      title: title,
+      artist: artist,
+      url: url,
+      coverUrl: coverUrl,
+      duration: duration,
+      audioPath: audioPath,
+      coverPath: coverPath,
+      cachedAt: cachedAt,
+      expectedAudioSize: expectedAudioSize,
+      lastPlayedAt: lastPlayedAt ?? this.lastPlayedAt,
+    );
+  }
 
   /// Проверяет, есть ли все файлы трека в кеше
   Future<bool> isFullyCached() async {
@@ -123,6 +144,9 @@ class CachedTrack {
       coverPath: json['cover_path'],
       cachedAt: DateTime.parse(json['cached_at']),
       expectedAudioSize: json['expected_audio_size'],
+      lastPlayedAt: json['last_played_at'] != null
+          ? DateTime.tryParse(json['last_played_at'])
+          : null,
     );
   }
 
@@ -138,6 +162,7 @@ class CachedTrack {
       'cover_path': coverPath,
       'cached_at': cachedAt.toIso8601String(),
       'expected_audio_size': expectedAudioSize,
+      'last_played_at': lastPlayedAt?.toIso8601String(),
     };
   }
 

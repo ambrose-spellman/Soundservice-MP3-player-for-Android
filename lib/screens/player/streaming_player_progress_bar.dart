@@ -8,6 +8,13 @@ class StreamingPlayerProgressBar extends StatefulWidget {
   final ValueChanged<Duration> onSeek;
   final VoidCallback? onSeekStart;
   final VoidCallback? onSeekEnd;
+  final Color activeColor;
+  final Color inactiveColor;
+  final double trackHeight;
+  final double thumbRadius;
+  final TextStyle? timeTextStyle;
+  final EdgeInsetsGeometry timeLabelPadding;
+  final double? sliderHeight;
 
   const StreamingPlayerProgressBar({
     super.key,
@@ -16,6 +23,16 @@ class StreamingPlayerProgressBar extends StatefulWidget {
     required this.onSeek,
     this.onSeekStart,
     this.onSeekEnd,
+    this.activeColor = AppColors.accent,
+    this.inactiveColor = AppColors.divider,
+    this.trackHeight = 4,
+    this.thumbRadius = 10, // Flutter default (RoundSliderThumbShape)
+    this.timeTextStyle,
+    this.timeLabelPadding = const EdgeInsets.symmetric(horizontal: 16),
+    // По умолчанию null -> используется собственная высота Slider-а (как
+    // раньше). Material Slider резервирует ~48px под touch-таргет, даже если
+    // визуальный трек тоньше — задать sliderHeight, чтобы сжать этот отступ.
+    this.sliderHeight,
   });
 
   @override
@@ -49,57 +66,73 @@ class _StreamingPlayerProgressBarState
             final positionValue = _isDragging && _dragValue != null
                 ? _dragValue!
                 : (duration.inMilliseconds > 0
-                    ? safePosition.inMilliseconds.toDouble()
-                    : 0.0);
+                      ? safePosition.inMilliseconds.toDouble()
+                      : 0.0);
 
             final maxValue = duration.inMilliseconds.toDouble();
 
             return Column(
               children: [
-                Slider(
-                  value: positionValue.clamp(0.0, maxValue > 0 ? maxValue : 1.0),
-                  max: maxValue > 0
-                      ? maxValue
-                      : 1.0, // Минимум 1.0 чтобы избежать деления на ноль
-                  onChangeStart: (value) {
-                    setState(() {
-                      _isDragging = true;
-                      _dragValue = value;
-                    });
-                    // Уведомляем о начале перетаскивания
-                    widget.onSeekStart?.call();
-                    debugPrint(
-                      '[StreamingPlayerProgressBar] User started dragging at ${value.toInt()}ms',
-                    );
-                  },
-                  onChangeEnd: (value) {
-                    setState(() {
-                      _isDragging = false;
-                      _dragValue = null;
-                    });
-                    // Выполняем seek только когда пользователь отпустил слайдер
-                    final seekPosition = Duration(milliseconds: value.toInt());
-                    widget.onSeek(seekPosition);
-                    // Уведомляем о завершении перетаскивания
-                    widget.onSeekEnd?.call();
-                    debugPrint(
-                      '[StreamingPlayerProgressBar] User finished dragging, seeking to ${value.toInt()}ms',
-                    );
-                  },
-                  onChanged: (value) {
-                    // Обновляем визуальное значение во время перетаскивания
-                    // но не вызываем seek до тех пор, пока пользователь не отпустит
-                    if (_isDragging) {
-                      setState(() {
-                        _dragValue = value;
-                      });
-                    }
-                  },
-                  activeColor: AppColors.accent,
-                  inactiveColor: AppColors.divider,
+                SizedBox(
+                  height: widget.sliderHeight,
+                  child: SliderTheme(
+                    data: SliderTheme.of(context).copyWith(
+                      trackHeight: widget.trackHeight,
+                      thumbShape: RoundSliderThumbShape(
+                        enabledThumbRadius: widget.thumbRadius,
+                      ),
+                    ),
+                    child: Slider(
+                      value: positionValue.clamp(
+                        0.0,
+                        maxValue > 0 ? maxValue : 1.0,
+                      ),
+                      max: maxValue > 0
+                          ? maxValue
+                          : 1.0, // Минимум 1.0 чтобы избежать деления на ноль
+                      onChangeStart: (value) {
+                        setState(() {
+                          _isDragging = true;
+                          _dragValue = value;
+                        });
+                        // Уведомляем о начале перетаскивания
+                        widget.onSeekStart?.call();
+                        debugPrint(
+                          '[StreamingPlayerProgressBar] User started dragging at ${value.toInt()}ms',
+                        );
+                      },
+                      onChangeEnd: (value) {
+                        setState(() {
+                          _isDragging = false;
+                          _dragValue = null;
+                        });
+                        // Выполняем seek только когда пользователь отпустил слайдер
+                        final seekPosition = Duration(
+                          milliseconds: value.toInt(),
+                        );
+                        widget.onSeek(seekPosition);
+                        // Уведомляем о завершении перетаскивания
+                        widget.onSeekEnd?.call();
+                        debugPrint(
+                          '[StreamingPlayerProgressBar] User finished dragging, seeking to ${value.toInt()}ms',
+                        );
+                      },
+                      onChanged: (value) {
+                        // Обновляем визуальное значение во время перетаскивания
+                        // но не вызываем seek до тех пор, пока пользователь не отпустит
+                        if (_isDragging) {
+                          setState(() {
+                            _dragValue = value;
+                          });
+                        }
+                      },
+                      activeColor: widget.activeColor,
+                      inactiveColor: widget.inactiveColor,
+                    ),
+                  ),
                 ),
                 Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  padding: widget.timeLabelPadding,
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
@@ -109,11 +142,15 @@ class _StreamingPlayerProgressBarState
                               ? Duration(milliseconds: _dragValue!.toInt())
                               : position,
                         ),
-                        style: Theme.of(context).textTheme.bodyMedium,
+                        style:
+                            widget.timeTextStyle ??
+                            Theme.of(context).textTheme.bodyMedium,
                       ),
                       Text(
                         formatDuration(duration),
-                        style: Theme.of(context).textTheme.bodyMedium,
+                        style:
+                            widget.timeTextStyle ??
+                            Theme.of(context).textTheme.bodyMedium,
                       ),
                     ],
                   ),

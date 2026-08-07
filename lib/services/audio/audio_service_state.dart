@@ -40,6 +40,11 @@ class AudioServiceState {
   // ── Volume ──
   double normalVolume = 1.0;
   double? savedMusicVolume;
+  // Буст громкости рекламы над громкостью музыки в НАСТОЯЩИХ dB —
+  // применяется как мультипликативный коэффициент 10^(dB/20), не
+  // аддитивная прибавка. Настраивается пользователем в Настройках, 4
+  // значения (см. AppProvider.adVolumeBoostDb/adVolumeBoostLevel).
+  double commercialVolumeBoostDb = 3.0;
 
   // ── Fade flags (written by VolumeFadeController, read by others) ──
   bool isFadingOut = false;

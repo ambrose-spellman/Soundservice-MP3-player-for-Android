@@ -82,6 +82,9 @@ class AuthManager {
       token = null;
       _scheduleService.apiService.setToken(null);
 
+      // Figma node 1:1189 "Вход с другого устройства" — отдельный тост, не
+      // "неверный код" (isCodeError: false — без инлайн-текста/красной
+      // обводки под SegmentedCodeInput, их коду ничего не мешало).
       _loadingState.setError(
         'Вы вошли с другого устройства. Введите код заново.',
       );
@@ -118,12 +121,17 @@ class AuthManager {
       debugPrint('[AppProvider] Authorization failed: $e');
 
       String errorMessage;
+      // true только для реально неверного кода (Figma node 74:934) — эта
+      // ветка дублируется инлайн-текстом под SegmentedCodeInput на
+      // AuthScreen, остальные (таймаут/сеть/сервер/неизвестная) — только тост.
+      bool isCodeError = false;
 
       if (e.toString().contains('Неверный код') ||
           e.toString().contains('деактивирована') ||
           e.toString().contains('401') ||
           e.toString().contains('Unauthorized')) {
-        errorMessage = 'Неверный код доступа';
+        errorMessage = 'Вероятнее всего, вы перепутали букву или цифру';
+        isCodeError = true;
         debugPrint('[AppProvider] Invalid code detected');
       } else if (e.toString().contains('timeout') ||
           e.toString().contains('TimeoutException') ||
@@ -146,7 +154,7 @@ class AuthManager {
         debugPrint('[AppProvider] Unknown error: $e');
       }
 
-      _loadingState.setError(errorMessage);
+      _loadingState.setError(errorMessage, isCodeError: isCodeError);
 
       return false;
     }

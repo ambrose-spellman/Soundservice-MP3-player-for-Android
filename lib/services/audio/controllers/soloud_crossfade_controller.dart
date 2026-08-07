@@ -687,6 +687,9 @@ class SoLoudCrossfadeController implements IAudioPlayer {
   Future<void> setVolume(double volume) async {
     _volume = volume;
     _normalVolume = volume; // всегда обновляем — иначе кроссфейд восстанавливает старую громкость
+    debugPrint(
+      '[SoLoud] setVolume($volume) crossfading=$_isCrossfading currentHandle=$_currentHandle nextHandle=$_nextHandle',
+    );
     if (_isCrossfading) {
       // Кроссфейд уже запустил fadeVolume на оба хэндла.
       // Переопределяем фейд нового трека с Duration.zero — мгновенно выставляет громкость.
@@ -700,7 +703,22 @@ class SoLoudCrossfadeController implements IAudioPlayer {
       if (_currentHandle != null) {
         try {
           _soloud.setVolume(_currentHandle!, volume);
-        } catch (_) {}
+          // Читаем громкость обратно из движка — проверяем, что SoLoud
+          // реально принял и сохранил значение, а не отбросил вызов молча
+          // (Dart-обёртка setVolume ничего не возвращает и не бросает при
+          // ошибке FFI, поэтому единственный способ проверить — перечитать).
+          final readBack = _soloud.getVolume(_currentHandle!);
+          // Считаем активные голоса — если их больше одного, значит где-то
+          // завис второй (не остановленный) хэндл, который продолжает
+          // звучать своей громкостью и маскирует буст текущего.
+          final activeVoices = _soloud.getActiveVoiceCount();
+          debugPrint(
+            '[SoLoud] setVolume readback: requested=$volume actual=$readBack '
+            'activeVoices=$activeVoices',
+          );
+        } catch (e) {
+          debugPrint('[SoLoud] setVolume failed: $e');
+        }
       }
     }
   }
@@ -932,12 +950,20 @@ class SoLoudCrossfadeController implements IAudioPlayer {
       _nextSource = null;
       _nextHandle = null;
       _nextSourceUri = null;
-      // Используем _normalVolume — он мог измениться (mute/unmute) во время кроссфейда
-      _volume = _normalVolume;
+      // ВАЖНО: раньше здесь стояло _normalVolume — поле, которое setVolume()
+      // выставляет только на «обычной» (не рекламной) громкости. Для
+      // рекламного кроссфейда targetVolume (буст) отличается от
+      // _normalVolume, и эта строка тут же перезаписывала buст обратно на
+      // громкость музыки через ~2.2с (сразу после swap) — реклама играла
+      // громче только во время самого фейда, а дальше тихо скатывалась к
+      // обычной громкости. Используем targetVolume — реальную цель именно
+      // ЭТОГО кроссфейда.
+      _volume = targetVolume;
+      _normalVolume = targetVolume;
       // Применяем актуальную громкость к новому треку (перебивает фейд SoLoud)
       if (_currentHandle != null) {
         try {
-          _soloud.setVolume(_currentHandle!, _normalVolume);
+          _soloud.setVolume(_currentHandle!, targetVolume);
         } catch (_) {}
       }
 

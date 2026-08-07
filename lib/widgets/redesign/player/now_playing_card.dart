@@ -1,0 +1,267 @@
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
+import 'package:provider/provider.dart';
+import '../../../providers/app_provider.dart';
+import '../../../screens/player/streaming_player_progress_bar.dart';
+import '../../../theme/redesign_tokens.dart';
+import 'now_playing_cover.dart';
+import 'player_action_button.dart';
+import 'redesign_play_pause_button.dart';
+import 'redesign_volume_control.dart';
+
+/// Панель "Сейчас в эфире" (Figma node 1:1562/1:1803, "details") — обложка +
+/// трек, прогресс-бар, кнопки управления. Бизнес-логику (готовность плеера,
+/// добавление в чёрный список) переносим из `PlayerScreen` как есть, меняя
+/// только визуал.
+class NowPlayingCard extends StatefulWidget {
+  const NowPlayingCard({super.key});
+
+  @override
+  State<NowPlayingCard> createState() => _NowPlayingCardState();
+}
+
+class _NowPlayingCardState extends State<NowPlayingCard> {
+  String? _toastMessage;
+
+  void _showToast(String message) {
+    setState(() => _toastMessage = message);
+    Future.delayed(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _toastMessage = null);
+    });
+  }
+
+  Future<void> _addToBlacklist(AppProvider provider) async {
+    final connectivity = await Connectivity().checkConnectivity();
+    if (connectivity.contains(ConnectivityResult.none)) {
+      _showToast(
+        'В офлайн режиме невозможно добавить трек в черный список.',
+      );
+      return;
+    }
+
+    final success = await provider.addCurrentTrackToBlacklist();
+    if (!mounted) return;
+
+    if (success) {
+      _showToast('Трек добавлен в черный список');
+    } else if (provider.blacklistError != null) {
+      _showToast(provider.blacklistError!);
+      provider.clearBlacklistError();
+    } else {
+      _showToast('Не удалось добавить трек в черный список');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Consumer<AppProvider>(
+      builder: (context, provider, child) {
+        final audioService = provider.scheduleService.audioService;
+        final isPlaylistSwitching = provider.isPlaylistSwitching;
+        final currentTrack = audioService.currentTrack;
+
+        final topGroup = Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(
+              height: 48,
+              child: Center(
+                child: Text('Сейчас в эфире', style: RText.sectionLabel),
+              ),
+            ),
+            const SizedBox(height: RSpacing.xl),
+            NowPlayingCover(
+              track: currentTrack,
+              playlistName: currentTrack != null
+                  ? provider.scheduleService.getPlaylistNameForTrack(
+                      currentTrack.id,
+                    )
+                  : null,
+              isSwitching: isPlaylistSwitching,
+            ),
+          ],
+        );
+
+        final bottomGroup = Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // pt-16 у "audio track details" в Figma — часть высоты этого
+            // блока (116px), а не доп. отступ сверх gap-24 между группами.
+            // Подрезано до 8px — реальный рендер текста выше расчётного.
+            const SizedBox(height: RSpacing.sm),
+            if (isPlaylistSwitching)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: RSpacing.lg),
+                child: CircularProgressIndicator(
+                  valueColor: AlwaysStoppedAnimation<Color>(RColors.accent),
+                ),
+              )
+            else ...[
+              StreamingPlayerProgressBar(
+                positionStream: audioService.positionStream,
+                durationStream: audioService.durationStream,
+                onSeek: (position) => audioService.seek(position),
+                onSeekStart: () => audioService.startSeeking(),
+                onSeekEnd: () => audioService.endSeeking(),
+                activeColor: RColors.accent,
+                inactiveColor: RColors.border,
+                thumbRadius: 5,
+                sliderHeight: 28,
+                timeTextStyle: RText.timeLabel,
+                timeLabelPadding: const EdgeInsets.only(top: 6, bottom: 2),
+              ),
+              const SizedBox(height: RSpacing.md),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  // Невидимый спейсер для симметрии с кнопкой громкости
+                  // справа (как "plug" в Figma) — держит группу
+                  // prev/play/blacklist по центру.
+                  const SizedBox(width: 48, height: 48),
+                  Row(
+                    children: [
+                      PlayerActionButton(
+                        tooltip: 'Предыдущий трек',
+                        onTap: () => audioService.previous(),
+                        child: SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: SvgPicture.asset(
+                            'assets/icon/player_previous.svg',
+                            colorFilter: const ColorFilter.mode(
+                              RColors.textSecondary,
+                              BlendMode.srcIn,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: RSpacing.xs),
+                      RedesignPlayPauseButton(
+                        audioService: audioService,
+                        onPlay: () => audioService.play(),
+                        onPause: () => audioService.pause(),
+                      ),
+                      const SizedBox(width: RSpacing.xs),
+                      _buildBlacklistButton(provider),
+                    ],
+                  ),
+                  RedesignVolumeControl(audioService: audioService),
+                ],
+              ),
+            ],
+          ],
+        );
+
+        return Padding(
+          padding: const EdgeInsets.all(RSpacing.lg),
+          child: Stack(
+            children: [
+              Column(
+                mainAxisAlignment: MainAxisAlignment.start,
+                children: [
+                  topGroup,
+                  const SizedBox(height: RSpacing.xl),
+                  bottomGroup,
+                ],
+              ),
+              if (_toastMessage != null)
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: Center(child: _BlacklistToast(message: _toastMessage!)),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildBlacklistButton(AppProvider provider) {
+    final canAdd = provider.canAddToBlacklist && !provider.isAddingToBlacklist;
+    return PlayerActionButton(
+      hoverColor: canAdd ? RColors.playerButtonBgHover : null,
+      tooltip: provider.isAddingToBlacklist
+          ? 'Добавление в черный список...'
+          : !provider.canAddToBlacklist
+          ? 'Недостаточно треков (минимум 16 для добавления в черный список)'
+          : 'Добавить в черный список',
+      onTap: () {
+        if (canAdd) {
+          _addToBlacklist(provider);
+        } else {
+          final tracksCount = provider.megaPlaylistTracksCount;
+          final message = tracksCount <= 15
+              ? 'Недостаточно треков: для добавления в черный список необходимо больше 15 скачанных треков. Сейчас доступно $tracksCount.'
+              : 'Кнопка недоступна';
+          _showToast(message);
+        }
+      },
+      child: provider.isAddingToBlacklist
+          ? const SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                valueColor: AlwaysStoppedAnimation<Color>(RColors.accent),
+              ),
+            )
+          : SizedBox(
+              width: 16,
+              height: 16,
+              child: SvgPicture.asset(
+                'assets/icon/player_blacklist.svg',
+                colorFilter: ColorFilter.mode(
+                  canAdd ? RColors.textSecondary : RColors.textTertiary,
+                  BlendMode.srcIn,
+                ),
+              ),
+            ),
+    );
+  }
+}
+
+class _BlacklistToast extends StatelessWidget {
+  const _BlacklistToast({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 340),
+      padding: const EdgeInsets.symmetric(horizontal: RSpacing.lg, vertical: 8),
+      decoration: BoxDecoration(
+        color: RColors.toastSurface,
+        borderRadius: RRadius.smBr,
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(
+            child: Text(
+              message,
+              style: RText.toastText,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          const SizedBox(width: RSpacing.xs),
+          SizedBox(
+            width: 16,
+            height: 16,
+            child: SvgPicture.asset(
+              'assets/icon/player_blacklist.svg',
+              colorFilter: const ColorFilter.mode(
+                RColors.accent,
+                BlendMode.srcIn,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

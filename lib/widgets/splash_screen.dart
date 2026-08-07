@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
-import '../constants/colors.dart';
+import '../theme/redesign_tokens.dart';
+import 'redesign/glow_background.dart';
+import 'redesign/sound_service_logo.dart';
 import 'save_log_button.dart';
 
 class SplashScreen extends StatefulWidget {
@@ -44,64 +46,84 @@ class _SplashScreenState extends State<SplashScreen>
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      decoration: const BoxDecoration(gradient: AppColors.accentGradient),
+    return GlowBackground(
       child: Scaffold(
         backgroundColor: Colors.transparent,
         body: Stack(
           children: [
-            Center(
-              child: AnimatedBuilder(
-                animation: _controller,
-                builder: (context, child) {
-                  return FadeTransition(
-                    opacity: _fadeAnimation,
-                    child: ScaleTransition(
-                      scale: _scaleAnimation,
+            LayoutBuilder(
+              builder: (context, constraints) {
+                return SingleChildScrollView(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minWidth: constraints.maxWidth,
+                      minHeight: constraints.maxHeight,
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(36),
                       child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
+                        // Без Expanded/Spacer — SingleChildScrollView
+                        // скроллит при нехватке места, а Spacer падает с
+                        // "unbounded height" внутри скролла.
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          SizedBox(
-                            width: 120,
-                            height: 120,
-                            child: Image.asset(
-                              'assets/icon/main_logo.png',
-                              fit: BoxFit.contain,
-                            ),
+                          const SoundServiceLogo(),
+                          AnimatedBuilder(
+                            animation: _controller,
+                            builder: (context, child) {
+                              return FadeTransition(
+                                opacity: _fadeAnimation,
+                                child: ScaleTransition(
+                                  scale: _scaleAnimation,
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      SizedBox(
+                                        width: 64,
+                                        height: 64,
+                                        child: DecoratedBox(
+                                          decoration: BoxDecoration(
+                                            color: RColors.border,
+                                            borderRadius: RRadius.mdBr,
+                                          ),
+                                          child: Center(
+                                            child: SizedBox(
+                                              width: 28,
+                                              height: 28,
+                                              child: CircularProgressIndicator(
+                                                valueColor:
+                                                    AlwaysStoppedAnimation<
+                                                      Color
+                                                    >(RColors.textPrimary),
+                                                strokeWidth: 2,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                      SizedBox(height: RSpacing.xl),
+                                      Text(
+                                        'Идет подключение...',
+                                        style: RText.screenTitle,
+                                        textAlign: TextAlign.center,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            },
                           ),
-
-                          const SizedBox(height: 32),
-
-                          const Text(
-                            'Sound Service',
-                            style: TextStyle(
-                              fontSize: 28,
-                              fontWeight: FontWeight.bold,
-                              color: Colors.white,
-                            ),
-                          ),
-
-                          const SizedBox(height: 40),
-
-                          const CircularProgressIndicator(
-                            valueColor:
-                                AlwaysStoppedAnimation<Color>(Colors.white),
-                            strokeWidth: 2,
-                          ),
+                          const SizedBox(width: 82, height: 34),
                         ],
                       ),
                     ),
-                  );
-                },
-              ),
+                  ),
+                );
+              },
             ),
 
             // Кнопка сохранения лога — маленькая, в правом верхнем углу
-            const Positioned(
-              top: 8,
-              right: 8,
-              child: SaveLogButton(),
-            ),
+            const Positioned(top: 8, right: 8, child: SaveLogButton()),
           ],
         ),
       ),

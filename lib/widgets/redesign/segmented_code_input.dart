@@ -8,13 +8,11 @@ class SegmentedCodeInput extends StatefulWidget {
   const SegmentedCodeInput({
     super.key,
     required this.onChanged,
-    this.onSubmitted,
     this.hasError = false,
     this.length = 6,
   });
 
   final ValueChanged<String> onChanged;
-  final VoidCallback? onSubmitted;
   final bool hasError;
   final int length;
 
@@ -31,6 +29,15 @@ class _SegmentedCodeInputState extends State<SegmentedCodeInput> {
     super.initState();
     _controllers = List.generate(widget.length, (_) => TextEditingController());
     _focusNodes = List.generate(widget.length, (_) => FocusNode());
+    for (var i = 0; i < widget.length; i++) {
+      _focusNodes[i].addListener(() {
+        if (_focusNodes[i].hasFocus) {
+          setState(() => _focusedIndex = i);
+        } else if (_focusedIndex == i) {
+          setState(() => _focusedIndex = -1);
+        }
+      });
+    }
   }
 
   @override
@@ -44,6 +51,8 @@ class _SegmentedCodeInputState extends State<SegmentedCodeInput> {
     super.dispose();
   }
 
+  int _focusedIndex = -1;
+
   String get _combinedCode => _controllers.map((c) => c.text).join();
 
   void _handleChanged(int index, String value) {
@@ -51,9 +60,6 @@ class _SegmentedCodeInputState extends State<SegmentedCodeInput> {
       _focusNodes[index + 1].requestFocus();
     }
     widget.onChanged(_combinedCode);
-    if (_combinedCode.length == widget.length) {
-      widget.onSubmitted?.call();
-    }
   }
 
   void _handleBackspace(int index) {
@@ -64,10 +70,13 @@ class _SegmentedCodeInputState extends State<SegmentedCodeInput> {
     }
   }
 
+  Color _borderColorFor(int index) {
+    if (widget.hasError) return RColors.errorBorder;
+    return index == _focusedIndex ? RColors.borderStrong : RColors.border;
+  }
+
   @override
   Widget build(BuildContext context) {
-    final borderColor = widget.hasError ? RColors.errorBorder : RColors.border;
-
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: List.generate(widget.length, (index) {
@@ -75,7 +84,7 @@ class _SegmentedCodeInputState extends State<SegmentedCodeInput> {
           _CodeBox(
             controller: _controllers[index],
             focusNode: _focusNodes[index],
-            borderColor: borderColor,
+            borderColor: _borderColorFor(index),
             onChanged: (v) => _handleChanged(index, v),
             onBackspace: () => _handleBackspace(index),
           ),
@@ -84,8 +93,8 @@ class _SegmentedCodeInputState extends State<SegmentedCodeInput> {
         if (index == (widget.length ~/ 2) - 1 && index != widget.length - 1) {
           children.add(
             const Padding(
-              padding: EdgeInsets.symmetric(horizontal: RSpacing.xs),
-              child: Text('-', style: RText.codeDigit),
+              padding: EdgeInsets.symmetric(horizontal: RSpacing.lg),
+              child: Text('-', style: RText.codeSeparator),
             ),
           );
         } else if (index != widget.length - 1) {
@@ -115,11 +124,10 @@ class _CodeBox extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: 44,
-      height: 52,
+      width: 48,
+      height: 48,
       decoration: BoxDecoration(
-        color: RColors.surfaceRaised,
-        borderRadius: RRadius.mdBr,
+        borderRadius: RRadius.smBr,
         border: Border.all(color: borderColor, width: 1),
       ),
       child: Focus(
@@ -153,7 +161,13 @@ class _CodeBox extends StatelessWidget {
           ],
           decoration: const InputDecoration(
             counterText: '',
+            filled: false,
             border: InputBorder.none,
+            enabledBorder: InputBorder.none,
+            focusedBorder: InputBorder.none,
+            disabledBorder: InputBorder.none,
+            errorBorder: InputBorder.none,
+            focusedErrorBorder: InputBorder.none,
             contentPadding: EdgeInsets.zero,
           ),
           onChanged: onChanged,

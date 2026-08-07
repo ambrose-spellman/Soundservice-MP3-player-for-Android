@@ -637,6 +637,8 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
   String? get pointName => _pointName;
   String? get orgAddress => _orgAddress;
   String? get errorMessage => _loadingState.errorMessage;
+  String get errorTitle => _loadingState.errorTitle;
+  bool get isCodeError => _loadingState.isCodeError;
   List<Playlist> get playlists => _playlists;
   List<Track> get megaPlaylistTracks =>
       List.unmodifiable(_scheduleService.megaPlaylistTracks);
@@ -853,6 +855,8 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (Platform.isAndroid) {
       await _loadAndroidAutostart();
     }
+    await _loadAdVolumeBoostLevel();
+    await _loadCacheLimitGb();
 
     // Восстанавливаем токен и устанавливаем его в ApiService
     final savedToken = prefs.getString('auth_token');
@@ -1817,6 +1821,84 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  // ===== ЛИМИТ ОБЪЁМА КЭША =====
+  //
+  // 4 режима: без ограничений (gb=0 — кнопка не нажата ни одна) / 2 / 4 /
+  // 6 ГБ. Снижено с 10/15/20 — у многих клиентских точек физически меньше
+  // 5 ГБ свободного места на диске (мини-ПК с маленьким накопителем), так
+  // что 10+ ГБ лимит был бы бессмысленным (или "без ограничений" забил бы
+  // диск под ноль). По умолчанию — 6 ГБ (defaultCacheLimitGb), не "без
+  // ограничений". Кнопки-переключатели: повторный тап на активную
+  // возвращает "без ограничений". CacheService.cacheLimitBytes — static
+  // (см. комментарий в cache_service.dart), поэтому достаточно выставить
+  // его один раз здесь, а не пробрасывать через весь стек вызовов.
+  static const _cacheLimitKey = 'cache_limit_gb';
+  static const _cacheLimitPromptSeenKey = 'cache_limit_prompt_seen';
+  static const List<int> cacheLimitGbOptions = [2, 4, 6];
+  static const int defaultCacheLimitGb = 6;
+
+  int _cacheLimitGb = defaultCacheLimitGb;
+  int get cacheLimitGb => _cacheLimitGb;
+
+  bool _hasSeenCacheLimitPrompt = false;
+  /// Показать диалог выбора лимита кэша один раз, до первой закачки —
+  /// NavigationPanel проверяет это при первом построении и вызывает
+  /// showCacheLimitPromptDialog(), затем dismissCacheLimitPrompt().
+  bool get shouldShowCacheLimitPrompt => !_hasSeenCacheLimitPrompt;
+
+  Future<void> dismissCacheLimitPrompt() async {
+    _hasSeenCacheLimitPrompt = true;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_cacheLimitPromptSeenKey, true);
+  }
+
+  /// Текущий известный размер кэша — из лёгкого счётчика CacheService
+  /// (без полного обхода диска), в отличие от cacheSizeBytes/refreshCacheSize
+  /// выше (старый путь для ProfileScreen, специально дорогой и точный).
+  int get cacheUsedBytesLive => _scheduleService.cacheService.cachedTotalBytes;
+
+  int? _cacheLimitBytesFor(int gb) => gb <= 0 ? null : gb * 1024 * 1024 * 1024;
+
+  Future<void> _loadCacheLimitGb() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getInt(_cacheLimitKey) ?? defaultCacheLimitGb;
+    // 0 — валидное сохранённое значение ("без ограничений" выбрали явно
+    // через toggle-off), отдельно от "ключа в prefs вообще нет" выше.
+    _cacheLimitGb = (saved == 0 || cacheLimitGbOptions.contains(saved))
+        ? saved
+        : defaultCacheLimitGb;
+    CacheService.cacheLimitBytes = _cacheLimitBytesFor(_cacheLimitGb);
+    await _scheduleService.cacheService.ensureCacheSizeInitialized();
+    _hasSeenCacheLimitPrompt = prefs.getBool(_cacheLimitPromptSeenKey) ?? false;
+    notifyListeners();
+  }
+
+  /// Тап по кнопке 2/4/6 ГБ. Повторный тап по уже активной кнопке снимает
+  /// ограничение (возврат к "без ограничений").
+  Future<void> setCacheLimitGb(int gb) async {
+    final newGb = _cacheLimitGb == gb ? 0 : gb;
+    _cacheLimitGb = newGb;
+    CacheService.cacheLimitBytes = _cacheLimitBytesFor(newGb);
+    notifyListeners();
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_cacheLimitKey, newGb);
+
+    // Лимит поставили/уменьшили — если кэш уже больше нового лимита,
+    // вычищаем по LRU (давнее всего не игранное — первым), не трогая
+    // трек, который играет прямо сейчас.
+    final limitBytes = CacheService.cacheLimitBytes;
+    if (limitBytes != null) {
+      final currentTrackId = _scheduleService.audioService.currentTrack?.id;
+      await _scheduleService.cacheService.evictLruUntilUnderLimit(
+        limitBytes,
+        protectedTrackId: currentTrackId,
+      );
+      notifyListeners();
+    }
+  }
+
   // Автозапуск на Windows прописывается установщиком в HKLM\Run
   // (см. installer.iss [Registry]). В рантайме плеер ничего не делает —
   // не пишет в реестр, не дёргает schtasks. Это убирает зависимость от
@@ -1851,6 +1933,49 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     await prefs.setBool(_androidAutostartKey, false);
     _androidAutostartEnabled = false;
     notifyListeners();
+  }
+
+  // ===== ГРОМКОСТЬ РЕКЛАМНЫХ РОЛИКОВ =====
+  //
+  // 4 слота — буст громкости рекламы над громкостью музыки в НАСТОЯЩИХ dB
+  // (мультипликативный коэффициент 10^(dB/20) на AudioServiceState.audioPlayer,
+  // см. CommercialPlaybackManager._currentCommercialTargetVolume), не
+  // аддитивная прибавка как было раньше. Значит "+3 dB" — это ровно +3 dB,
+  // без прежнего разрыва между ярлыком и фактической громкостью. Индекс 1
+  // ("+3 dB") — дефолт: реклама заметно громче музыки без резкого скачка.
+  static const _adVolumeBoostKey = 'ad_volume_boost_level';
+  static const List<double> adVolumeBoostDb = [-2.0, 3.0, 6.0, 9.0];
+
+  /// Ярлыки генерируются из реальных значений — не могут разойтись с тем,
+  /// что физически применяется (в отличие от старой отдельной строковой
+  /// таблицы adVolumeBoostLabels).
+  static List<String> get adVolumeBoostLabels => adVolumeBoostDb
+      .map((db) => '${db >= 0 ? '+' : ''}${db.round()} dB')
+      .toList(growable: false);
+
+  int _adVolumeBoostLevel = 1;
+  int get adVolumeBoostLevel => _adVolumeBoostLevel;
+
+  Future<void> _loadAdVolumeBoostLevel() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getInt(_adVolumeBoostKey) ?? 1;
+    _adVolumeBoostLevel = saved.clamp(0, adVolumeBoostDb.length - 1);
+    _scheduleService.audioService.commercialVolumeBoostDb =
+        adVolumeBoostDb[_adVolumeBoostLevel];
+    notifyListeners();
+  }
+
+  Future<void> setAdVolumeBoostLevel(int level) async {
+    final clamped = level.clamp(0, adVolumeBoostDb.length - 1);
+    debugPrint('[AppProvider] setAdVolumeBoostLevel($level) -> clamped=$clamped');
+    // Применяем к живому аудиосервису СРАЗУ, до записи в prefs — если реклама
+    // играет прямо сейчас, звук должен измениться без задержки на диск-I/O.
+    _adVolumeBoostLevel = clamped;
+    _scheduleService.audioService.commercialVolumeBoostDb =
+        adVolumeBoostDb[clamped];
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_adVolumeBoostKey, clamped);
   }
 
   // ===== ЯРЛЫК НА РАБОЧЕМ СТОЛЕ (только Windows) =====
@@ -2032,7 +2157,8 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   // Приватные методы
   void _setLoading(bool loading) => _loadingState.setLoading(loading);
-  void _setError(String error) => _loadingState.setError(error);
+  void _setError(String error, {String title = 'Ошибка', bool isCodeError = false}) =>
+      _loadingState.setError(error, title: title, isCodeError: isCodeError);
   void _clearError() => _loadingState.clearError();
 
   // Публичный метод для очистки ошибок
@@ -2041,8 +2167,8 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   // Публичный метод для установки ошибок
-  void setError(String error) {
-    _setError(error);
+  void setError(String error, {String title = 'Ошибка', bool isCodeError = false}) {
+    _setError(error, title: title, isCodeError: isCodeError);
   }
 
   // Добавить публичный метод для реакции на полную загрузку плейлиста

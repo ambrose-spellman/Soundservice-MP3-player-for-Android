@@ -1,0 +1,466 @@
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
+import 'package:provider/provider.dart';
+import '../../providers/app_provider.dart';
+import '../../theme/redesign_tokens.dart';
+import 'logout_confirm_dialog.dart';
+
+/// Панель "Настройки" (Figma node 1:36) — панель контента внутри сайдбара
+/// (десктоп), заменяет собой старый полноэкранный `ProfileScreen` только
+/// здесь; `ProfileScreen` остаётся как есть для мобильной раскладки.
+///
+/// "Громкость рекламы" и "Объём кэширования" — реальные настройки (см.
+/// AppProvider.adVolumeBoostLevel/setAdVolumeBoostLevel и
+/// AppProvider.cacheLimitGb/setCacheLimitGb).
+class SettingsPanel extends StatelessWidget {
+  const SettingsPanel({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Consumer<AppProvider>(
+      builder: (context, provider, child) {
+        return Padding(
+          padding: const EdgeInsets.all(RSpacing.lg),
+          child: Column(
+            children: [
+              const SizedBox(
+                height: 48,
+                child: Center(
+                  child: Text('Настройки', style: RText.sectionLabel),
+                ),
+              ),
+              const SizedBox(height: RSpacing.md),
+              Expanded(
+                child: SingleChildScrollView(
+                  child: Column(
+                    children: [
+                      _OrgCard(provider: provider),
+                      const SizedBox(height: 2),
+                      _CommercialsRow(provider: provider),
+                      const SizedBox(height: 2),
+                      _AdVolumeRow(provider: provider),
+                      const SizedBox(height: 2),
+                      _CacheLimitRow(provider: provider),
+                      const SizedBox(height: 2),
+                      _VersionRow(provider: provider),
+                      const SizedBox(height: 2),
+                      const _LogoutRow(),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _OrgCard extends StatelessWidget {
+  const _OrgCard({required this.provider});
+
+  final AppProvider provider;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(RSpacing.md),
+      decoration: BoxDecoration(
+        color: RColors.navSelectedBg,
+        borderRadius: RRadius.lgBr,
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 72,
+            height: 72,
+            decoration: BoxDecoration(
+              color: RColors.playerButtonBgHover,
+              borderRadius: RRadius.mdBr,
+            ),
+            child: Center(
+              child: SizedBox(
+                width: 24,
+                height: 24,
+                child: SvgPicture.asset('assets/icon/building.svg'),
+              ),
+            ),
+          ),
+          const SizedBox(width: RSpacing.lg),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  provider.pointName ?? provider.authCode ?? 'Профиль',
+                  style: RText.screenTitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 2),
+                if (provider.orgAddress != null)
+                  Text(
+                    provider.orgAddress!,
+                    style: RText.trackSubtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                Text(
+                  'Код: ${provider.authCode ?? "неизвестно"}',
+                  style: RText.trackSubtitle,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: RSpacing.sm),
+          const _ActiveTag(),
+        ],
+      ),
+    );
+  }
+}
+
+class _ActiveTag extends StatelessWidget {
+  const _ActiveTag();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.only(
+        left: RSpacing.sm,
+        right: RSpacing.sm,
+        top: 2,
+        bottom: 4,
+      ),
+      decoration: BoxDecoration(
+        color: RColors.accent,
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: const Text(
+        'активен',
+        style: TextStyle(
+          fontFamily: RText.fontFamily,
+          fontSize: 12,
+          fontWeight: FontWeight.w500,
+          color: RColors.textOnAccent,
+        ),
+      ),
+    );
+  }
+}
+
+class _CommercialsRow extends StatefulWidget {
+  const _CommercialsRow({required this.provider});
+
+  final AppProvider provider;
+
+  @override
+  State<_CommercialsRow> createState() => _CommercialsRowState();
+}
+
+class _CommercialsRowState extends State<_CommercialsRow> {
+  bool _refreshing = false;
+
+  Future<void> _refresh() async {
+    if (_refreshing) return;
+    final connectivity = await Connectivity().checkConnectivity();
+    if (connectivity.contains(ConnectivityResult.none)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Нет подключения к интернету')),
+        );
+      }
+      return;
+    }
+    setState(() => _refreshing = true);
+    try {
+      await widget.provider.refreshCommercials();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Реклама обновлена. Роликов: ${widget.provider.commercialsCount}',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final downloaded = widget.provider.downloadedCommercialTracksCount;
+    final total = widget.provider.totalCommercialTracksCount;
+
+    return _SettingsRow(
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('Рекламные ролики', style: RText.navItem),
+                const SizedBox(height: 2),
+                Text('$downloaded из $total треков', style: RText.trackSubtitle),
+              ],
+            ),
+          ),
+          Material(
+            color: Colors.transparent,
+            child: InkWell(
+              borderRadius: RRadius.smBr,
+              onTap: _refresh,
+              child: Padding(
+                padding: const EdgeInsets.all(RSpacing.xs),
+                child: SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: _refreshing
+                      ? const CircularProgressIndicator(
+                          strokeWidth: 2,
+                          valueColor: AlwaysStoppedAnimation<Color>(
+                            RColors.accent,
+                          ),
+                        )
+                      : Transform.flip(
+                          flipX: true,
+                          child: SvgPicture.asset('assets/icon/restart.svg'),
+                        ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Реальная настройка — 4 дискретных уровня буста громкости рекламы над
+/// музыкой (см. AppProvider.adVolumeBoostLevel/setAdVolumeBoostLevel).
+/// Единый Slider с divisions вместо самодельной сегментированной шкалы —
+/// та поддерживала только тап (без drag) и давала не всегда точное
+/// попадание по сегменту; стандартный Slider даёт и тап, и перетаскивание
+/// «из коробки», со снэпом к 4 фиксированным уровням.
+class _AdVolumeRow extends StatelessWidget {
+  const _AdVolumeRow({required this.provider});
+
+  final AppProvider provider;
+
+  @override
+  Widget build(BuildContext context) {
+    final level = provider.adVolumeBoostLevel;
+    final labels = AppProvider.adVolumeBoostLabels;
+    return _SettingsRow(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text('Громкость рекламы', style: RText.navItem),
+              Text(
+                labels[level],
+                style: RText.trackSubtitle.copyWith(color: RColors.textPrimary),
+              ),
+            ],
+          ),
+          SliderTheme(
+            data: SliderThemeData(
+              trackHeight: 4,
+              activeTrackColor: RColors.accent,
+              inactiveTrackColor: const Color(0x3DFFFFFF), // white @ 24%
+              thumbColor: RColors.accent,
+              overlayColor: RColors.accent.withValues(alpha: 0.16),
+              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+              overlayShape: const RoundSliderOverlayShape(overlayRadius: 16),
+              trackShape: const RectangularSliderTrackShape(),
+            ),
+            child: SizedBox(
+              height: 24,
+              child: Slider(
+                value: level.toDouble(),
+                min: 0,
+                max: (labels.length - 1).toDouble(),
+                divisions: labels.length - 1,
+                onChanged: (v) => provider.setAdVolumeBoostLevel(v.round()),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Реальный лимит объёма кэша — 4 режима: без ограничений (по умолчанию,
+/// ни одна кнопка не активна) / 1 / 3 / 6 ГБ. Кнопки-переключатели: тап по
+/// уже активной кнопке возвращает "без ограничений" (см.
+/// AppProvider.cacheLimitGb/setCacheLimitGb).
+class _CacheLimitRow extends StatelessWidget {
+  const _CacheLimitRow({required this.provider});
+
+  final AppProvider provider;
+
+  @override
+  Widget build(BuildContext context) {
+    final selectedGb = provider.cacheLimitGb;
+    return _SettingsRow(
+      padding: const EdgeInsets.only(
+        left: RSpacing.lg,
+        right: RSpacing.xs,
+        top: RSpacing.xs,
+        bottom: RSpacing.xs,
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          const Text('Объем кэширования', style: RText.navItem),
+          Container(
+            height: 48,
+            padding: const EdgeInsets.all(RSpacing.xs),
+            decoration: BoxDecoration(
+              color: RColors.border,
+              borderRadius: RRadius.mdBr,
+            ),
+            child: Row(
+              children: [
+                for (final gb in AppProvider.cacheLimitGbOptions)
+                  _gbOption(
+                    '$gb ГБ',
+                    selected: gb == selectedGb,
+                    onTap: () => provider.setCacheLimitGb(gb),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _gbOption(
+    String label, {
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return Material(
+      color: selected ? RColors.border : Colors.transparent,
+      borderRadius: RRadius.smBr,
+      child: InkWell(
+        borderRadius: RRadius.smBr,
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: RSpacing.md),
+          child: SizedBox(
+            height: double.infinity,
+            child: Center(
+              child: Text(
+                label,
+                style: RText.codeDigit.copyWith(
+                  color: selected ? RColors.textPrimary : RColors.textSecondary,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _VersionRow extends StatelessWidget {
+  const _VersionRow({required this.provider});
+
+  final AppProvider provider;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 48,
+      child: Center(
+        child: Text(
+          'Sound Service · v${provider.appVersion}',
+          style: RText.timeLabel,
+        ),
+      ),
+    );
+  }
+}
+
+class _LogoutRow extends StatelessWidget {
+  const _LogoutRow();
+
+  @override
+  Widget build(BuildContext context) {
+    return _SettingsRow(
+      onTap: () => _showLogoutDialog(context),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          const Text('Выход из профиля', style: RText.navItem),
+          SizedBox(
+            width: 16,
+            height: 16,
+            child: SvgPicture.asset(
+              'assets/icon/log_out.svg',
+              colorFilter: const ColorFilter.mode(
+                RColors.textSecondary,
+                BlendMode.srcIn,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showLogoutDialog(BuildContext context) {
+    showLogoutConfirmDialog(
+      context,
+      onConfirm: () =>
+          Provider.of<AppProvider>(context, listen: false).logout(),
+    );
+  }
+}
+
+/// Общая обёртка строки настроек: полупрозрачный фон, rounded12, padding12.
+class _SettingsRow extends StatelessWidget {
+  const _SettingsRow({required this.child, this.onTap, this.padding});
+
+  final Widget child;
+  final VoidCallback? onTap;
+  final EdgeInsetsGeometry? padding;
+
+  @override
+  Widget build(BuildContext context) {
+    final content = Container(
+      width: double.infinity,
+      padding: padding ?? const EdgeInsets.all(RSpacing.md),
+      decoration: BoxDecoration(
+        color: RColors.border,
+        borderRadius: RRadius.mdBr,
+      ),
+      child: child,
+    );
+
+    if (onTap == null) return content;
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: RRadius.mdBr,
+        onTap: onTap,
+        child: content,
+      ),
+    );
+  }
+}
