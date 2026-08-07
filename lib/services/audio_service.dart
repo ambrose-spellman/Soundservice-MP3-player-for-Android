@@ -2138,6 +2138,21 @@ class AudioPlayerService {
       // Убеждаемся, что громкость установлена правильно
       await _audioPlayer.setVolume(_normalVolume);
 
+      // ВАЖНО: play() вызывается из нескольких мест без координации (см. выше),
+      // а setVolume() выше — это await, отдающий управление event loop. Если
+      // за это время параллельно отработал _setPlaylistInternal() (синхронно
+      // обнуляющий _currentShuffledTracks при смене плейлиста), проверка на
+      // 2114 уже устарела — перепроверяем перед самим использованием индекса,
+      // иначе RangeError (наблюдалось вживую сразу после forceReinit при
+      // смене плейлиста на реальном устройстве).
+      if (_currentShuffledTracks.isEmpty ||
+          _currentTrackIndex >= _currentShuffledTracks.length) {
+        debugPrint(
+          '[AudioService] Track list changed during play() startup — aborting this attempt',
+        );
+        return;
+      }
+
       // ВАЖНО: Не добавляем трек в историю в play() - это будет сделано в next()
       // когда трек действительно завершится. Это позволяет видеть реальную историю воспроизведения
       // где каждый трек записывается только после того, как он действительно проиграл
