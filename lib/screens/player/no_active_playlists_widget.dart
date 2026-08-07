@@ -1,63 +1,99 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
+import '../../theme/redesign_tokens.dart';
+import '../../widgets/redesign/full_bleed_scaffold.dart';
+import '../../widgets/redesign/sound_service_logo.dart';
 
+/// Экран "Нет активных плейлистов" (Figma node 1:1348) — показывается, когда
+/// в расписании сейчас нет плейлистов для воспроизведения.
 class NoActivePlaylistsWidget extends StatelessWidget {
   const NoActivePlaylistsWidget({super.key});
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.black,
-      body: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24.0),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
+    return FullBleedScaffold(
+      padding: const EdgeInsets.fromLTRB(36, 36, 36, 24),
+      child: Column(
+        // Без Expanded/Spacer — тот же контейнер скроллится при нехватке
+        // места, а Spacer внутри SingleChildScrollView падает с "unbounded
+        // height" (уже ловили это на карточке плеера).
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          const SoundServiceLogo(),
+          Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.schedule_outlined, size: 80, color: Colors.grey[600]),
-              const SizedBox(height: 24),
-              Text(
-                'Нет активных плейлистов',
-                style: TextStyle(
-                  fontSize: 24,
-                  fontWeight: FontWeight.bold,
-                  color: Colors.white,
-                ),
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 16),
-              Text(
-                'В данный момент нет плейлистов по расписанию.\nПроверьте расписание в личном кабинете.',
-                style: TextStyle(
-                  fontSize: 16,
-                  color: Colors.grey[400],
-                  height: 1.5,
-                ),
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 32),
               Container(
-                padding: const EdgeInsets.all(16),
+                width: 64,
+                height: 64,
                 decoration: BoxDecoration(
-                  color: Colors.grey[900],
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: Colors.grey[700]!),
+                  color: RColors.border,
+                  borderRadius: RRadius.mdBr,
                 ),
-                child: Row(
-                  children: [
-                    Icon(Icons.info_outline, color: Colors.blue[400], size: 20),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        'Плейлисты будут автоматически активироваться согласно расписанию',
-                        style: TextStyle(fontSize: 14, color: Colors.grey[300]),
-                      ),
-                    ),
-                  ],
+                child: Center(
+                  child: SizedBox(
+                    width: 28,
+                    height: 28,
+                    child: SvgPicture.asset('assets/icon/no_playlists.svg'),
+                  ),
                 ),
+              ),
+              const SizedBox(height: RSpacing.xl),
+              const Text(
+                'Нет активных плейлистов',
+                style: RText.screenTitle,
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: RSpacing.md),
+              const Text(
+                'Проверьте расписание в вашем личном кабинете',
+                style: RText.body,
+                textAlign: TextAlign.center,
               ),
             ],
           ),
-        ),
+          const _InfoToast(),
+        ],
+      ),
+    );
+  }
+}
+
+class _InfoToast extends StatelessWidget {
+  const _InfoToast();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 320),
+      padding: const EdgeInsets.symmetric(
+        horizontal: RSpacing.lg,
+        vertical: RSpacing.md,
+      ),
+      decoration: BoxDecoration(
+        color: RColors.toastSurface,
+        borderRadius: RRadius.smBr,
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: SizedBox(
+              width: 16,
+              height: 16,
+              child: SvgPicture.asset('assets/icon/info.svg'),
+            ),
+          ),
+          const SizedBox(width: RSpacing.sm),
+          const Flexible(
+            child: Text(
+              'Плейлисты будут автоматически активироваться согласно расписанию',
+              style: RText.toastText,
+            ),
+          ),
+        ],
       ),
     );
   }

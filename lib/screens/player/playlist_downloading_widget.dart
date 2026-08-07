@@ -1,124 +1,176 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
+import '../../theme/redesign_tokens.dart';
 
+/// Экран "Подготовка плейлиста" (Figma node 1:1040) — панель контента (с
+/// сайдбаром, в отличие от самого первого запуска), показывается пока
+/// скачиваются первые треки.
+///
+/// "N из M" — это агрегированный счётчик по объединённому пулу треков со
+/// ВСЕХ активных плейлистов сразу (см. AppProvider._countDownloadedTracks),
+/// а не одного конкретного плейлиста — надёжного единого имени/обложки
+/// плейлиста в этот момент нет (у модели Playlist вообще нет поля обложки,
+/// currentActivePlaylist может быть null или не отражать реальный микс).
+/// Поэтому заголовок — статичный "Плейлист", без попытки показать реальное
+/// название или обложку.
 class PlaylistDownloadingWidget extends StatelessWidget {
-  final String playlistName;
   final int downloadedCount;
   final int requiredCount;
-  final int? playlistTrackCount;
   final int bytesReceived;
   final int bytesTotal;
 
   const PlaylistDownloadingWidget({
     super.key,
-    required this.playlistName,
     required this.downloadedCount,
     required this.requiredCount,
-    this.playlistTrackCount,
     this.bytesReceived = 0,
     this.bytesTotal = 0,
   });
 
+  double get _progress {
+    if (requiredCount <= 0) return 0.0;
+    if (bytesTotal > 0) {
+      return ((downloadedCount + bytesReceived / bytesTotal) / requiredCount)
+          .clamp(0.0, 1.0);
+    }
+    return (downloadedCount / requiredCount).clamp(0.0, 1.0);
+  }
+
   @override
   Widget build(BuildContext context) {
-    // Fractional track progress: completed tracks + fraction of the current one
-    final double progress;
-    if (requiredCount <= 0) {
-      progress = 0.0;
-    } else if (bytesTotal > 0) {
-      progress = ((downloadedCount + bytesReceived / bytesTotal) / requiredCount)
-          .clamp(0.0, 1.0);
-    } else {
-      progress = (downloadedCount / requiredCount).clamp(0.0, 1.0);
-    }
-
-    final bool isDownloadingTrack = bytesTotal > 0;
-    final String progressText = isDownloadingTrack
-        ? 'Скачан $downloadedCount из $requiredCount  •  ${_mbStr(bytesReceived)} / ${_mbStr(bytesTotal)}'
-        : playlistTrackCount != null
-            ? 'Скачано $downloadedCount из $requiredCount необходимых треков\n(в плейлисте: $playlistTrackCount)'
-            : 'Скачано $downloadedCount из $requiredCount треков';
-
-    return Scaffold(
-      backgroundColor: Colors.black,
-      body: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24.0),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
+    return Padding(
+      padding: const EdgeInsets.all(RSpacing.lg),
+      child: Column(
+        children: [
+          const SizedBox(
+            height: 40,
+            child: Center(
+              child: Text('Подготовка плейлиста', style: RText.sectionLabel),
+            ),
+          ),
+          const SizedBox(height: RSpacing.lg),
+          Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.downloading, size: 80, color: Color(0xFF4CAF50)),
-              const SizedBox(height: 24),
-              const Text(
-                'Подготовка плейлиста',
-                style: TextStyle(
-                  fontSize: 24,
-                  fontWeight: FontWeight.bold,
-                  color: Colors.white,
-                ),
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 8),
-              Text(
-                playlistName,
-                style: TextStyle(
-                  fontSize: 18,
-                  color: Colors.grey[300],
-                ),
-                textAlign: TextAlign.center,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-              const SizedBox(height: 32),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: LinearProgressIndicator(
-                  value: progress,
-                  minHeight: 8,
-                  backgroundColor: Colors.grey[800],
-                  valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF4CAF50)),
-                ),
-              ),
-              const SizedBox(height: 12),
-              Text(
-                progressText,
-                style: TextStyle(
-                  fontSize: 15,
-                  color: Colors.grey[400],
-                ),
-              ),
-              const SizedBox(height: 32),
               Container(
-                padding: const EdgeInsets.all(16),
+                // 160 вместо 220 из Figma — как и с обложкой трека, реальная
+                // высота текста (Manrope) больше расчётной, режем по месту,
+                // чтобы гарантированно влезало без скролла.
+                width: 160,
+                height: 160,
                 decoration: BoxDecoration(
-                  color: Colors.grey[900],
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: Colors.grey[700]!),
+                  color: RColors.overlayLight,
+                  borderRadius: RRadius.xlBr,
                 ),
-                child: Row(
-                  children: [
-                    Icon(Icons.info_outline, color: Colors.blue[400], size: 20),
-                    const SizedBox(width: 12),
-                    const Expanded(
-                      child: Text(
-                        'Воспроизведение начнётся автоматически после загрузки',
-                        style: TextStyle(fontSize: 14, color: Colors.white70),
-                      ),
-                    ),
-                  ],
+                child: Center(
+                  child: SizedBox(
+                    width: 32,
+                    height: 32,
+                    child: SvgPicture.asset('assets/icon/download.svg'),
+                  ),
                 ),
               ),
+              const SizedBox(height: RSpacing.md),
+              const Text('Плейлист', style: RText.playlistTitle),
             ],
           ),
-        ),
+          const SizedBox(height: RSpacing.lg),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 572),
+            child: SizedBox(
+              height: 48,
+              child: Stack(
+                children: [
+                  ClipRRect(
+                    borderRadius: RRadius.mdBr,
+                    child: Container(
+                      decoration: const BoxDecoration(color: RColors.border),
+                      child: FractionallySizedBox(
+                        alignment: Alignment.centerLeft,
+                        widthFactor: _progress == 0 ? 0.001 : _progress,
+                        child: CustomPaint(painter: _StripePainter()),
+                      ),
+                    ),
+                  ),
+                  Center(
+                    child: Text.rich(
+                      TextSpan(
+                        children: [
+                          const TextSpan(
+                            text: 'Скачано',
+                            style: RText.timeLabel,
+                          ),
+                          const TextSpan(text: ' · ', style: RText.timeLabel),
+                          TextSpan(
+                            text: '$downloadedCount из $requiredCount',
+                            style: RText.timeLabel.copyWith(
+                              color: RColors.textPrimary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: RSpacing.lg),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(
+              horizontal: RSpacing.lg,
+              vertical: RSpacing.md,
+            ),
+            decoration: BoxDecoration(
+              color: RColors.border,
+              borderRadius: RRadius.mdBr,
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: SvgPicture.asset('assets/icon/warning.svg'),
+                ),
+                const SizedBox(width: RSpacing.sm),
+                const Flexible(
+                  child: Text(
+                    'Воспроизведение начнется автоматически после загрузки '
+                    'песен',
+                    style: RText.infoBanner,
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
+}
 
-  static String _mbStr(int bytes) {
-    if (bytes <= 0) return '0 МБ';
-    final mb = bytes / (1024 * 1024);
-    return mb >= 1
-        ? '${mb.toStringAsFixed(1)} МБ'
-        : '${(bytes / 1024).toStringAsFixed(0)} КБ';
+/// Диагональные полосы поверх заполненной части прогресс-бара — как в
+/// Figma-макете (decorative "активность скачивания").
+class _StripePainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.06)
+      ..strokeWidth = 8;
+    const gap = 16.0;
+    for (double x = -size.height; x < size.width; x += gap) {
+      canvas.drawLine(
+        Offset(x, size.height),
+        Offset(x + size.height, 0),
+        paint,
+      );
+    }
   }
+
+  @override
+  bool shouldRepaint(covariant _StripePainter oldDelegate) => false;
 }

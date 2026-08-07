@@ -55,7 +55,8 @@ dependencies:
   
   # UI (Ð¼Ð¸Ð½Ð¸Ð¼ÑƒÐ¼)
   cached_network_image: ^3.3.0
-  
+  flutter_svg: ^2.0.10+1
+
   # Ð£Ñ‚Ð¸Ð»Ð¸Ñ‚Ñ‹
   permission_handler: 12.0.1
   provider: ^6.1.5+1
@@ -87,7 +88,44 @@ flutter:
   assets:
     - assets/icon/app_icon.png
     - assets/icon/main_logo.png
+    - assets/icon/logo_sign.svg
+    - assets/icon/logo_wordmark.svg
+    - assets/icon/music.svg
+    - assets/icon/playlist.svg
+    - assets/icon/history.svg
+    - assets/icon/settings.svg
+    - assets/icon/player_pause.svg
+    - assets/icon/player_previous.svg
+    - assets/icon/player_volume.svg
+    - assets/icon/player_volume_filled.svg
+    - assets/icon/player_volume_off.svg
+    - assets/icon/player_volume_off_filled.svg
+    - assets/icon/player_blacklist.svg
+    - assets/icon/no_playlists.svg
+    - assets/icon/info.svg
+    - assets/icon/wifi_off.svg
+    - assets/icon/download.svg
+    - assets/icon/warning.svg
+    - assets/icon/close.svg
+    - assets/icon/play.svg
+    - assets/icon/building.svg
+    - assets/icon/restart.svg
+    - assets/icon/log_out.svg
+    - assets/icon/voice_circle.svg
     - assets/images/advert.jpg
+
+  fonts:
+    - family: Manrope
+      fonts:
+        - asset: assets/fonts/Manrope-Variable.ttf
+        - asset: assets/fonts/Manrope-Variable.ttf
+          weight: 500
+        - asset: assets/fonts/Manrope-Variable.ttf
+          weight: 600
+        - asset: assets/fonts/Manrope-Variable.ttf
+          weight: 700
+        - asset: assets/fonts/Manrope-Variable.ttf
+          weight: 800
 
   # The following line ensures that the Material Icons font is
   # included with your application, so that you can use the icons in

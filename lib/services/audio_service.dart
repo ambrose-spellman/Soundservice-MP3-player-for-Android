@@ -2117,6 +2117,19 @@ class AudioPlayerService {
         return;
       }
 
+      // ВАЖНО: play() дёргается из нескольких независимых мест (ScheduleService
+      // после переключения плейлиста, AppProvider.StartupAutoplay при старте
+      // приложения) без координации между собой. Если движок уже реально
+      // играет — это повторный/гоночный вызов, а не новая команда пользователя;
+      // выполнять его заново (отмена fade, сброс громкости, повторный лог)
+      // не нужно и приводило к видимому рассинхрону UI при старте.
+      if (_audioPlayer.playing) {
+        debugPrint(
+          '[AudioService] play() called while already playing — skipping duplicate start',
+        );
+        return;
+      }
+
       // ВАЖНО: Отменяем все fade-эффекты перед запуском воспроизведения
       // чтобы избежать смешивания треков при старте
       _cancelFadeOut();
@@ -3093,6 +3106,31 @@ class AudioPlayerService {
   Future<void> setVolume(double v) async {
     _normalVolume = v.clamp(0.0, 1.0);
     await _audioPlayer.setVolume(_normalVolume);
+  }
+
+  /// Буст громкости рекламы над громкостью музыки, в НАСТОЯЩИХ dB (см.
+  /// AudioServiceState.commercialVolumeBoostDb — применяется как
+  /// мультипликативный коэффициент 10^(dB/20), не аддитивная прибавка).
+  /// Настраивается пользователем в Настройках. Если реклама играет прямо
+  /// сейчас, применяем новую громкость немедленно — не нужно ждать
+  /// следующего рекламного блока.
+  double get commercialVolumeBoostDb => _state.commercialVolumeBoostDb;
+  set commercialVolumeBoostDb(double db) {
+    _state.commercialVolumeBoostDb = db;
+    debugPrint(
+      '[AudioService] commercialVolumeBoostDb set to $db dB (isPlayingCommercial=${_state.isPlayingCommercial})',
+    );
+    if (_state.isPlayingCommercial) {
+      final savedVolume = _state.savedMusicVolume ?? _state.normalVolume;
+      final gain = pow(10, db / 20).toDouble();
+      final liveTarget =
+          savedVolume <= 0.0 ? 0.0 : (savedVolume * gain).clamp(0.0, 3.0);
+      debugPrint(
+        '[AudioService] Applying live commercial volume: savedVolume=$savedVolume '
+        'boost=${db}dB (×${gain.toStringAsFixed(2)}) -> $liveTarget',
+      );
+      _audioPlayer.setVolume(liveTarget);
+    }
   }
   Duration get position => _audioPlayer.position ?? Duration.zero;
   Duration get duration => _audioPlayer.duration ?? Duration.zero;

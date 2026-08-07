@@ -125,6 +125,11 @@ class ScheduleService extends ChangeNotifier {
       {}; // playlistId -> shuffled tracks
   final Map<int, int> _playlistDownloadedCount =
       {}; // playlistId -> downloaded count
+  // Курсор прохода по _playlistShuffledTracks для round-robin предзагрузки
+  // в preloadAllPlaylists() — сколько треков плейлиста уже просмотрено в
+  // текущем проходе. Отдельно от _playlistDownloadedCount (тот считает
+  // успешные закачки, этот — позицию сканирования).
+  final Map<int, int> _preloadScanCursor = {}; // playlistId -> track index
   final Map<int, bool> _playlistReadyToPlay =
       {}; // playlistId -> ready (min 2 tracks)
 
@@ -457,6 +462,33 @@ class ScheduleService extends ChangeNotifier {
   }
 
   // ========== МЕГА-ПЛЕЙЛИСТ МЕТОДЫ ==========
+
+  /// Самоисцеление: если после сборки мега-плейлиста из кэша он остался
+  /// пустым при наличии активных плейлистов — запускает реальную докачку
+  /// для тех из них, у кого 0 закешированных треков. Без этого вызова
+  /// периодический тик (когда список плейлистов с сервера не изменился —
+  /// см. ветку "No changes in playlists" в _updatePlaylistsFromServer) мог
+  /// вечно пересобирать мега-плейлист из кэша и оставаться пустым, даже
+  /// если интернет уже давно восстановился после разовой ложной "нет сети"
+  /// на самом старте (preloadAllPlaylists() не переповторяет проверку).
+  /// Де-дуп через _downloadTriggeredPlaylistIds — тот же паттерн, что уже
+  /// используется в _updateMegaPlaylist() для новых активных плейлистов.
+  void _triggerDownloadForEmptyActivePlaylists(List<Playlist> active) {
+    if (_megaPlaylistTracks.isNotEmpty) return;
+    for (final playlist in active) {
+      if (_downloadTriggeredPlaylistIds.contains(playlist.id)) continue;
+      _downloadTriggeredPlaylistIds.add(playlist.id);
+      debugPrint(
+        '[ScheduleService] Self-heal: mega playlist empty despite active '
+        'playlist "${playlist.name}", triggering download',
+      );
+      _preloadPlaylistFirstTracksForAll(playlist).catchError((e) {
+        debugPrint(
+          '[ScheduleService] Self-heal download error for ${playlist.name}: $e',
+        );
+      });
+    }
+  }
 
   /// Создает мега-плейлист из всех активных плейлистов
   Future<void> _createMegaPlaylist() async {
@@ -1896,6 +1928,7 @@ class ScheduleService extends ChangeNotifier {
                   _audioService.clearAllTracks();
                 }
                 await _createMegaPlaylist();
+                _triggerDownloadForEmptyActivePlaylists(active);
               } else {
                 // Если мегаплейлист был не пуст и плеер играет, обновляем его безопасно
                 await _updateMegaPlaylist();
@@ -2033,6 +2066,7 @@ class ScheduleService extends ChangeNotifier {
               );
 
               await _createMegaPlaylist();
+              _triggerDownloadForEmptyActivePlaylists(active);
 
               if (_megaPlaylistTracks.isNotEmpty) {
                 // Создаем виртуальный Mega Playlist
@@ -3031,13 +3065,21 @@ class ScheduleService extends ChangeNotifier {
         }
 
         // ВАЖНО: Автоматически воспроизводим после переключения плейлистов для естественности
-        // Это нужно чтобы трек начал играть после установки нового плейлиста
-        debugPrint(
-          '[ScheduleService] Auto-playing after playlist switch for natural flow',
-        );
-        await _audioService.play(
-          true,
-        ); // Используем быстрый режим для плавности
+        // Это нужно чтобы трек начал играть после установки нового плейлиста —
+        // но только если пользователь сам не поставил паузу (иначе смена
+        // активного плейлиста по расписанию будет перебивать ручную паузу).
+        if (_audioService.isPausedByUser) {
+          debugPrint(
+            '[ScheduleService] Skipping auto-play after playlist switch — paused by user',
+          );
+        } else {
+          debugPrint(
+            '[ScheduleService] Auto-playing after playlist switch for natural flow',
+          );
+          await _audioService.play(
+            true,
+          ); // Используем быстрый режим для плавности
+        }
       } else {
         // Плейлист не готов - проверяем офлайн режим
         final connectivityResult = await Connectivity().checkConnectivity();
@@ -3759,33 +3801,50 @@ class ScheduleService extends ChangeNotifier {
       ..._playlists.where((p) => !p.isActiveAt(now)),
     ];
     // ВАЖНО: НЕ устанавливаем _isDownloading, чтобы не блокировать последовательное скачивание
-    for (final playlist in sortedPlaylists) {
-      if (_isDisposed || _isDownloadPaused) {
-        debugPrint('[ScheduleService] Preload loop aborted (disposed=$_isDisposed, paused=$_isDownloadPaused)');
-        break;
-      }
-      // ВАЖНО: Проверяем интернет перед каждой итерацией цикла
-      if (!_isOnline) {
-        debugPrint(
-          '[ScheduleService] Internet connection lost during preload, stopping preload',
-        );
-        _isDownloadPaused = true;
-        _wasDownloadingWhenOffline = true;
-        break; // Прерываем цикл, но продолжаем воспроизведение из кеша
-      }
+    //
+    // Round-robin вместо "плейлист А целиком, потом Б": по одному новому
+    // треку на плейлист за раунд, максимум 2 раунда (столько же треков на
+    // плейлист, что и раньше). Это важно при активном лимите кэша — если
+    // место кончится на середине, каждый плейлист успеет получить хотя бы
+    // один трек, вместо того чтобы более поздние по списку плейлисты не
+    // получили вообще ничего.
+    var aborted = false;
+    for (var round = 0; round < 2 && !aborted; round++) {
+      var anyDownloadedThisRound = false;
+      for (final playlist in sortedPlaylists) {
+        if (_isDisposed || _isDownloadPaused) {
+          debugPrint('[ScheduleService] Preload loop aborted (disposed=$_isDisposed, paused=$_isDownloadPaused)');
+          aborted = true;
+          break;
+        }
+        // ВАЖНО: Проверяем интернет перед каждой итерацией цикла
+        if (!_isOnline) {
+          debugPrint(
+            '[ScheduleService] Internet connection lost during preload, stopping preload',
+          );
+          _isDownloadPaused = true;
+          _wasDownloadingWhenOffline = true;
+          aborted = true;
+          break; // Прерываем цикл, но продолжаем воспроизведение из кеша
+        }
 
-      if (playlist.tracks.isEmpty) {
-        debugPrint('[ScheduleService] Skipping ${playlist.name} - no tracks');
-        continue;
-      }
+        if (playlist.tracks.isEmpty) {
+          if (round == 0) {
+            debugPrint('[ScheduleService] Skipping ${playlist.name} - no tracks');
+          }
+          continue;
+        }
 
-      try {
-        await _preloadPlaylistFirstTracksForAll(playlist);
-        // Обновляем прогресс скачивания для плейлиста
-        await _updatePlaylistDownloadProgress(playlist.id);
-      } catch (e) {
-        debugPrint('[ScheduleService] Error preloading ${playlist.name}: $e');
+        try {
+          final downloaded = await _preloadNextTrackForPlaylist(playlist);
+          if (downloaded) anyDownloadedThisRound = true;
+        } catch (e) {
+          debugPrint('[ScheduleService] Error preloading ${playlist.name}: $e');
+        }
       }
+      // Никто в этом раунде ничего не скачал (лимит кэша, все плейлисты уже
+      // насыщены, и т.п.) — второй раунд смысла не имеет.
+      if (!anyDownloadedThisRound) break;
     }
 
     debugPrint('[ScheduleService] Preload completed for all playlists');
@@ -3821,6 +3880,89 @@ class ScheduleService extends ChangeNotifier {
     // (например когда мега-плейлист не изменился). Это нужно чтобы AppProvider
     // _notifyCompletors() получил шанс проверить "preload done + no tracks → offline".
     notifyListeners();
+  }
+
+  /// Скачивает СЛЕДУЮЩИЙ недостающий трек плейлиста (не более 2 треков
+  /// суммарно на плейлист — та же цель, что и в
+  /// _preloadPlaylistFirstTracksForAll, но по одному треку за вызов, чтобы
+  /// внешний цикл preloadAllPlaylists() мог чередовать плейлисты между
+  /// собой round-robin'ом). Используется ТОЛЬКО из preloadAllPlaylists() —
+  /// остальные места по-прежнему используют _preloadPlaylistFirstTracksForAll
+  /// (та скачивает сразу оба трека для одного плейлиста, что и нужно при
+  /// точечной активации отдельного плейлиста вне общего прохода).
+  ///
+  /// Возвращает true если реально скачали новый трек, false если для этого
+  /// плейлиста сейчас больше нечего/некуда качать (цель достигнута, треки
+  /// кончились, оффлайн, или сработал лимит кэша) — внешний цикл использует
+  /// это, чтобы понять, когда прекращать раунды.
+  Future<bool> _preloadNextTrackForPlaylist(Playlist playlist) async {
+    if (_isDisposed || _isDownloadPaused) return false;
+    if (playlist.tracks.isEmpty) return false;
+
+    var shuffledTracks = _playlistShuffledTracks[playlist.id];
+    if (shuffledTracks == null) {
+      shuffledTracks = List<Track>.from(playlist.tracks)..shuffle();
+      _playlistShuffledTracks[playlist.id] = shuffledTracks;
+    }
+
+    await _updatePlaylistDownloadProgress(playlist.id);
+    final alreadyDownloaded = _playlistDownloadedCount[playlist.id] ?? 0;
+    if (alreadyDownloaded >= 2) return false; // цель уже достигнута
+
+    var trackIndex = _preloadScanCursor[playlist.id] ?? 0;
+
+    while (trackIndex < shuffledTracks.length) {
+      if (_isDisposed || _isDownloadPaused) {
+        _preloadScanCursor[playlist.id] = trackIndex;
+        return false;
+      }
+      if (!_isOnline) {
+        _isDownloadPaused = true;
+        _wasDownloadingWhenOffline = true;
+        _preloadScanCursor[playlist.id] = trackIndex;
+        return false;
+      }
+
+      final track = shuffledTracks[trackIndex];
+      trackIndex++;
+
+      final isCached = await _cacheService.isTrackCached(track.id);
+      if (isCached) continue;
+
+      try {
+        final cachedTrack = await _cacheService.downloadSingleTrack(track);
+        if (cachedTrack != null) {
+          final updatedTrack = track.copyWith(
+            localPath: cachedTrack.audioPath,
+            localCoverPath: cachedTrack.coverPath,
+          );
+          final actualIndex = shuffledTracks.indexOf(track);
+          if (actualIndex != -1) shuffledTracks[actualIndex] = updatedTrack;
+
+          _preloadScanCursor[playlist.id] = trackIndex;
+          await _updatePlaylistDownloadProgress(playlist.id);
+
+          final now = getNowSynced();
+          if (playlist.isActiveAt(now)) {
+            _updateMegaPlaylist().catchError((e) {
+              debugPrint(
+                '[ScheduleService] Error updating mega playlist after preload: $e',
+              );
+            });
+          }
+          return true;
+        } else {
+          // Провал закачки (сеть, лимит кэша и т.п.) — пробуем следующий
+          // трек в этом же вызове, не тратя отдельный раунд впустую.
+          debugPrint('[ScheduleService] Failed to preload: ${track.title}');
+        }
+      } catch (e) {
+        debugPrint('[ScheduleService] Error preloading ${track.title}: $e');
+      }
+    }
+
+    _preloadScanCursor[playlist.id] = trackIndex; // дошли до конца списка
+    return false;
   }
 
   // Предварительная загрузка первых 2 треков конкретного плейлиста (для ВСЕХ плейлистов)
@@ -4306,6 +4448,10 @@ class ScheduleService extends ChangeNotifier {
       return;
     }
     await initializeCommercialsIfReady();
+
+    // LRU-метка для эвикции по лимиту кэша (см. CacheService.evictLruUntilUnderLimit) —
+    // fire-and-forget, не блокирует остальную логику старта трека.
+    unawaited(_cacheService.markTrackPlayed(trackId));
 
     // Новый блок вместо старого поиска плейлиста (делаем это функцией)
     final playlist = findPlaylistByTrackId(trackId);

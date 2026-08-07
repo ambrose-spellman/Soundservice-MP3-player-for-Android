@@ -14,6 +14,43 @@ class ApiService {
   /// Вызывается при получении 401, 403, 404 от сервера
   Function()? onUnauthorized;
 
+  // ── Устойчивый 401 на token-based запросах (channel status / current song) ──
+  //
+  // GET /schedule/playlists аутентифицируется через ?code= в query — сервер
+  // его, судя по всему, никогда не отзывает, поэтому единичный "вход с
+  // другого устройства" через _checkAuthorizationStatus там не виден вообще
+  // (проверено по логам: playlists отвечал 200 непрерывно часами, пока
+  // channel-status/current-song с тем же X-Auth-Token стабильно получали 401).
+  // sendChannelStatus/sendCurrentSong используют токен и раньше намеренно
+  // игнорировали 401/403 ("чтобы случайные сбои не будили logout") — но по
+  // логам разовые сбои и реальный отзыв токена выглядят по-разному: реальный
+  // отзыв держится на КАЖДОМ вызове подряд часами, разовый сбой — нет.
+  // Порог был 3 (не логаутить на случайном шуме), но по решению продукта
+  // логаут при входе с другого устройства важнее скорости, чем защита от
+  // редкого ложного срабатывания — снижен до 1: логаутим на первом же 401.
+  int _consecutiveTokenAuthFailures = 0;
+  static const _tokenAuthFailureThreshold = 1;
+
+  void _recordTokenAuthResult({required bool unauthorized}) {
+    if (unauthorized) {
+      _consecutiveTokenAuthFailures++;
+      debugPrint(
+        '[ApiService] Token auth failure #$_consecutiveTokenAuthFailures/$_tokenAuthFailureThreshold',
+      );
+      if (_consecutiveTokenAuthFailures >= _tokenAuthFailureThreshold) {
+        debugPrint(
+          '[ApiService] Sustained token auth failure — triggering onUnauthorized '
+          '(вероятно, вход с другого устройства)',
+        );
+        _consecutiveTokenAuthFailures = 0;
+        onUnauthorized?.call();
+      }
+    } else if (_consecutiveTokenAuthFailures > 0) {
+      debugPrint('[ApiService] Token auth recovered, resetting failure counter');
+      _consecutiveTokenAuthFailures = 0;
+    }
+  }
+
   /// Вызывается на КАЖДЫЙ успешный или неуспешный HTTP-ответ, если сервер
   /// прислал заголовок Date. Источник синхронизации времени вместо NTP —
   /// см. ScheduleService._onServerDateReceived(). HTTPS (в отличие от
@@ -499,6 +536,12 @@ class ApiService {
         data: {'id': songId},
         options: Options(contentType: Headers.formUrlEncodedContentType),
       );
+      _recordTokenAuthResult(unauthorized: false);
+    } on DioException catch (e) {
+      debugPrint('[ApiService] sendCurrentSong error: ${e.message}');
+      if (e.response?.statusCode == 401 || e.response?.statusCode == 403) {
+        _recordTokenAuthResult(unauthorized: true);
+      }
     } catch (e) {
       debugPrint('[ApiService] sendCurrentSong error: $e');
     }
@@ -535,6 +578,7 @@ class ApiService {
         options: Options(contentType: Headers.formUrlEncodedContentType),
       );
       debugPrint('[ApiService] Channel status sent: $status');
+      _recordTokenAuthResult(unauthorized: false);
     } on DioException catch (e) {
       debugPrint('[ApiService] DioException in sendChannelStatus: ${e.message}');
       if (e.response != null) {
@@ -547,9 +591,12 @@ class ApiService {
         debugPrint('[ApiService] Request headers: ${e.requestOptions.headers}');
       } catch (_) {}
       if (e.response?.statusCode == 401 || e.response?.statusCode == 403) {
-        // Не вызываем _checkAuthorizationStatus для не-критичных fire-and-forget вызовов
-        // чтобы случайные 401/403 от менее важных endpoint'ов не приводили к автоматическому logout.
-        debugPrint('[ApiService] Unauthorized while sending channel status: ${e.response?.statusCode} (ignored for channel status)');
+        // Разовый 401/403 тут раньше полностью игнорировался. Теперь — не
+        // логаутим на КАЖДЫЙ такой сбой (единичный всё ещё может быть шумом),
+        // но считаем через _recordTokenAuthResult: устойчивая серия (см.
+        // _tokenAuthFailureThreshold) — реальный признак отозванного токена.
+        debugPrint('[ApiService] Unauthorized while sending channel status: ${e.response?.statusCode}');
+        _recordTokenAuthResult(unauthorized: true);
         return;
       }
       debugPrint('[ApiService] DioException sending channel status: ${e.message}');

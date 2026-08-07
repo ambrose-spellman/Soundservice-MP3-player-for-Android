@@ -1,0 +1,171 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
+import '../../../theme/redesign_tokens.dart';
+
+/// Кнопка громкости панели "Сейчас в эфире" (Figma node 1:1605/1:1852,
+/// "volume" + "volume settings") — 48x48, rounded 12, при hover раскрывает
+/// вертикальный слайдер в белой панели над кнопкой.
+///
+/// Логика (hover-показ через OverlayPortal, mute toggle, audioService.volume/
+/// setVolume) повторяет приватный `_VolumeButton` из player_screen.dart —
+/// тот виджет привязан к старому визуалу и живёт только в mobile-раскладке,
+/// которую пока не трогаем.
+class RedesignVolumeControl extends StatefulWidget {
+  const RedesignVolumeControl({super.key, required this.audioService});
+
+  final dynamic audioService;
+
+  @override
+  State<RedesignVolumeControl> createState() => _RedesignVolumeControlState();
+}
+
+class _RedesignVolumeControlState extends State<RedesignVolumeControl> {
+  late double _volume;
+  double _volumeBeforeMute = 1.0;
+  bool _muted = false;
+  bool _hoveringButton = false;
+  bool _hoveringPopup = false;
+
+  final OverlayPortalController _portal = OverlayPortalController();
+  final LayerLink _layerLink = LayerLink();
+
+  bool get _popupVisible => _hoveringButton || _hoveringPopup;
+
+  @override
+  void initState() {
+    super.initState();
+    _volume = (widget.audioService.volume as double).clamp(0.0, 1.0);
+    _volumeBeforeMute = _volume > 0 ? _volume : 1.0;
+  }
+
+  void _toggleMute() {
+    setState(() {
+      if (_muted || _volume == 0) {
+        _muted = false;
+        _volume = _volumeBeforeMute;
+      } else {
+        _volumeBeforeMute = _volume;
+        _muted = true;
+        _volume = 0.0;
+      }
+    });
+    widget.audioService.setVolume(_volume);
+  }
+
+  void _setVolume(double v) {
+    setState(() {
+      _volume = v;
+      if (v > 0) _muted = false;
+    });
+    widget.audioService.setVolume(v);
+  }
+
+  void _syncPopup() {
+    if (_popupVisible) {
+      if (!_portal.isShowing) _portal.show();
+    } else {
+      if (_portal.isShowing) _portal.hide();
+    }
+  }
+
+  String get _iconAsset {
+    if (_muted || _volume == 0) return 'assets/icon/player_volume_off.svg';
+    return 'assets/icon/player_volume.svg';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return CompositedTransformTarget(
+      link: _layerLink,
+      child: OverlayPortal(
+        controller: _portal,
+        overlayChildBuilder: (ctx) => Align(
+          alignment: Alignment.topLeft,
+          child: CompositedTransformFollower(
+            link: _layerLink,
+            targetAnchor: Alignment.topCenter,
+            followerAnchor: Alignment.bottomCenter,
+            offset: const Offset(0, -8),
+            showWhenUnlinked: false,
+            child: MouseRegion(
+              onEnter: (_) => setState(() {
+                _hoveringPopup = true;
+                _syncPopup();
+              }),
+              onExit: (_) => setState(() {
+                _hoveringPopup = false;
+                Future.delayed(const Duration(milliseconds: 80), _syncPopup);
+              }),
+              child: _buildPopup(),
+            ),
+          ),
+        ),
+        child: MouseRegion(
+          onEnter: (_) => setState(() {
+            _hoveringButton = true;
+            _syncPopup();
+          }),
+          onExit: (_) => setState(() {
+            _hoveringButton = false;
+            Future.delayed(const Duration(milliseconds: 80), _syncPopup);
+          }),
+          child: Material(
+            color: RColors.playerButtonBg,
+            borderRadius: RRadius.mdBr,
+            child: InkWell(
+              borderRadius: RRadius.mdBr,
+              onTap: _toggleMute,
+              child: SizedBox(
+                width: 48,
+                height: 48,
+                child: Center(
+                  child: SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: SvgPicture.asset(
+                      _iconAsset,
+                      colorFilter: const ColorFilter.mode(
+                        RColors.textSecondary,
+                        BlendMode.srcIn,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPopup() {
+    return Container(
+      width: 48,
+      height: 152,
+      decoration: BoxDecoration(
+        color: RColors.textPrimary,
+        borderRadius: RRadius.mdBr,
+        boxShadow: [
+          BoxShadow(color: Colors.black.withValues(alpha: 0.35), blurRadius: 12),
+        ],
+      ),
+      padding: const EdgeInsets.symmetric(vertical: RSpacing.lg),
+      child: RotatedBox(
+        quarterTurns: -1,
+        child: SliderTheme(
+          data: SliderTheme.of(context).copyWith(
+            trackHeight: 3,
+            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+            overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+            activeTrackColor: RColors.accent,
+            inactiveTrackColor: Colors.black.withValues(alpha: 0.15),
+            thumbColor: RColors.accent,
+            overlayColor: RColors.accent.withValues(alpha: 0.15),
+          ),
+          child: Slider(value: _volume, min: 0.0, max: 1.0, onChanged: _setVolume),
+        ),
+      ),
+    );
+  }
+}

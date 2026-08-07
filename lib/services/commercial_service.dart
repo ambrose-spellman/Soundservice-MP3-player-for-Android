@@ -684,6 +684,19 @@ class CommercialService extends ChangeNotifier {
           }
         }
 
+        // CommercialPlaybackManager больше никогда не стримит с
+        // commercial.url (см. commercial_playback_manager.dart) — если
+        // ролик ещё не докачан, не ставим его в очередь, иначе он "сгорит"
+        // как воспроизведённый (обновится lastPlayTime), хотя слушатель
+        // ничего не услышал. Следующий тик (через ~1 мин) подхватит его,
+        // как только фоновая докачка ниже успеет завершиться.
+        if (!isCommercialLocallyAvailable(commercial)) {
+          debugPrint(
+            '[CommercialService] Commercial "${commercial.name}" is due but not fully downloaded yet — skipping this tick',
+          );
+          continue;
+        }
+
         commercialsToPlay.add(commercial);
         debugPrint(
           '[CommercialService] Commercial "${commercial.name}" will be played',
@@ -829,7 +842,17 @@ class CommercialService extends ChangeNotifier {
     return _commercials.where((c) => c.isActiveAt(time)).toList();
   }
 
-  /// Проверка: все ли рекламные треки присутствуют локально
+  /// Проверяет, что у конкретного ролика все треки скачаны локально.
+  /// Static/pure (не использует состояние экземпляра) — тестируется без
+  /// поднятия CommercialService целиком.
+  static bool isCommercialLocallyAvailable(Commercial commercial) {
+    for (final track in commercial.tracks) {
+      if (track.localPath == null) return false;
+      if (!File(track.localPath!).existsSync()) return false;
+    }
+    return true;
+  }
+
   bool _areAllCommercialTracksLocal() {
     if (_commercials.isEmpty) return true;
 

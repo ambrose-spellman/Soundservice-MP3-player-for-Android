@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'package:just_audio/just_audio.dart' show ProcessingState;
 import 'package:flutter/foundation.dart';
 import '../../../models/commercial.dart';
@@ -16,6 +17,39 @@ class CommercialPlaybackManager {
   final VolumeFadeController _volumeFade;
 
   CommercialPlaybackManager(this._state, this._trackResolver, this._volumeFade);
+
+  /// Целевая громкость рекламы = громкость музыки на момент начала блока ×
+  /// коэффициент из НАСТОЯЩИХ dB (10^(dB/20)) из Настроек. Считается заново
+  /// при каждом обращении (а не один раз в начале блока), чтобы
+  /// live-изменение слота громкости в Настройках подхватывалось без ожидания
+  /// следующего рекламного блока.
+  ///
+  /// ВАЖНО: буст — это множитель НАД громкостью музыки, а не абсолютный
+  /// минимум. Если пользователь замьютил плеер (volume=0), результат всё
+  /// равно 0 — реклама должна уважать mute так же, как обычные треки.
+  double get _currentCommercialTargetVolume {
+    final savedVolume = _state.savedMusicVolume ?? _state.normalVolume;
+    if (savedVolume <= 0.0) return 0.0;
+    final gain = math.pow(10, _state.commercialVolumeBoostDb / 20).toDouble();
+    return (savedVolume * gain).clamp(0.0, 3.0);
+  }
+
+  /// Разрешает локальный путь к рекламному ролику. Никогда не возвращает
+  /// commercial.url: SoLoud.loadUrl() стримит с HTTP и даёт гул/шум, когда
+  /// буфер обрывается на слабой сети (~30-55с в реальных отчётах). Если
+  /// ролик ещё не докачан — вызывающий код должен пропустить его, а не
+  /// проигрывать. Static — не использует состояние экземпляра, что даёт
+  /// протестировать саму логику без поднятия native-аудио движка.
+  static Future<String?> resolveLocalCommercialSource(
+    CommercialTrack track,
+  ) async {
+    if (track.localPath == null) return null;
+    final file = File(track.localPath!);
+    if (await file.exists() && await file.length() > 0) {
+      return track.localPath!;
+    }
+    return null;
+  }
 
   /// Проигрывает блок рекламных роликов с crossfade переходами.
   /// Возвращает true если реклама реально проигралась (или начала проигрываться
@@ -59,43 +93,34 @@ class CommercialPlaybackManager {
     _state.savedMusicVolume = _state.audioPlayer.volume;
     debugPrint('[AudioService] Saved music volume: ${_state.savedMusicVolume}');
 
-    // ВАЖНО: +0.2 — это буст громкости рекламы НАД текущей громкостью музыки,
-    // а не абсолютный минимум. Если пользователь замьютил плеер (volume=0),
-    // буст всё равно даёт 0.2 — слышимый звук на замьюченном плеере. Реклама
-    // должна уважать mute так же, как обычные треки.
-    final savedVolume = _state.savedMusicVolume ?? _state.normalVolume;
-    final targetCommercialVolume =
-        savedVolume <= 0.0 ? 0.0 : (savedVolume + 0.2).clamp(0.0, 2.0);
-
     try {
       // ===== CROSSFADE: Музыка → Первый рекламный ролик (2 сек) =====
       final firstCommercial = commercialTracks[0];
-      String? firstCommercialSource;
-      if (firstCommercial.localPath != null) {
-        final file = File(firstCommercial.localPath!);
-        if (await file.exists() && await file.length() > 0) {
-          firstCommercialSource = firstCommercial.localPath!;
-        }
-      }
-      firstCommercialSource ??= firstCommercial.url;
+      final firstCommercialSource =
+          await resolveLocalCommercialSource(firstCommercial);
 
       bool crossfadeIntoCommercial = false;
-      try {
-        debugPrint(
-            '[AudioService] ===== CROSSFADE: Music → Commercial =====');
-        await _state.audioPlayer.prepareNextTrack(firstCommercialSource);
-        await _state.audioPlayer.executeCrossfade(
-          duration: const Duration(seconds: 2),
-          normalVolume: targetCommercialVolume,
-        );
-        crossfadeIntoCommercial = true;
-        debugPrint('[AudioService] Crossfade into commercial completed');
+      if (firstCommercialSource != null) {
+        try {
+          debugPrint(
+              '[AudioService] ===== CROSSFADE: Music → Commercial =====');
+          await _state.audioPlayer.prepareNextTrack(firstCommercialSource);
+          await _state.audioPlayer.executeCrossfade(
+            duration: const Duration(seconds: 2),
+            normalVolume: _currentCommercialTargetVolume,
+          );
+          crossfadeIntoCommercial = true;
+          debugPrint('[AudioService] Crossfade into commercial completed');
 
-        _state.onTrackChanged?.call();
-      } catch (e) {
+          _state.onTrackChanged?.call();
+        } catch (e) {
+          debugPrint(
+              '[AudioService] Crossfade into commercial failed: $e, falling back');
+          crossfadeIntoCommercial = false;
+        }
+      } else {
         debugPrint(
-            '[AudioService] Crossfade into commercial failed: $e, falling back');
-        crossfadeIntoCommercial = false;
+            '[AudioService] First commercial not cached locally — skipping crossfade-in, per-track loop below will skip it too');
       }
 
       // Проигрываем рекламные ролики
@@ -110,21 +135,19 @@ class CommercialPlaybackManager {
             debugPrint(
                 '[AudioService] First commercial already playing via crossfade');
           } else {
-            String audioSource;
-            if (commercial.localPath != null) {
-              audioSource = commercial.localPath!;
-              final file = File(audioSource);
-              if (!await file.exists() || await file.length() == 0) {
-                debugPrint(
-                    '[AudioService] Commercial file not found/empty, skipping');
-                continue;
-              }
-            } else {
-              audioSource = commercial.url;
+            final audioSource = await resolveLocalCommercialSource(commercial);
+            if (audioSource == null) {
+              debugPrint(
+                  '[AudioService] Commercial not cached locally, skipping (never streaming from URL)');
+              continue;
             }
 
             await _state.audioPlayer.setSource(audioSource);
-            await _state.audioPlayer.setVolume(targetCommercialVolume);
+            // Считаем громкость заново на старте каждого ролика (а не
+            // единожды до цикла) — если пользователь поменял слот громкости
+            // рекламы во время многороликового блока, следующий ролик уже
+            // подхватит новое значение.
+            await _state.audioPlayer.setVolume(_currentCommercialTargetVolume);
             await _state.audioPlayer.play();
             debugPrint(
                 '[AudioService] Commercial ${i + 1} playback started');
