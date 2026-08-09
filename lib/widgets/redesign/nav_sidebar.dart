@@ -96,38 +96,51 @@ class _NavItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: selected ? RColors.navSelectedBg : Colors.transparent,
+    return ClipRRect(
       borderRadius: RRadius.mdBr,
-      child: InkWell(
-        borderRadius: RRadius.mdBr,
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: RSpacing.lg,
-            vertical: 20,
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                data.label,
-                style: RText.navItem.copyWith(
-                  color: selected ? RColors.textPrimary : RColors.textSecondary,
-                ),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: selected
+              ? RGradients.navItemSelected
+              : RGradients.navItemDefault,
+        ),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: RRadius.mdBr,
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: RSpacing.lg,
+                vertical: 20,
               ),
-              SizedBox(
-                width: 16,
-                height: 16,
-                child: SvgPicture.asset(
-                  data.iconAsset,
-                  colorFilter: ColorFilter.mode(
-                    selected ? RColors.textPrimary : RColors.navIconInactive,
-                    BlendMode.srcIn,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    data.label,
+                    style: RText.navItem.copyWith(
+                      color: selected
+                          ? RColors.textPrimary
+                          : RColors.textSecondary,
+                    ),
                   ),
-                ),
+                  SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: SvgPicture.asset(
+                      data.iconAsset,
+                      colorFilter: ColorFilter.mode(
+                        selected
+                            ? RColors.textPrimary
+                            : RColors.navIconInactive,
+                        BlendMode.srcIn,
+                      ),
+                    ),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
         ),
       ),

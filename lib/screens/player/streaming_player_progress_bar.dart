@@ -2,6 +2,29 @@ import 'package:flutter/material.dart';
 import '../../constants/colors.dart';
 import 'player_utils.dart';
 
+/// Material Slider по умолчанию отступает трек от краёв виджета на радиус
+/// thumb'а с каждой стороны (чтобы сам thumb не вылезал за границы при
+/// движении к 0%/100%) — из-за этого трек визуально короче и не доходит до
+/// строки времени под ним, которая растянута на всю ширину без отступов
+/// (Figma: track и time — оба ровно 604px, единая ширина). Этот trackShape
+/// убирает боковой inset — трек всегда на всю ширину родителя.
+class _FullWidthTrackShape extends RoundedRectSliderTrackShape {
+  const _FullWidthTrackShape();
+
+  @override
+  Rect getPreferredRect({
+    required RenderBox parentBox,
+    Offset offset = Offset.zero,
+    required SliderThemeData sliderTheme,
+    bool isEnabled = false,
+    bool isDiscrete = false,
+  }) {
+    final trackHeight = sliderTheme.trackHeight ?? 4;
+    final trackTop = offset.dy + (parentBox.size.height - trackHeight) / 2;
+    return Rect.fromLTWH(offset.dx, trackTop, parentBox.size.width, trackHeight);
+  }
+}
+
 class StreamingPlayerProgressBar extends StatefulWidget {
   final Stream<Duration> positionStream;
   final Stream<Duration?> durationStream;
@@ -78,6 +101,7 @@ class _StreamingPlayerProgressBarState
                   child: SliderTheme(
                     data: SliderTheme.of(context).copyWith(
                       trackHeight: widget.trackHeight,
+                      trackShape: const _FullWidthTrackShape(),
                       thumbShape: RoundSliderThumbShape(
                         enabledThumbRadius: widget.thumbRadius,
                       ),

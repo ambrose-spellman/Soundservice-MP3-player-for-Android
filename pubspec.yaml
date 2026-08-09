@@ -113,6 +113,7 @@ flutter:
     - assets/icon/log_out.svg
     - assets/icon/voice_circle.svg
     - assets/images/advert.jpg
+    - assets/images/player_bg_glow.png
 
   fonts:
     - family: Manrope

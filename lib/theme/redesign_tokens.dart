@@ -52,19 +52,52 @@ class RColors {
   static const Color playerButtonBg = Color(0x14FFFFFF); // white @ 8%
   static const Color playerButtonBgHover = Color(0x14FAC114); // yellow @ 8%
   static const Color toastSurface = Color(0x29FAC114); // yellow @ 16%
+}
 
-  // Позиции пятен взяты из геометрии эллипсов на фрейме "Player" (960x600):
-  // фиолетовое — снизу-слева, оранжевое — по всей правой стороне.
-  static const RadialGradient backgroundGlow = RadialGradient(
-    center: Alignment(-0.7, 0.85),
-    radius: 1.3,
-    colors: [Color(0x666A3FA0), Color(0x006A3FA0)],
+/// Растягивает круглый [RadialGradient] в эллипс относительно центра
+/// заливаемого прямоугольника. Figma использует эллиптические радиальные
+/// градиенты (напр. свечение активного пункта меню), а у Flutter'овского
+/// [RadialGradient] `radius` — всегда доля меньшей стороны (окружность),
+/// эллипс нужно получать отдельным преобразованием.
+class REllipticalGradientTransform extends GradientTransform {
+  const REllipticalGradientTransform(this.scaleX, this.scaleY);
+
+  final double scaleX;
+  final double scaleY;
+
+  @override
+  Matrix4 transform(Rect bounds, {TextDirection? textDirection}) {
+    final center = bounds.center;
+    return Matrix4.identity()
+      ..translateByDouble(center.dx, center.dy, 0, 1)
+      ..scaleByDouble(scaleX, scaleY, 1, 1)
+      ..translateByDouble(-center.dx, -center.dy, 0, 1);
+  }
+}
+
+/// Радиальные градиенты редизайна (Figma node 62:825/62:833 "now playing"/
+/// "playlists" — "Selected menu item bg" / "Default menu item bg").
+/// Значения рассчитаны под пункт меню 240x59: центр сверху-по центру
+/// (Alignment(0,-1)), эллипс/окружность заданы в пикселях этого бокса —
+/// radius у RadialGradient берётся от меньшей стороны (59).
+class RGradients {
+  RGradients._();
+
+  /// Активный пункт меню: жёлтый эллипс 272.5x111.6, opacity 0.4 поверх
+  /// цвета rgba(250,193,20,0.88) → эффективный альфа 0x5A.
+  static const RadialGradient navItemSelected = RadialGradient(
+    center: Alignment(0, -1),
+    radius: 111.57 / 59,
+    colors: [Color(0x5AFAC114), Color(0x00FAC114)],
+    transform: REllipticalGradientTransform(272.5 / 111.57, 1),
   );
 
-  static const RadialGradient backgroundGlowSecondary = RadialGradient(
-    center: Alignment(0.95, 0.7),
-    radius: 1.4,
-    colors: [Color(0x59B85C2E), Color(0x00B85C2E)],
+  /// Неактивный пункт меню: белая окружность radius 15.9, opacity 0.08 —
+  /// заметно слабее активного, но не полностью прозрачный фон.
+  static const RadialGradient navItemDefault = RadialGradient(
+    center: Alignment(0, -1),
+    radius: 15.9 / 59,
+    colors: [Color(0x14FFFFFF), Color(0x00FFFFFF)],
   );
 }
 
