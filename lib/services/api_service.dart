@@ -158,8 +158,18 @@ class ApiService {
 
       throw Exception('Ошибка авторизации (статус: ${response.statusCode})');
     } on DioException catch (e) {
-      if (e.response?.statusCode == 401) {
-        throw UnauthorizedException('Неверный код доступа', statusCode: 401);
+      final status = e.response?.statusCode;
+      // Тот же набор статусов, что и _checkAuthorizationStatus() ниже
+      // (401/403/404 — сервер ответил и явно отверг код доступа). Раньше
+      // тут проверялся только 401 — код, отклонённый через 403/404, утекал
+      // в generic NetworkException ниже и показывался пользователю как
+      // "Нет подключения к интернету" вместо инлайновой ошибки под полем
+      // ввода кода.
+      if (status == 401 || status == 403 || status == 404) {
+        throw UnauthorizedException(
+          'Неверный код доступа или организация деактивирована',
+          statusCode: status,
+        );
       }
       if (e.type == DioExceptionType.connectionTimeout) {
         throw NetworkException('Тайм-аут подключения к серверу');
