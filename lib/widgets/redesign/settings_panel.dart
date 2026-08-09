@@ -301,10 +301,10 @@ class _AdVolumeRow extends StatelessWidget {
   }
 }
 
-/// Реальный лимит объёма кэша — 4 режима: без ограничений (по умолчанию,
-/// ни одна кнопка не активна) / 1 / 3 / 6 ГБ. Кнопки-переключатели: тап по
-/// уже активной кнопке возвращает "без ограничений" (см.
-/// AppProvider.cacheLimitGb/setCacheLimitGb).
+/// Реальный лимит объёма кэша — режимы из AppProvider.cacheLimitGbOptions
+/// (2/4/6/15 ГБ) плюс "без ограничений" (по умолчанию, ни одна кнопка не
+/// активна). Кнопки-переключатели: тап по уже активной кнопке возвращает
+/// "без ограничений" (см. AppProvider.cacheLimitGb/setCacheLimitGb).
 class _CacheLimitRow extends StatelessWidget {
   const _CacheLimitRow({required this.provider});
 

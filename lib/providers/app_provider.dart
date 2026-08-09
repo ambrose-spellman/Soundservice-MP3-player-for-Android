@@ -1834,7 +1834,7 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
   // его один раз здесь, а не пробрасывать через весь стек вызовов.
   static const _cacheLimitKey = 'cache_limit_gb';
   static const _cacheLimitPromptSeenKey = 'cache_limit_prompt_seen';
-  static const List<int> cacheLimitGbOptions = [2, 4, 6];
+  static const List<int> cacheLimitGbOptions = [2, 4, 6, 15];
   static const int defaultCacheLimitGb = 6;
 
   int _cacheLimitGb = defaultCacheLimitGb;
