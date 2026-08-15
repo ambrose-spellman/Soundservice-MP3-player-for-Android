@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import '../../../models/playlist.dart';
 import '../../../providers/app_provider.dart';
 import '../../../theme/redesign_tokens.dart';
+import '../shimmer_progress_bar.dart';
 import 'song_item_row.dart';
 
 enum _PopupTab { songs, details }
@@ -75,40 +76,66 @@ class _PlaylistDetailsCardState extends State<_PlaylistDetailsCard> {
         return SizedBox(
           width: 636,
           height: 476,
-          child: Container(
-            padding: const EdgeInsets.symmetric(
-              horizontal: RSpacing.lg,
-              vertical: RSpacing.xl,
-            ),
-            decoration: BoxDecoration(
-              color: RColors.navBackground,
-              borderRadius: RRadius.lgBr,
-            ),
-            child: Column(
+          child: ClipRRect(
+            borderRadius: RRadius.lgBr,
+            child: Stack(
               children: [
+                // Figma node 1:505/1:824 "colored bg" — у попапа своё
+                // цветное блюр-свечение (не общий фон плеера), экспортировано
+                // уже готовым 1:1 под размер попапа (636x476 @2x).
+                Container(color: RColors.navBackground),
+                Positioned.fill(
+                  child: Image.asset(
+                    'assets/images/popup_bg_glow.png',
+                    fit: BoxFit.cover,
+                  ),
+                ),
                 Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: RSpacing.sm),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: RSpacing.lg,
+                    vertical: RSpacing.xl,
+                  ),
                   child: Column(
                     children: [
-                      _Header(name: widget.playlist.name, isActive: isActive),
-                      const SizedBox(height: RSpacing.sm),
-                      _TabControl(
-                        selected: _tab,
-                        onSelected: (tab) => setState(() => _tab = tab),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: RSpacing.sm,
+                        ),
+                        child: Column(
+                          children: [
+                            _Header(
+                              name: widget.playlist.name,
+                              isActive: isActive,
+                            ),
+                            const SizedBox(height: RSpacing.sm),
+                            _TabControl(
+                              selected: _tab,
+                              onSelected: (tab) =>
+                                  setState(() => _tab = tab),
+                            ),
+                          ],
+                        ),
+                      ),
+                      // Figma: gap между табами и контентом разный —
+                      // 16 у "Песни" (node 1:504, top-level gap-16), 36 у
+                      // "Детали" (node 1:823, gap-[36px] у 1:829).
+                      SizedBox(
+                        height: _tab == _PopupTab.songs
+                            ? RSpacing.lg
+                            : RSpacing.xl + RSpacing.md,
+                      ),
+                      Expanded(
+                        child: _tab == _PopupTab.songs
+                            ? _SongsTab(playlist: widget.playlist)
+                            : _DetailsTab(
+                                playlist: widget.playlist,
+                                provider: provider,
+                                now: now,
+                                isActive: isActive,
+                              ),
                       ),
                     ],
                   ),
-                ),
-                const SizedBox(height: RSpacing.xl),
-                Expanded(
-                  child: _tab == _PopupTab.songs
-                      ? _SongsTab(playlist: widget.playlist)
-                      : _DetailsTab(
-                          playlist: widget.playlist,
-                          provider: provider,
-                          now: now,
-                          isActive: isActive,
-                        ),
                 ),
               ],
             ),
@@ -133,16 +160,24 @@ class _Header extends StatelessWidget {
         const SizedBox(width: 48, height: 48),
         Row(
           mainAxisSize: MainAxisSize.min,
+          // Figma node 1:515/1:835 "active" — точка стоит у верхнего края
+          // названия (top-right), а не по центру его высоты.
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(name, style: RText.playlistTitle),
             if (isActive) ...[
               const SizedBox(width: RSpacing.xs),
-              Container(
-                width: 6,
-                height: 6,
-                decoration: const BoxDecoration(
-                  color: RColors.accent,
-                  shape: BoxShape.circle,
+              const Padding(
+                padding: EdgeInsets.only(top: 4),
+                child: SizedBox(
+                  width: 6,
+                  height: 6,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: RColors.accent,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
                 ),
               ),
             ],
@@ -239,25 +274,63 @@ class _TabControl extends StatelessWidget {
   }
 }
 
-class _SongsTab extends StatelessWidget {
+class _SongsTab extends StatefulWidget {
   const _SongsTab({required this.playlist});
 
   final Playlist playlist;
 
   @override
+  State<_SongsTab> createState() => _SongsTabState();
+}
+
+class _SongsTabState extends State<_SongsTab> {
+  final _scrollController = ScrollController();
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    if (playlist.tracks.isEmpty) {
+    if (widget.playlist.tracks.isEmpty) {
       return const Center(
         child: Text('В плейлисте пока нет треков', style: RText.body),
       );
     }
 
-    return ListView.builder(
-      itemCount: playlist.tracks.length,
-      itemBuilder: (context, index) {
-        final track = playlist.tracks[index];
-        return SongItemRow(track: track, playlistName: playlist.name);
-      },
+    // Figma node 1:527 "scroll bar" — тонкий (3px) скролл у самого правого
+    // края попапа. child оборачиваем в ScrollConfiguration(scrollbars:
+    // false), иначе Flutter на десктопе сам добавляет поверх свой (толстый,
+    // со своим треком) Material-скроллбар — рядом с нашим тонким бегунком
+    // читалась вторая толстая линия.
+    return RawScrollbar(
+      controller: _scrollController,
+      thumbColor: const Color(0x3DFFFFFF), // white @ 24%
+      thickness: 3,
+      radius: const Radius.circular(1.5),
+      thumbVisibility: true,
+      child: ScrollConfiguration(
+        behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+        child: ListView.separated(
+          controller: _scrollController,
+          padding: const EdgeInsets.only(
+            right: RSpacing.md,
+            bottom: RSpacing.sm,
+          ),
+          itemCount: widget.playlist.tracks.length,
+          separatorBuilder: (context, index) =>
+              const SizedBox(height: RSpacing.sm),
+          itemBuilder: (context, index) {
+            final track = widget.playlist.tracks[index];
+            return SongItemRow(
+              track: track,
+              playlistName: widget.playlist.name,
+            );
+          },
+        ),
+      ),
     );
   }
 }
@@ -288,35 +361,61 @@ class _DetailsTab extends StatelessWidget {
     final total = provider.scheduleService.getPlaylistTotalCount(playlist.id);
     final weekdayApi = now.weekday - 1;
 
-    return SingleChildScrollView(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _detailRow('Время:', '${playlist.startTime} - ${playlist.endTime}'),
-          const SizedBox(height: RSpacing.lg),
-          _detailRow('Статус:', isActive ? 'Активен' : 'Неактивен'),
-          const SizedBox(height: RSpacing.lg),
-          _detailRow('Дни:', _formattedDays),
-          const SizedBox(height: RSpacing.lg),
-          _detailRow('Период:', '${playlist.startDate} - ${playlist.endDate}'),
-          const SizedBox(height: RSpacing.xl),
-          _ProgressBar(downloaded: downloaded, total: total),
-          const SizedBox(height: RSpacing.xl),
-          Row(
-            children: [
-              Text(
-                'Сейчас (сервер) · ${now.hour}:${now.minute.toString().padLeft(2, '0')}',
-                style: RText.timeLabel,
-              ),
-              const SizedBox(width: RSpacing.xl),
-              Text(
-                'День недели · ${_dayNames[weekdayApi]}',
-                style: RText.timeLabel,
-              ),
-            ],
+    // Figma node 1:823 — "text+progress" блок сверху, "data" (день недели +
+    // время сервера) прибит к самому низу попапа и центрирован по ширине
+    // (items-center justify-between на всём попапе), а не идёт сразу под
+    // прогресс-баром с фиксированным отступом.
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        return SingleChildScrollView(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _detailRow(
+                      'Время:',
+                      '${playlist.startTime} - ${playlist.endTime}',
+                    ),
+                    const SizedBox(height: RSpacing.lg),
+                    _detailRow('Статус:', isActive ? 'Активен' : 'Неактивен'),
+                    const SizedBox(height: RSpacing.lg),
+                    _detailRow('Дни:', _formattedDays),
+                    const SizedBox(height: RSpacing.lg),
+                    _detailRow(
+                      'Период:',
+                      '${playlist.startDate} - ${playlist.endDate}',
+                    ),
+                    const SizedBox(height: RSpacing.xl),
+                    ShimmerProgressBar(downloaded: downloaded, total: total),
+                  ],
+                ),
+                Center(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'Сейчас (сервер) · ${now.hour}:${now.minute.toString().padLeft(2, '0')}',
+                        style: RText.timeLabel,
+                      ),
+                      const SizedBox(width: RSpacing.xl),
+                      Text(
+                        'День недели · ${_dayNames[weekdayApi]}',
+                        style: RText.timeLabel,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -337,113 +436,3 @@ class _DetailsTab extends StatelessWidget {
   }
 }
 
-class _ProgressBar extends StatefulWidget {
-  const _ProgressBar({required this.downloaded, required this.total});
-
-  final int downloaded;
-  final int total;
-
-  @override
-  State<_ProgressBar> createState() => _ProgressBarState();
-}
-
-class _ProgressBarState extends State<_ProgressBar>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _shimmer;
-
-  @override
-  void initState() {
-    super.initState();
-    _shimmer = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1100),
-    )..repeat(reverse: true);
-  }
-
-  @override
-  void dispose() {
-    _shimmer.dispose();
-    super.dispose();
-  }
-
-  double get _progress => widget.total <= 0
-      ? 0.0
-      : (widget.downloaded / widget.total).clamp(0.0, 1.0);
-
-  @override
-  Widget build(BuildContext context) {
-    // width: double.infinity — раньше Stack без него схлопывался до ширины
-    // текста (единственного non-positioned child с реальным intrinsic
-    // размером), и весь фон бара был невидим независимо от цветов.
-    return SizedBox(
-      height: 48,
-      width: double.infinity,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          ClipRRect(
-            borderRadius: RRadius.mdBr,
-            child: Container(
-              // Собственный видимый серый фон на весь бар (не полупрозрачный
-              // намёк) — скачанная часть мигает поверх него.
-              color: RColors.surfaceRaised,
-              child: FractionallySizedBox(
-                alignment: Alignment.centerLeft,
-                widthFactor: _progress == 0 ? 0.001 : _progress,
-                child: AnimatedBuilder(
-                  animation: _shimmer,
-                  builder: (context, child) {
-                    return CustomPaint(
-                      painter: _StripePainter(
-                        opacity: 0.10 + _shimmer.value * 0.16,
-                      ),
-                    );
-                  },
-                ),
-              ),
-            ),
-          ),
-          Center(
-            child: Text.rich(
-              TextSpan(
-                children: [
-                  const TextSpan(text: 'Скачано', style: RText.timeLabel),
-                  const TextSpan(text: ' · ', style: RText.timeLabel),
-                  TextSpan(
-                    text: '${widget.downloaded} из ${widget.total}',
-                    style: RText.timeLabel.copyWith(color: RColors.textPrimary),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _StripePainter extends CustomPainter {
-  const _StripePainter({required this.opacity});
-
-  final double opacity;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = Colors.white.withValues(alpha: opacity)
-      ..strokeWidth = 8;
-    const gap = 16.0;
-    for (double x = -size.height; x < size.width; x += gap) {
-      canvas.drawLine(
-        Offset(x, size.height),
-        Offset(x + size.height, 0),
-        paint,
-      );
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _StripePainter oldDelegate) =>
-      oldDelegate.opacity != opacity;
-}

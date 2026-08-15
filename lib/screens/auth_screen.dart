@@ -1,5 +1,7 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../providers/app_provider.dart';
 import '../theme/redesign_tokens.dart';
 import '../widgets/redesign/glow_background.dart';
@@ -20,6 +22,20 @@ class _AuthScreenState extends State<AuthScreen> {
 
   String _code = '';
 
+  late final TapGestureRecognizer _siteLinkRecognizer;
+
+  @override
+  void initState() {
+    super.initState();
+    _siteLinkRecognizer = TapGestureRecognizer()..onTap = _openSoundServiceSite;
+  }
+
+  @override
+  void dispose() {
+    _siteLinkRecognizer.dispose();
+    super.dispose();
+  }
+
   bool get _isButtonEnabled => _code.length == _codeLength;
 
   void _handleCodeChanged(String code) {
@@ -30,6 +46,11 @@ class _AuthScreenState extends State<AuthScreen> {
     if (_code.length != _codeLength) return;
     final provider = Provider.of<AppProvider>(context, listen: false);
     await provider.authenticateAndInitialize(_code);
+  }
+
+  Future<void> _openSoundServiceSite() async {
+    final uri = Uri.parse('https://soundservice.me/');
+    await launchUrl(uri, mode: LaunchMode.externalApplication);
   }
 
   @override
@@ -88,8 +109,12 @@ class _AuthScreenState extends State<AuthScreen> {
   }
 
   Widget _buildFormContent(AppProvider provider) {
+    // Figma node 1:1215 — контент не отцентрован вертикально: отступ сверху
+    // (36px, тот же что и общий Padding вокруг формы) заметно меньше отступа
+    // снизу (158px). MainAxisAlignment.center визуально сдвигал всё ниже,
+    // чем в макете.
     return Column(
-      mainAxisAlignment: MainAxisAlignment.center,
+      mainAxisAlignment: MainAxisAlignment.start,
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         const SoundServiceLogo(),
@@ -118,12 +143,27 @@ class _AuthScreenState extends State<AuthScreen> {
           ),
         ],
         const SizedBox(height: RSpacing.xl),
-        const Padding(
-          padding: EdgeInsets.symmetric(horizontal: RSpacing.md),
-          child: Text(
-            'Код безопасности вы можете найти в вашем личном\n'
-            'кабинете объекта по адресу soundservice.me',
-            style: RText.body,
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: RSpacing.md),
+          child: Text.rich(
+            TextSpan(
+              style: RText.body,
+              children: [
+                const TextSpan(
+                  text: 'Код безопасности вы можете найти в вашем личном\n'
+                      'кабинете объекта по адресу ',
+                ),
+                TextSpan(
+                  text: 'soundservice.me',
+                  style: RText.body.copyWith(
+                    color: RColors.accent,
+                    decoration: TextDecoration.underline,
+                    decorationColor: RColors.accent,
+                  ),
+                  recognizer: _siteLinkRecognizer,
+                ),
+              ],
+            ),
             textAlign: TextAlign.center,
           ),
         ),

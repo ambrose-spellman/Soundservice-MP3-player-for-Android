@@ -17,6 +17,8 @@ class PlaylistsPanel extends StatefulWidget {
 }
 
 class _PlaylistsPanelState extends State<PlaylistsPanel> {
+  final _scrollController = ScrollController();
+
   @override
   void initState() {
     super.initState();
@@ -26,6 +28,12 @@ class _PlaylistsPanelState extends State<PlaylistsPanel> {
         listen: false,
       ).scheduleService.refreshAllPlaylistsCacheStatus();
     });
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
   }
 
   void _openPlaylistTracks(Playlist playlist) {
@@ -38,47 +46,80 @@ class _PlaylistsPanelState extends State<PlaylistsPanel> {
       builder: (context, provider, child) {
         final playlists = provider.playlists;
 
-        return Padding(
-          padding: const EdgeInsets.all(RSpacing.lg),
-          child: Column(
-            children: [
-              const SizedBox(
-                height: 48,
-                child: Center(
-                  child: Text('Плейлисты', style: RText.sectionLabel),
+        // Figma node 1:493 "playlists" — общий тёмный фон (navBackground)
+        // вокруг заголовка и списка карточек, скруглённый как весь блок.
+        return DecoratedBox(
+          decoration: BoxDecoration(
+            color: RColors.navBackground,
+            borderRadius: RRadius.lgBr,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(RSpacing.lg),
+            child: Column(
+              children: [
+                const SizedBox(
+                  height: 48,
+                  child: Center(
+                    child: Text('Плейлисты', style: RText.sectionLabel),
+                  ),
                 ),
-              ),
-              const SizedBox(height: RSpacing.xl),
-              Expanded(
-                child: playlists.isEmpty
-                    ? const Center(
-                        child: Text('Нет плейлистов', style: RText.body),
-                      )
-                    : ListView.separated(
-                        itemCount: playlists.length,
-                        separatorBuilder: (context, index) =>
-                            const SizedBox(height: RSpacing.xs),
-                        itemBuilder: (context, index) {
-                          final playlist = playlists[index];
-                          final now = provider.scheduleService.getNowSynced();
-                          final isActive = playlist.isActiveAt(now);
-                          final downloaded = provider.scheduleService
-                              .getPlaylistDownloadedCount(playlist.id);
-                          final total = provider.scheduleService
-                              .getPlaylistTotalCount(playlist.id);
+                const SizedBox(height: RSpacing.xl),
+                Expanded(
+                  child: playlists.isEmpty
+                      ? const Center(
+                          child: Text('Нет плейлистов', style: RText.body),
+                        )
+                      // RawScrollbar рисует только сам бегунок (тонкий).
+                      // На десктопе Flutter САМ добавляет поверх любого
+                      // Scrollable свой Material-скроллбар (толстый, со
+                      // своим треком) через ScrollConfiguration — из-за
+                      // этого рядом с нашим тонким бегунком читалась вторая
+                      // толстая линия. ScrollConfiguration(scrollbars: false)
+                      // отключает именно этот автоматический скроллбар.
+                      // Правый padding у ListView увеличен, чтобы бегунок
+                      // визуально стоял отдельно от края блока, а не
+                      // сливался с его границей.
+                      : RawScrollbar(
+                          controller: _scrollController,
+                          thumbColor: const Color(0x3DFFFFFF), // white @ 24%
+                          thickness: 3,
+                          radius: const Radius.circular(1.5),
+                          thumbVisibility: true,
+                          child: ScrollConfiguration(
+                            behavior: ScrollConfiguration.of(
+                              context,
+                            ).copyWith(scrollbars: false),
+                            child: ListView.separated(
+                            controller: _scrollController,
+                            padding: const EdgeInsets.only(right: RSpacing.md),
+                            itemCount: playlists.length,
+                            separatorBuilder: (context, index) =>
+                                const SizedBox(height: RSpacing.xs),
+                            itemBuilder: (context, index) {
+                              final playlist = playlists[index];
+                              final now =
+                                  provider.scheduleService.getNowSynced();
+                              final isActive = playlist.isActiveAt(now);
+                              final downloaded = provider.scheduleService
+                                  .getPlaylistDownloadedCount(playlist.id);
+                              final total = provider.scheduleService
+                                  .getPlaylistTotalCount(playlist.id);
 
-                          return _PlaylistRow(
-                            title: playlist.name,
-                            subtitle:
-                                '${playlist.startTime} - ${playlist.endTime}'
-                                ' · Скачано: $downloaded из $total',
-                            isActive: isActive,
-                            onTap: () => _openPlaylistTracks(playlist),
-                          );
-                        },
-                      ),
-              ),
-            ],
+                              return _PlaylistRow(
+                                title: playlist.name,
+                                subtitle:
+                                    '${playlist.startTime} - ${playlist.endTime}'
+                                    ' · Скачано: $downloaded из $total',
+                                isActive: isActive,
+                                onTap: () => _openPlaylistTracks(playlist),
+                              );
+                            },
+                            ),
+                          ),
+                        ),
+                ),
+              ],
+            ),
           ),
         );
       },
@@ -86,7 +127,7 @@ class _PlaylistsPanelState extends State<PlaylistsPanel> {
   }
 }
 
-class _PlaylistRow extends StatefulWidget {
+class _PlaylistRow extends StatelessWidget {
   const _PlaylistRow({
     required this.title,
     required this.subtitle,
@@ -100,58 +141,56 @@ class _PlaylistRow extends StatefulWidget {
   final VoidCallback onTap;
 
   @override
-  State<_PlaylistRow> createState() => _PlaylistRowState();
-}
-
-class _PlaylistRowState extends State<_PlaylistRow> {
-  bool _hovering = false;
-
-  @override
   Widget build(BuildContext context) {
-    final background = widget.isActive
-        ? RColors.navSelectedBg
-        : (_hovering ? RColors.rowHoverBg : RColors.border);
-
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hovering = true),
-      onExit: (_) => setState(() => _hovering = false),
-      child: Material(
-        color: background,
-        borderRadius: RRadius.mdBr,
-        child: InkWell(
-          borderRadius: RRadius.mdBr,
-          onTap: widget.onTap,
-          child: Padding(
-            padding: const EdgeInsets.all(RSpacing.lg),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        widget.title,
-                        style: RText.trackTitle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        widget.subtitle,
-                        style: RText.trackSubtitle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
+    // Figma node 1:493 "playlist item" — и активная, и неактивная карточка
+    // залиты радиальным градиентом (не плоским цветом), просто активная —
+    // жёлтая и заметно ярче. Ховер накладывается сверху через
+    // InkWell.hoverColor, не заменяет градиент.
+    return ClipRRect(
+      borderRadius: RRadius.mdBr,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: isActive
+              ? RGradients.playlistCardSelected
+              : RGradients.playlistCardDefault,
+        ),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            hoverColor: RColors.rowHoverBg,
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.all(RSpacing.lg),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          title,
+                          style: RText.trackTitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          subtitle,
+                          style: RText.trackSubtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-                if (widget.isActive) ...[
-                  const SizedBox(width: RSpacing.sm),
-                  const _ActiveTag(),
+                  if (isActive) ...[
+                    const SizedBox(width: RSpacing.sm),
+                    const _ActiveTag(),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
         ),

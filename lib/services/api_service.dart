@@ -58,6 +58,26 @@ class ApiService {
   /// заголовок приходит бесплатно на каждый уже происходящий запрос.
   void Function(DateTime serverUtc)? onServerDate;
 
+  /// Вызывается, когда ЛЮБОЙ HTTPS-запрос падает на проверке TLS-сертификата
+  /// (HandshakeException/CERTIFICATE_VERIFY_FAILED) — почти всегда означает,
+  /// что системные дата/время устройства сильно разошлись с реальными (см.
+  /// AuthManager.checkAuthorization — там та же классификация, но только
+  /// для запроса логина). Раньше такие сбои в ФОНОВЫХ запросах (обновление
+  /// расписания, отправка current_song и т.п.) просто тихо ретраились без
+  /// единого сигнала пользователю. Повешен на общий interceptor ниже, а не
+  /// на каждый из 8 отдельных `on DioException catch` в этом файле — так
+  /// ловит все запросы разом, без риска забыть добавить в какой-то из них.
+  Function()? onClockSkewDetected;
+
+  void _detectClockSkew(DioException error) {
+    final text = error.toString();
+    if (text.contains('HandshakeException') ||
+        text.contains('CERTIFICATE') ||
+        text.contains('certificate')) {
+      onClockSkewDetected?.call();
+    }
+  }
+
   /// [dio] — тестовый seam: позволяет подставить Dio с моком
   /// httpClientAdapter вместо реальной сети (см. test/services/api_service_test.dart).
   ApiService({Dio? dio}) : _dio = dio ?? Dio() {
@@ -84,6 +104,7 @@ class ApiService {
         },
         onError: (error, handler) {
           _captureServerDate(error.response?.headers.value('date'));
+          _detectClockSkew(error);
           handler.next(error);
         },
       ),

@@ -92,12 +92,37 @@ class RGradients {
     transform: REllipticalGradientTransform(272.5 / 111.57, 1),
   );
 
-  /// Неактивный пункт меню: белая окружность radius 15.9, opacity 0.08 —
-  /// заметно слабее активного, но не полностью прозрачный фон.
+  /// Неактивный пункт меню (Figma var "Default-menu-item-bg"): CSS
+  /// `radial-gradient(269.49% 66.25% at 50% 0%, rgba(255,255,255,.08) 0%,
+  /// rgba(255,255,255,0) 100%)` — широкий плоский эллипс, а не узкая
+  /// окружность (радиусы в CSS radial-gradient — доли % от своей стороны
+  /// бокса, отсюда radius=0.6625 напрямую и scaleX по ширине 240x59).
   static const RadialGradient navItemDefault = RadialGradient(
     center: Alignment(0, -1),
-    radius: 15.9 / 59,
+    radius: 0.6625,
     colors: [Color(0x14FFFFFF), Color(0x00FFFFFF)],
+    transform: REllipticalGradientTransform(2.6949 * 240 / (0.6625 * 59), 1),
+  );
+
+  /// Карточка плейлиста в списке "Плейлисты" (Figma node 1:493) — активный
+  /// плейлист: жёлтый эллипс, та же формула что navItemSelected, но под
+  /// бокс карточки 604x72 (эллипс шире и площе — соотношение сторон карточки
+  /// заметно более вытянутое, чем у пункта меню).
+  static const RadialGradient playlistCardSelected = RadialGradient(
+    center: Alignment(0, -1),
+    radius: 136.16 / 72,
+    colors: [Color(0x5AFAC114), Color(0x00FAC114)],
+    transform: REllipticalGradientTransform(685.79 / 136.16, 1),
+  );
+
+  /// Карточка плейлиста — неактивная: белый эллипс, слабее активной, но
+  /// (в отличие от пункта меню) тоже эллипс, а не окружность — под бокс
+  /// карточки 604x72.
+  static const RadialGradient playlistCardDefault = RadialGradient(
+    center: Alignment(0, -1),
+    radius: 194.03 / 72,
+    colors: [Color(0x14FFFFFF), Color(0x00FFFFFF)],
+    transform: REllipticalGradientTransform(400.15 / 194.03, 1),
   );
 }
 

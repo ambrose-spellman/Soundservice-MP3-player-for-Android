@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import '../../theme/redesign_tokens.dart';
+import '../../widgets/redesign/shimmer_progress_bar.dart';
 
 /// Экран "Подготовка плейлиста" (Figma node 1:1040) — панель контента (с
 /// сайдбаром, в отличие от самого первого запуска), показывается пока
@@ -77,42 +78,10 @@ class PlaylistDownloadingWidget extends StatelessWidget {
           const SizedBox(height: RSpacing.lg),
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 572),
-            child: SizedBox(
-              height: 48,
-              child: Stack(
-                children: [
-                  ClipRRect(
-                    borderRadius: RRadius.mdBr,
-                    child: Container(
-                      decoration: const BoxDecoration(color: RColors.border),
-                      child: FractionallySizedBox(
-                        alignment: Alignment.centerLeft,
-                        widthFactor: _progress == 0 ? 0.001 : _progress,
-                        child: CustomPaint(painter: _StripePainter()),
-                      ),
-                    ),
-                  ),
-                  Center(
-                    child: Text.rich(
-                      TextSpan(
-                        children: [
-                          const TextSpan(
-                            text: 'Скачано',
-                            style: RText.timeLabel,
-                          ),
-                          const TextSpan(text: ' · ', style: RText.timeLabel),
-                          TextSpan(
-                            text: '$downloadedCount из $requiredCount',
-                            style: RText.timeLabel.copyWith(
-                              color: RColors.textPrimary,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+            child: ShimmerProgressBar(
+              downloaded: downloadedCount,
+              total: requiredCount,
+              progress: _progress,
             ),
           ),
           const SizedBox(height: RSpacing.lg),
@@ -151,26 +120,4 @@ class PlaylistDownloadingWidget extends StatelessWidget {
       ),
     );
   }
-}
-
-/// Диагональные полосы поверх заполненной части прогресс-бара — как в
-/// Figma-макете (decorative "активность скачивания").
-class _StripePainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.06)
-      ..strokeWidth = 8;
-    const gap = 16.0;
-    for (double x = -size.height; x < size.width; x += gap) {
-      canvas.drawLine(
-        Offset(x, size.height),
-        Offset(x + size.height, 0),
-        paint,
-      );
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _StripePainter oldDelegate) => false;
 }

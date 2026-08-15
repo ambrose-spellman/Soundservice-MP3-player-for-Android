@@ -135,10 +135,30 @@ class AuthManager {
         debugPrint('[AppProvider] Invalid code detected');
       } else if (e.toString().contains('timeout') ||
           e.toString().contains('TimeoutException') ||
-          e.toString().contains('connection timeout')) {
+          e.toString().contains('connection timeout') ||
+          // ApiService.getToken() сам бросает тайм-ауты уже по-русски
+          // ("Тайм-аут подключения к серверу" / "Тайм-аут получения
+          // данных от сервера") — без этой проверки они не match'ились ни
+          // одной из английских подстрок выше и проваливались в generic
+          // "Ошибка авторизации" в самом низу вместо текста про тайм-аут.
+          e.toString().contains('Тайм-аут')) {
         errorMessage =
             'Превышено время ожидания. Проверьте интернет соединение';
         debugPrint('[AppProvider] Timeout error detected');
+      } else if (e.toString().contains('HandshakeException') ||
+          e.toString().contains('CERTIFICATE') ||
+          e.toString().contains('certificate')) {
+        // TLS-рукопожатие проверяет срок действия сертификата сервера по
+        // системным дате/времени устройства — если часы сильно сбиты,
+        // handshake падает с CERTIFICATE_VERIFY_FAILED ещё до того, как
+        // запрос вообще уходит на сервер. ApiService заворачивает это в
+        // общий NetworkException("Ошибка сети: ..."), который без этой
+        // ветки попал бы в generic "нет подключения" ниже — реальная
+        // причина (неверные часы, а не отсутствие интернета) терялась.
+        errorMessage =
+            'Некорректные дата и время на устройстве. Проверьте системные '
+            'часы и повторите попытку';
+        debugPrint('[AppProvider] Clock-skew / certificate validation error detected');
       } else if (e.toString().contains('SocketException') ||
           e.toString().contains('connection') ||
           e.toString().contains('network') ||

@@ -1,5 +1,6 @@
 ﻿import 'dart:async';
-import 'dart:io';
+import 'dart:io' show File, RawDatagramSocket, InternetAddress, RawSocketEvent;
+import 'dart:typed_data';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import '../models/playlist.dart';
 import '../models/commercial.dart';
@@ -10,10 +11,12 @@ import 'cache_service.dart';
 import 'audio_service.dart';
 import 'audio/playback_queue.dart';
 import 'commercial_service.dart';
-import 'package:flutter/foundation.dart' show ChangeNotifier, VoidCallback;
+import 'package:flutter/foundation.dart'
+    show ChangeNotifier, VoidCallback, visibleForTesting;
 import 'package:flutter/foundation.dart' as foundation;
 import 'package:path/path.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../utils/app_directories.dart';
 import 'timezone_service.dart';
 
@@ -44,6 +47,7 @@ class ScheduleService extends ChangeNotifier {
   Timer? _scheduleTimer;
   Timer? _cacheStatusTimer;
   Timer? _playlistCheckTimer; // Таймер проверки плейлистов каждые 3 минуты
+  Timer? _serverTimeSyncTimer; // Периодическая проверка серверных часов
   Timer? _downloadProgressTimer; // Периодическое обновление UI во время скачивания
   /// Время последнего успешного запроса /schedule/playlists — для де-дупа
   /// близких подряд запросов (например стартовый дубль init + «+5s» тик таймера).
@@ -744,6 +748,44 @@ class ScheduleService extends ChangeNotifier {
   }
 
   Duration? _serverTimeDelta;
+  static const _serverClockUtcKey = 'server_clock_utc_ms';
+  static const _serverClockLocalUtcKey = 'server_clock_local_utc_ms';
+  static const _serverTimeSyncInterval = Duration(minutes: 10);
+
+  // ── Предупреждение о сбитых дате/времени устройства ──
+  //
+  // Выставляется из ApiService.onClockSkewDetected (см. там) — фоновые
+  // запросы (расписание, current_song и т.п.) молча ретраятся без единого
+  // сигнала пользователю, если часы сбиты достаточно сильно, чтобы
+  // TLS-рукопожатие не проходило вообще. Снимается автоматически при первом
+  // же успешном ответе (см. _onServerDateReceived ниже — раз Date-заголовок
+  // дошёл, значит handshake прошёл и часы уже не мешают), либо вручную через
+  // dismissClockSkewWarning().
+  bool _clockSkewDetected = false;
+  bool get clockSkewDetected => _clockSkewDetected;
+
+  // Наблюдение за системными часами: помогает заметить ручную правку времени
+  // на устройстве (например, пользователь вернул часы назад/вперёд) и
+  // форсировать синхронизацию времени / обновление плейлистов.
+  DateTime _lastSystemUtc = DateTime.now().toUtc();
+  Timer? _systemClockWatchTimer;
+  static const Duration _systemClockWatchInterval = Duration(seconds: 5);
+
+  void _onClockSkewDetected() {
+    if (_isDisposed || _clockSkewDetected) return;
+    debugPrint(
+      '[ScheduleService] Clock-skew (TLS certificate) failure detected in '
+      'background request — surfacing warning to user',
+    );
+    _clockSkewDetected = true;
+    notifyListeners();
+  }
+
+  void dismissClockSkewWarning() {
+    if (!_clockSkewDetected) return;
+    _clockSkewDetected = false;
+    notifyListeners();
+  }
 
   StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
 
@@ -751,6 +793,11 @@ class ScheduleService extends ChangeNotifier {
     // Синхронизация времени по заголовку Date с любого HTTP-ответа —
     // см. _onServerDateReceived.
     _apiService.onServerDate = _onServerDateReceived;
+    // TLS-ошибка из-за неверных системных часов не является logout и не
+    // должна менять экран авторизации. Только показываем предупреждение;
+    // расписание продолжает работать из кэша, а NTP/следующий Date-header
+    // обновит поправку времени.
+    _apiService.onClockSkewDetected = _onClockSkewDetected;
 
     // Подключаем callback для уведомления о начале воспроизведения трека
     _audioService.onTrackStarted = onTrackStarted;
@@ -893,6 +940,17 @@ class ScheduleService extends ChangeNotifier {
       }
     };
 
+    // Попытка NTP-фолбэка через несколько секунд после старта, если
+    // ещё не пришёл Date-заголовок от сервера. NTP помогает получить
+    // корректное UTC-время без HTTPS/TLS и используется только как фолбэк.
+    Future.delayed(const Duration(seconds: 2), () {
+      if (_serverTimeDelta == null) {
+        _attemptNtpFallback().catchError((e) {
+          debugPrint('[ScheduleService] NTP fallback error: $e');
+        });
+      }
+    });
+
     // Подключаем callback для смены трека: сразу обновляем UI
     _audioService.onTrackSwitched = () {
       // Синхронизируем индекс трека с реально играющим
@@ -949,6 +1007,28 @@ class ScheduleService extends ChangeNotifier {
     _audioService.onRemoveTrackFromMegaPlaylist = (int trackId) {
       removeTrackFromMegaPlaylist(trackId);
     };
+
+    // Запускаем наблюдатель за системными часами — если часы резко поменялись,
+    // это сигнал к попытке синхронизации времени и обновлению расписания.
+    _lastSystemUtc = DateTime.now().toUtc();
+    _systemClockWatchTimer = Timer.periodic(_systemClockWatchInterval, (_) async {
+      try {
+        final nowUtc = DateTime.now().toUtc();
+        final elapsed = nowUtc.difference(_lastSystemUtc).inSeconds;
+        // Обычный интервал ~ _systemClockWatchInterval (5s). Большой скачок
+        // (>30s) означает, что системные часы были изменены или устройство
+        // проснулось из сна — реагируем на это.
+        if (elapsed.abs() > 30) {
+          debugPrint('[ScheduleService] System clock jump detected: ${elapsed}s — attempting resync');
+          _lastSystemUtc = nowUtc;
+          await _handleSystemClockJump(elapsed);
+        } else {
+          _lastSystemUtc = nowUtc;
+        }
+      } catch (e) {
+        debugPrint('[ScheduleService] Error in system clock watcher: $e');
+      }
+    });
 
     // ── Queue-driven selection (migration branch) ──
     // Колбэки привязаны; AudioService начнёт их звать на этапе флипа селекции.
@@ -1285,6 +1365,11 @@ class ScheduleService extends ChangeNotifier {
     // Fire-and-forget — не блокируем splash.
     unawaited(_cacheService.cleanupOrphanTrackDirectories());
 
+    // Восстанавливаем последнюю известную поправку часов до загрузки кэша.
+    // Это позволяет продолжать расписание после перезапуска с неверными
+    // системными часами, пока интернет ещё не появился.
+    await _restoreServerClockAnchor();
+
     // Очищаем старые плейлисты при смене аккаунта
     _playlists.clear();
     _currentActivePlaylist = null;
@@ -1329,6 +1414,7 @@ class ScheduleService extends ChangeNotifier {
       // Запускаем таймеры (быстрая операция)
       _startScheduleTimer();
       _startPlaylistCheckTimer();
+      _startServerTimeSyncTimer();
 
       // Загружаем song_is_random в фоне — некритичная настройка, не должна
       // блокировать инициализацию. На кiosk-машинах сеть может не быть готова
@@ -1425,6 +1511,7 @@ class ScheduleService extends ChangeNotifier {
           });
           _startScheduleTimer();
           _startPlaylistCheckTimer();
+          _startServerTimeSyncTimer();
           _isInitializing = true;
         }
         return _playlists.isNotEmpty;
@@ -1474,6 +1561,49 @@ class ScheduleService extends ChangeNotifier {
       debugPrint(
         '[ScheduleService] Loaded ${_playlists.length} playlists from API',
       );
+
+      // НОВОЕ: сразу после получения плейлистов с сервера переоценим
+      // активные плейлисты с учётом server time (getNowSynced()) и
+      // форсируем пересборку мега-плейлиста. Это гарантирует, что если
+      // сервер доступен, выбор плейлиста делается по времени сервера,
+      // а не по локальным часам или кэшу.
+      try {
+        final nowSynced = getNowSynced();
+        final serverActive = _playlists.where((p) => p.isActiveAt(nowSynced)).toList();
+        if (serverActive.isNotEmpty) {
+          _currentActivePlaylist = serverActive.first;
+          _audioService.updateActivePlaylists(serverActive);
+
+          debugPrint('[ScheduleService] Server-driven active playlist: ${_currentActivePlaylist!.name} (using server time)');
+
+          // Пересобираем мега-плейлист немедленно — это обновит
+          // _megaPlaylistTracks и даст возможность установить плейлист
+          // в AudioService как можно раньше.
+          await _updateMegaPlaylist();
+
+          // Если есть скачанные треки и плеер не играет — установим
+          // мега-плейлист сразу, чтобы начать проигрывание по расписанию сервера.
+          if (_megaPlaylistTracks.isNotEmpty &&
+              !_audioService.playing &&
+              _audioService.currentTrack == null) {
+            final megaPlaylist = Playlist(
+              id: -1,
+              name: 'Mega Playlist',
+              startTime: '00:00',
+              endTime: '23:59',
+              days: [1, 2, 3, 4, 5, 6, 7],
+              startDate: '',
+              endDate: '',
+              tracks: _megaPlaylistTracks,
+            );
+            await _audioService.setPlaylist(megaPlaylist, isInitialization: true, useExistingShuffle: true);
+            debugPrint('[ScheduleService] Forced setPlaylist from server-driven active playlist');
+            notifyListeners();
+          }
+        }
+      } catch (e) {
+        debugPrint('[ScheduleService] Error applying server-driven active playlist: $e');
+      }
 
       // После загрузки плейлистов проверяем активный плейлист
       final now = getNowSynced();
@@ -1538,6 +1668,35 @@ class ScheduleService extends ChangeNotifier {
     });
   }
 
+  void _startServerTimeSyncTimer() {
+    _serverTimeSyncTimer?.cancel();
+    _serverTimeSyncTimer = Timer.periodic(
+      _serverTimeSyncInterval,
+      (_) => _checkServerTimeNow(),
+    );
+    debugPrint(
+      '[ScheduleService] Server time tracker started '
+      '(every ${_serverTimeSyncInterval.inMinutes} minutes)',
+    );
+  }
+
+  Future<void> _checkServerTimeNow() async {
+    if (_isDisposed || _authCode == null) return;
+    try {
+      if (_isOnline) {
+        // Date-header is captured centrally by ApiService. This request is
+        // deliberately lightweight and still keeps the normal 401/403/404
+        // authorization handling intact.
+        await _apiService.getSettings();
+      } else {
+        await _attemptNtpFallback();
+      }
+    } catch (e) {
+      // A failed time check must never stop cached playback.
+      debugPrint('[ScheduleService] Server time check failed: $e');
+    }
+  }
+
   /// Периодическая проверка и обновление плейлистов
   /// Форсирует свежий Date-заголовок с сервера (см. _onServerDateReceived) —
   /// используется после долгого простоя (система была в сне), когда часы
@@ -1545,6 +1704,38 @@ class ScheduleService extends ChangeNotifier {
   /// нежелательно. Без авторизации (ещё нет authCode) ничего не делает — тот
   /// же де-дуп/интернет-гейт, что и у планового тика.
   Future<void> refreshServerTime() => _checkAndUpdatePlaylists();
+
+  /// Чистая логика де-дупа — вынесена отдельно, чтобы её можно было
+  /// протестировать без реального ScheduleService (у него нет seam для
+  /// подмены внутреннего ApiService, см. конструктор). sinceLast < 0 значит,
+  /// что системные часы ушли НАЗАД после lastFetchedAt (реальный лог с
+  /// устройства: "-10777s ago" после того, как пользователь перевёл часы
+  /// на ~3ч назад) — отрицательное значение всегда < 30, так что без этой
+  /// проверки де-дуп ниже пропускал бы КАЖДОЕ обновление расписания, пока
+  /// реальное время не наверстает разрыв — часами тихо замороженное
+  /// расписание.
+  @visibleForTesting
+  static bool shouldSkipPlaylistRefresh(
+    DateTime? lastFetchedAt,
+    DateTime now,
+  ) {
+    if (lastFetchedAt == null) return false;
+    final sinceLast = now.difference(lastFetchedAt).inSeconds;
+    return sinceLast >= 0 && sinceLast < 30;
+  }
+
+  /// Тот же класс бага, что и shouldSkipPlaylistRefresh() выше — реальный
+  /// лог с устройства: "song_is_random skipped — fetched -2h ago (24h
+  /// guard)" после отката часов назад. `Duration.inHours` от отрицательной
+  /// разницы даёт отрицательное число, которое НЕ >= 24 — без явной
+  /// проверки isNegative настройка "считалась свежей" и не перезапрашивалась
+  /// столько времени, на сколько был откат часов.
+  @visibleForTesting
+  static bool isSongRandomStale(DateTime? lastFetchedAt, DateTime now) {
+    if (lastFetchedAt == null) return true;
+    final elapsed = now.difference(lastFetchedAt);
+    return elapsed.isNegative || elapsed.inHours >= 24;
+  }
 
   Future<void> _checkAndUpdatePlaylists() async {
     if (_authCode == null) {
@@ -1555,15 +1746,13 @@ class ScheduleService extends ChangeNotifier {
     // Де-дуп: пропускаем тик, если плейлисты только что успешно прилетели
     // (< 30 сек назад). Чинит стартовый дубль: initialize вызывает getPlaylists,
     // и через 5 сек +5s-тик _playlistCheckTimer повторял тот же запрос.
-    if (_lastPlaylistsFetchedAt != null) {
+    if (shouldSkipPlaylistRefresh(_lastPlaylistsFetchedAt, DateTime.now())) {
       final sinceLast =
           DateTime.now().difference(_lastPlaylistsFetchedAt!).inSeconds;
-      if (sinceLast < 30) {
-        debugPrint(
-          '[ScheduleService] _checkAndUpdatePlaylists skipped — playlists fetched ${sinceLast}s ago',
-        );
-        return;
-      }
+      debugPrint(
+        '[ScheduleService] _checkAndUpdatePlaylists skipped — playlists fetched ${sinceLast}s ago',
+      );
+      return;
     }
 
     // ВАЖНО: Проверяем интернет перед обновлением плейлистов
@@ -1589,11 +1778,8 @@ class ScheduleService extends ChangeNotifier {
 
       // song_is_random: настройка меняется редко — проверяем не чаще раза в
       // сутки (вместо каждой минуты). Init/manual refresh трогают её отдельно.
-      final songRandomStale = _lastSongRandomFetchedAt == null ||
-          DateTime.now()
-                  .difference(_lastSongRandomFetchedAt!)
-                  .inHours >=
-              24;
+      final songRandomStale =
+          isSongRandomStale(_lastSongRandomFetchedAt, DateTime.now());
       if (_authCode != null && !songRandomStale) {
         final hoursSince = _lastSongRandomFetchedAt == null
             ? null
@@ -3252,6 +3438,7 @@ class ScheduleService extends ChangeNotifier {
     }
 
     int downloadedCount = 0;
+    int notCachedCount = 0;
     List<Track> updatedTracks = [];
 
     for (final track in playlist.tracks) {
@@ -3273,13 +3460,17 @@ class ScheduleService extends ChangeNotifier {
         if (await cachedTrack.hasAudio()) {
           localPath = cachedTrack.audioPath;
           downloadedCount++;
-          debugPrint('[ScheduleService] Cached audio path: $localPath');
         }
         if (await cachedTrack.hasCover()) {
           localCoverPath = cachedTrack.coverPath;
         }
       } else {
-        debugPrint('[ScheduleService] No cached track found for ${track.id}');
+        // Не логируем на каждый трек — с плейлистом на десятки/сотни ещё не
+        // скачанных треков это была основная причина спама в логах (одна
+        // строка на трек на каждый вызов этой функции, а вызывается она
+        // часто из ~15 разных мест). Считаем и логируем одной строкой после
+        // цикла — см. ниже.
+        notCachedCount++;
         // Fallback к старой системе для совместимости
         if (track.localPath != null && track.localPath!.isNotEmpty) {
           final file = File(track.localPath!);
@@ -3338,6 +3529,13 @@ class ScheduleService extends ChangeNotifier {
       );
 
       updatedTracks.add(updatedTrack);
+    }
+
+    if (notCachedCount > 0) {
+      debugPrint(
+        '[ScheduleService] Playlist $playlistId: $notCachedCount/'
+        '${playlist.tracks.length} tracks not yet cached',
+      );
     }
 
     // Обновляем треки в плейлисте
@@ -3558,6 +3756,8 @@ class ScheduleService extends ChangeNotifier {
     _scheduleTimer?.cancel();
     _cacheStatusTimer?.cancel();
     _playlistCheckTimer?.cancel(); // Отменяем таймер проверки плейлистов
+    _serverTimeSyncTimer?.cancel();
+    _systemClockWatchTimer?.cancel();
     _stopMegaPlaylistUpdateTimer(); // Останавливаем таймер мега-плейлиста
     _downloadProgressController.close();
     _notificationController.close();
@@ -3594,6 +3794,7 @@ class ScheduleService extends ChangeNotifier {
     _scheduleTimer?.cancel();
     _cacheStatusTimer?.cancel();
     _playlistCheckTimer?.cancel();
+    _serverTimeSyncTimer?.cancel();
 
     // Отменяем подписку на connectivity и дебаунс таймер
     _connectivitySubscription?.cancel();
@@ -3710,11 +3911,56 @@ class ScheduleService extends ChangeNotifier {
   /// устройства скорректировались (типично: ПК загрузился без сети, ОС
   /// подтянула время чуть позже) — пересчитываем расписание и размораживаем
   /// плеер, если появились активные плейлисты.
+  Future<void> _restoreServerClockAnchor() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final serverMs = prefs.getInt(_serverClockUtcKey);
+      final localMs = prefs.getInt(_serverClockLocalUtcKey);
+      if (serverMs == null || localMs == null) return;
+
+      final nowLocal = DateTime.now().toUtc();
+      final anchorLocal = DateTime.fromMillisecondsSinceEpoch(
+        localMs,
+        isUtc: true,
+      );
+      final elapsed = nowLocal.difference(anchorLocal);
+      // Если часы отстали и разница отрицательная, сохраняем последнюю
+      // известную серверную точку как приблизительное время до синхронизации.
+      // При нормальном ходе часов продолжаем её вперёд на elapsed.
+      final estimatedServer = DateTime.fromMillisecondsSinceEpoch(
+        serverMs,
+        isUtc: true,
+      ).add(elapsed.isNegative ? Duration.zero : elapsed);
+      _serverTimeDelta = estimatedServer.difference(nowLocal);
+      debugPrint(
+        '[ScheduleService] Restored server clock tracker: '
+        'estimated=$estimatedServer, local=$nowLocal, '
+        'Δ=${_serverTimeDelta!.inSeconds}s',
+      );
+    } catch (e) {
+      debugPrint('[ScheduleService] Failed to restore server clock tracker: $e');
+    }
+  }
+
+  void _saveServerClockAnchor(DateTime serverUtc, DateTime localUtc) {
+    SharedPreferences.getInstance().then((prefs) async {
+      await prefs.setInt(_serverClockUtcKey, serverUtc.millisecondsSinceEpoch);
+      await prefs.setInt(_serverClockLocalUtcKey, localUtc.millisecondsSinceEpoch);
+    }).catchError((e) {
+      debugPrint('[ScheduleService] Failed to save server clock tracker: $e');
+    });
+  }
+
   void _onServerDateReceived(DateTime serverUtc) {
     if (_isDisposed) return;
+    if (_clockSkewDetected) {
+      _clockSkewDetected = false;
+      notifyListeners();
+    }
     final localUtc = DateTime.now().toUtc();
     final oldDelta = _serverTimeDelta;
     _serverTimeDelta = serverUtc.difference(localUtc);
+    _saveServerClockAnchor(serverUtc, localUtc);
 
     final oldMs = oldDelta?.inMilliseconds ?? 0;
     final newMs = _serverTimeDelta!.inMilliseconds;
@@ -3763,6 +4009,95 @@ class ScheduleService extends ChangeNotifier {
       serverTimeUtc.millisecond,
     );
     return serverTime;
+  }
+
+  /// Lightweight NTP fallback: query an NTP server over UDP and set
+  /// `_serverTimeDelta` if successful. This is used when HTTPS Date header
+  /// hasn't been observed (TLS may fail due to clock skew).
+  Future<void> _attemptNtpFallback() async {
+    final servers = [
+      'time.google.com',
+      'pool.ntp.org',
+      'time.windows.com',
+    ];
+
+    for (final host in servers) {
+      try {
+        final address = (await InternetAddress.lookup(host)).first;
+        final socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+        socket.readEventsEnabled = true;
+
+        final data = Uint8List(48);
+        // LI = 0 (no warning), VN = 3, Mode = 3 (client) => 0x1B
+        data[0] = 0x1B;
+
+        socket.send(data, address, 123);
+
+        final response = await socket.firstWhere((event) => event == RawSocketEvent.read).timeout(
+          const Duration(seconds: 2),
+        );
+
+        final dg = socket.receive();
+        socket.close();
+        if (dg == null || dg.data.length < 48) continue;
+
+        final resp = dg.data;
+        // Transmit Timestamp starts at byte 40 (seconds since 1900)
+        final seconds = _bytesToUint32(resp.sublist(40, 44));
+        final fraction = _bytesToUint32(resp.sublist(44, 48));
+
+        // Convert NTP time (since 1900) to Unix epoch (since 1970)
+        const ntpEpochOffset = 2208988800; // seconds between 1900 and 1970
+        final millis = ((seconds - ntpEpochOffset) * 1000) + ((fraction * 1000) ~/ 0x100000000);
+        final serverUtc = DateTime.fromMillisecondsSinceEpoch(millis, isUtc: true);
+
+        final localUtc = DateTime.now().toUtc();
+        _serverTimeDelta = serverUtc.difference(localUtc);
+        _saveServerClockAnchor(serverUtc, localUtc);
+        debugPrint('[ScheduleService] NTP fallback succeeded: serverUtc=$serverUtc, localUtc=$localUtc, Δ=${_serverTimeDelta!.inSeconds}s');
+        return;
+      } catch (e) {
+        debugPrint('[ScheduleService] NTP server $host failed: $e');
+        // try next server
+      }
+    }
+    throw Exception('All NTP servers failed');
+  }
+
+  int _bytesToUint32(List<int> bytes) {
+    final b = bytes.length >= 4 ? bytes : List<int>.filled(4, 0)..setAll(4 - bytes.length, bytes);
+    return (b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3];
+  }
+
+  /// Обработчик резкого изменения системных часов: пытаемся сначала NTP-фолбэком
+  /// получить корректное время (если HTTPS/Date недоступен вследствие TLS-ошибок),
+  /// затем форсируем проверку плейлистов и обновление мега-плейлиста.
+  Future<void> _handleSystemClockJump(int jumpSeconds) async {
+    try {
+      // Попытка NTP-фолбэка — если успешен, _serverTimeDelta будет выставлен.
+      await _attemptNtpFallback().catchError((e) {
+        debugPrint('[ScheduleService] NTP fallback during clock jump failed: $e');
+      });
+
+      // Форсируем проверку плейлистов (запрос к серверу и возможное обновление)
+      try {
+        await _checkAndUpdatePlaylists();
+      } catch (e) {
+        debugPrint('[ScheduleService] _checkAndUpdatePlaylists failed after clock jump: $e');
+      }
+
+      // Обновляем мега-плейлист и синхронизируем аудиосервис — это заставит UI
+      // перезагрузить данные (включая возможные повторные попытки загрузки обложек).
+      try {
+        await _updateMegaPlaylist();
+        _audioService.syncCurrentTrackWithPlayer();
+        notifyListeners();
+      } catch (e) {
+        debugPrint('[ScheduleService] Error updating mega playlist after clock jump: $e');
+      }
+    } catch (e) {
+      debugPrint('[ScheduleService] Unexpected error handling clock jump: $e');
+    }
   }
 
   // Запуск предварительной загрузки в фоне (не блокирует UI)

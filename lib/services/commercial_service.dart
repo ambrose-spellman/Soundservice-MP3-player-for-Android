@@ -29,6 +29,22 @@ class CommercialService extends ChangeNotifier {
   DateTime? _lastCommercialsFetchedAt;
   static const int _commercialsFetchGuardMinutes = 3;
 
+  /// Тот же класс бага, что и ScheduleService.shouldSkipPlaylistRefresh() /
+  /// isSongRandomStale() — если системные часы уходят НАЗАД после
+  /// lastFetchedAt, `Duration.inMinutes` даёт отрицательное число, которое
+  /// никогда не >= guardMinutes, так что без явной проверки isNegative
+  /// реклама переставала бы обновляться с сервера на всё время отката часов.
+  @visibleForTesting
+  static bool shouldFetchCommercials(
+    DateTime? lastFetchedAt,
+    DateTime now,
+    int guardMinutes,
+  ) {
+    if (lastFetchedAt == null) return true;
+    final elapsed = now.difference(lastFetchedAt);
+    return elapsed.isNegative || elapsed.inMinutes >= guardMinutes;
+  }
+
   // Счетчик времени последнего проигрывания рекламы (по имени рекламы)
   // Ключ: имя рекламы, Значение: DateTime последнего проигрывания
   Map<String, DateTime> _lastPlayTime = {};
@@ -611,8 +627,11 @@ class CommercialService extends ChangeNotifier {
     // расписание меняется редко, тик идёт каждую минуту для точного попадания.
     if (_authCode != null) {
       final last = _lastCommercialsFetchedAt;
-      final shouldFetch = last == null ||
-          now.difference(last).inMinutes >= _commercialsFetchGuardMinutes;
+      final shouldFetch = shouldFetchCommercials(
+        last,
+        now,
+        _commercialsFetchGuardMinutes,
+      );
       if (shouldFetch) {
         await _updateCommercialsFromServer(_authCode!);
         await _updateLocalPaths();
@@ -620,7 +639,11 @@ class CommercialService extends ChangeNotifier {
       } else {
         debugPrint(
           '[CommercialService] commercials fetch skipped — last fetched '
-          '${now.difference(last).inMinutes}m ago (${_commercialsFetchGuardMinutes}m guard)',
+          // shouldFetch == false only when shouldFetchCommercials() saw a
+          // non-null lastFetchedAt (it always returns true for null) —
+          // last! is safe here even though the analyzer can't see through
+          // that function call.
+          '${now.difference(last!).inMinutes}m ago (${_commercialsFetchGuardMinutes}m guard)',
         );
       }
     } else {

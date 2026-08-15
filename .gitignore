@@ -79,3 +79,4 @@ app.*.map.json
 # regenerated on every build) is not.
 /flutter_soloud_fork/android/.cxx/
 /flutter_soloud_fork/android/build/
+/subagents.txt

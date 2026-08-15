@@ -12,10 +12,18 @@ class OfflineNoTracksWidget extends StatelessWidget {
     super.key,
     required this.isRetrying,
     required this.onRetry,
+    this.clockSkewDetected = false,
   });
 
   final bool isRetrying;
   final VoidCallback onRetry;
+
+  /// true, если офлайн-состояние вызвано TLS-сертификатом, упавшим из-за
+  /// неверных даты/времени устройства (см. ScheduleService.clockSkewDetected
+  /// / ApiService.onClockSkewDetected), а не реальным отсутствием сети —
+  /// реальный кейс с устройства: пользователь сбил часы, здесь показывало
+  /// "Нет подключения к интернету", хотя интернет работал и до, и после.
+  final bool clockSkewDetected;
 
   @override
   Widget build(BuildContext context) {
@@ -33,18 +41,26 @@ class OfflineNoTracksWidget extends StatelessWidget {
                 SizedBox(
                   width: 64,
                   height: 64,
-                  child: SvgPicture.asset('assets/icon/wifi_off.svg'),
+                  child: SvgPicture.asset(
+                    clockSkewDetected
+                        ? 'assets/icon/warning.svg'
+                        : 'assets/icon/wifi_off.svg',
+                  ),
                 ),
                 const SizedBox(height: RSpacing.xl),
-                const Text(
-                  'Нет подключения к интернету',
+                Text(
+                  clockSkewDetected
+                      ? 'Некорректные дата и время на устройстве'
+                      : 'Нет подключения к интернету',
                   style: RText.screenTitle,
                   textAlign: TextAlign.center,
                 ),
                 const SizedBox(height: RSpacing.md),
-                const Text(
-                  'Треки еще не загружены. Подключитесь к '
-                  'интернету и нажмите "Повторить"',
+                Text(
+                  clockSkewDetected
+                      ? 'Проверьте системные часы и нажмите "Повторить"'
+                      : 'Треки еще не загружены. Подключитесь к '
+                          'интернету и нажмите "Повторить"',
                   style: RText.body,
                   textAlign: TextAlign.center,
                 ),

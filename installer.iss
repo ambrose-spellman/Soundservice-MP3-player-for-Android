@@ -51,6 +51,7 @@ Source: "{#MyBuildDir}\flutter_windows.dll"; DestDir: "{app}"; Flags: ignorevers
 Source: "{#MyBuildDir}\connectivity_plus_plugin.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#MyBuildDir}\flutter_soloud_plugin.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#MyBuildDir}\permission_handler_windows_plugin.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#MyBuildDir}\url_launcher_windows_plugin.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#MyBuildDir}\volume_controller_plugin.dll"; DestDir: "{app}"; Flags: ignoreversion
 
 ; Audio codecs

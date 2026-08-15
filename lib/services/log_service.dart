@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 import '../utils/app_directories.dart';
@@ -121,6 +122,82 @@ class AppLogger {
         .toList();
     files.sort((a, b) => b.path.compareTo(a.path));
     return files;
+  }
+
+  /// Собирает лог за последние [hours] часов от текущего момента — обычно
+  /// затрагивает и вчерашний, и сегодняшний файл (ротация по календарным
+  /// суткам, см. класс-комментарий), а не просто "сегодняшний файл целиком".
+  /// Строки внутри файла хранят только время (без даты, см. log()), поэтому
+  /// дата берётся из имени файла — session-разделители/маркеры без временной
+  /// метки в начале строки оставляем как есть (это контекст, не шум).
+  static final RegExp _fileDateRe = RegExp(r'log_(\d{4})-(\d{2})-(\d{2})\.txt$');
+
+  static Future<String> exportLastHours(int hours) async {
+    flush(); // подтягиваем то, что ещё сидит в буфере и не долетело до диска
+    final files = await listLogFiles();
+    if (files.isEmpty) return '';
+
+    final cutoff = DateTime.now().subtract(Duration(hours: hours));
+
+    // listLogFiles() отдаёт новые сверху — для чтения по порядку разворачиваем.
+    final sorted = files.reversed.toList();
+    final buf = StringBuffer();
+
+    for (final file in sorted) {
+      final match = _fileDateRe.firstMatch(file.path);
+      if (match == null) continue;
+      final fileDate = DateTime(
+        int.parse(match.group(1)!),
+        int.parse(match.group(2)!),
+        int.parse(match.group(3)!),
+      );
+
+      String content;
+      try {
+        content = await file.readAsString();
+      } catch (_) {
+        continue;
+      }
+
+      buf.write(filterLinesSince(content, fileDate, cutoff));
+    }
+
+    return buf.toString();
+  }
+
+  /// Чистая логика фильтрации одного файла по времени — вынесена отдельно
+  /// от exportLastHours(), чтобы её можно было протестировать без реального
+  /// файла на диске (AppLogger читает файлы через приватное статическое
+  /// состояние, инициализируемое init(), которое не переопределить в тестах
+  /// без platform-канала path_provider).
+  ///
+  /// [fileDate] — календарная дата файла (из имени log_YYYY-MM-DD.txt);
+  /// строки внутри хранят только время (см. log()), поэтому дата
+  /// накладывается отдельно. Строки без метки времени в начале (разделители
+  /// сессии, маркер лимита размера) оставляем как есть — это контекст, не шум.
+  static String filterLinesSince(
+    String content,
+    DateTime fileDate,
+    DateTime cutoff,
+  ) {
+    final lineRe = RegExp(r'^\[(\d{2}):(\d{2}):(\d{2})\.(\d{3})\]');
+    final buf = StringBuffer();
+    for (final line in const LineSplitter().convert(content)) {
+      final lm = lineRe.firstMatch(line);
+      if (lm == null) {
+        buf.writeln(line);
+        continue;
+      }
+      final ts = DateTime(
+        fileDate.year, fileDate.month, fileDate.day,
+        int.parse(lm.group(1)!), int.parse(lm.group(2)!),
+        int.parse(lm.group(3)!), int.parse(lm.group(4)!),
+      );
+      if (!ts.isBefore(cutoff)) {
+        buf.writeln(line);
+      }
+    }
+    return buf.toString();
   }
 
   static void _deleteOldLogs() async {

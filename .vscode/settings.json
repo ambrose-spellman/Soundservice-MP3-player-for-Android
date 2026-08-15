@@ -3,5 +3,8 @@
     "claudeCodeChat.permissions.yoloMode": false,
     "[powershell]": {
         "files.encoding": "utf8bom"
+    },
+    "chat.tools.terminal.autoApprove": {
+        "flutter": true
     }
 }

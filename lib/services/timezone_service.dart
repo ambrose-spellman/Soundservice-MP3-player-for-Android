@@ -1,8 +1,10 @@
 import 'package:flutter/foundation.dart';
 
 class TimezoneService {
-  // Сервер находится в Алматы (UTC+5)
-  static const int _serverUtcOffset = 5; // UTC+5 для Алматы
+  // Расписание задаётся по времени Астаны (UTC+5). Казахстан перешёл на
+  // единый часовой пояс, поэтому не используем часовой пояс устройства для
+  // выбора активного плейлиста.
+  static const int _serverUtcOffset = 5; // UTC+5 для Астаны
 
   static int get serverUtcOffset => _serverUtcOffset;
 

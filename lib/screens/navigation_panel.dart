@@ -6,10 +6,12 @@ import '../constants/colors.dart';
 import '../providers/app_provider.dart';
 import '../widgets/redesign/ad_playing_banner.dart';
 // import '../widgets/redesign/cache_limit_prompt_dialog.dart'; // закомментировано вместе с _maybeShowCacheLimitPrompt ниже
+import '../widgets/redesign/clock_skew_banner.dart';
 import '../widgets/redesign/glow_background.dart';
 import '../widgets/redesign/nav_sidebar.dart';
 import '../widgets/redesign/playlists_panel.dart';
 import '../widgets/redesign/settings_panel.dart';
+import '../widgets/redesign/update_banner.dart';
 import 'player_screen.dart';
 import 'profile_screen.dart';
 
@@ -135,6 +137,22 @@ class _NavigationPanelState extends State<NavigationPanel> {
                     right: 17,
                     child: AdPlayingBanner(),
                   ),
+                // Плашка "Доступно обновление" — тот же плавающий тост-слот,
+                // что и реклама выше, но снизу справа, чтобы не конфликтовать.
+                if (provider.hasUpdate)
+                  const Positioned(
+                    bottom: 28,
+                    right: 17,
+                    child: RedesignUpdateBanner(),
+                  ),
+                // Предупреждение о сбитых дате/времени — сверху слева, чтобы
+                // не конфликтовать с рекламой (справа сверху) и обновлением
+                // (справа снизу).
+                const Positioned(
+                  top: 28,
+                  left: 17,
+                  child: ClockSkewBanner(),
+                ),
               ],
             ),
           );

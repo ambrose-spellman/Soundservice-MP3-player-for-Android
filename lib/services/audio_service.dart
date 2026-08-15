@@ -23,6 +23,25 @@ import 'audio/controllers/commercial_playback_manager.dart';
 import 'audio/controllers/playlist_preparation_manager.dart';
 
 class AudioPlayerService {
+  /// Тот же класс бага, что и ScheduleService.shouldSkipPlaylistRefresh() /
+  /// isSongRandomStale() / CommercialService.shouldFetchCommercials() — если
+  /// системные часы уходят НАЗАД после eventTime, Duration становится
+  /// отрицательным, и наивная проверка `elapsed < window` (или `>= window`
+  /// в инвертированном виде) трактует любое отрицательное число как "ещё в
+  /// окне", из-за чего гварды вроде isRecentlySeeking/isResumingRecently
+  /// зависают в состоянии true навсегда — а значит детектор завершения
+  /// трека перестаёт срабатывать, и плеер выглядит "зависшим" на треке.
+  @visibleForTesting
+  static bool isWithinRecentWindow(
+    DateTime? eventTime,
+    DateTime now,
+    Duration window,
+  ) {
+    if (eventTime == null) return false;
+    final elapsed = now.difference(eventTime);
+    return !elapsed.isNegative && elapsed < window;
+  }
+
   // ── Shared state (accessed by extracted controllers) ──
   late final AudioServiceState _state;
   late final VolumeFadeController _volumeFade;
@@ -561,7 +580,11 @@ class AudioPlayerService {
           !_audioPlayer.isCrossfading &&
           !_isCheckingCompletion) {
         _silentFreezeStartTime ??= DateTime.now();
-        if (DateTime.now().difference(_silentFreezeStartTime!).inSeconds >= 30) {
+        if (!isWithinRecentWindow(
+          _silentFreezeStartTime,
+          DateTime.now(),
+          const Duration(seconds: 30),
+        )) {
           debugPrint('[AudioService] ⚠️ Silent freeze detected (30s) — force recovering');
           _silentFreezeStartTime = null;
           _forceRecoverFromSilentFreeze();
@@ -704,16 +727,22 @@ class AudioPlayerService {
       // чтобы избежать ложных срабатываний и зависаний при прокрутке до конца
       final isRecentlySeeking =
           _isSeeking ||
-          (_lastSeekTime != null &&
-              now.difference(_lastSeekTime!).inMilliseconds < 1000);
+          isWithinRecentWindow(
+            _lastSeekTime,
+            now,
+            const Duration(milliseconds: 1000),
+          );
 
       // ВАЖНО: Игнорируем проверку завершения во время рекламы, fade эффектов и других операций
       // Восстановление трека после рекламы происходит в finally блоке playCommercials
       // Также игнорируем проверку завершения сразу после начала восстановления (в течение 2 секунд)
       final isResumingRecently =
           _isResumingAfterCommercial &&
-          _resumeStartTime != null &&
-          DateTime.now().difference(_resumeStartTime!).inSeconds < 2;
+          isWithinRecentWindow(
+            _resumeStartTime,
+            DateTime.now(),
+            const Duration(seconds: 2),
+          );
 
       if (!_isCheckingCompletion &&
           !isRecentlySeeking &&
@@ -752,9 +781,11 @@ class AudioPlayerService {
             () async {
               // Проверяем еще раз, что мы не в процессе seek
               if (_isSeeking ||
-                  (_lastSeekTime != null &&
-                      DateTime.now().difference(_lastSeekTime!).inMilliseconds <
-                          1000)) {
+                  isWithinRecentWindow(
+                    _lastSeekTime,
+                    DateTime.now(),
+                    const Duration(milliseconds: 1000),
+                  )) {
                 debugPrint(
                   '[AudioService] ⏸️ Completion guard timeout skipped: user is seeking',
                 );
@@ -3060,6 +3091,62 @@ class AudioPlayerService {
     }
   }
 
+  // Добавление ПРОИЗВОЛЬНОГО трека (по id) в черный список — для кнопки в
+  // списке песен попапа плейлиста, где трек не обязательно сейчас играет.
+  // Если это всё же текущий трек — делегируем в addCurrentTrackToBlacklist(),
+  // чтобы сохранить её кроссфейд/переключение; для остальных треков просто
+  // баним на сервере и убираем из мега-плейлиста, не трогая воспроизведение.
+  Future<void> addTrackToBlacklist(int trackId) async {
+    if (currentTrack?.id == trackId) {
+      return addCurrentTrackToBlacklist();
+    }
+
+    if (_isAddingToBlacklist) {
+      debugPrint(
+        '[AudioService] Already adding to blacklist, skipping duplicate call',
+      );
+      return;
+    }
+
+    const minTracksRequired = 15;
+    int megaPlaylistTracksCount = _currentShuffledTracks.length;
+    if (_currentPlaylist?.id == -1 && onGetOriginalPlaylist != null) {
+      final originalPlaylist = onGetOriginalPlaylist!(-1);
+      if (originalPlaylist != null) {
+        megaPlaylistTracksCount = originalPlaylist.tracks.length;
+      }
+    }
+    if (megaPlaylistTracksCount <= minTracksRequired) {
+      throw BlacklistNotEnoughTracksException(
+        'Недостаточно треков в кеше: для добавления в черный список необходимо больше $minTracksRequired скачанных треков. Сейчас доступно $megaPlaylistTracksCount.',
+      );
+    }
+
+    _isAddingToBlacklist = true;
+    try {
+      if (_apiService != null && _authCode != null) {
+        try {
+          await _apiService!.banSong(trackId, _authCode!).timeout(
+            const Duration(seconds: 8),
+            onTimeout: () => throw Exception('Тайм-аут запроса на сервер (нет соединения)'),
+          );
+        } catch (e) {
+          throw Exception('Не удалось добавить трек в черный список на сервере: $e');
+        }
+      } else {
+        throw Exception('Не настроен ApiService или authCode для отправки запроса на сервер');
+      }
+
+      _currentShuffledTracks.removeWhere((t) => t.id == trackId);
+      onRemoveTrackFromMegaPlaylist?.call(trackId);
+    } catch (e) {
+      debugPrint('[AudioService] Error adding track $trackId to blacklist: $e');
+      rethrow;
+    } finally {
+      _isAddingToBlacklist = false;
+    }
+  }
+
   // Обновление списка активных плейлистов (для внешнего использования)
   void updateActivePlaylists(List<Playlist> activePlaylists) {
     _currentActivePlaylists = List.from(activePlaylists);
@@ -3120,7 +3207,20 @@ class AudioPlayerService {
   double get volume => _normalVolume;
   Future<void> setVolume(double v) async {
     _normalVolume = v.clamp(0.0, 1.0);
-    await _audioPlayer.setVolume(_normalVolume);
+    // If a commercial is playing, the audible ad volume is computed as
+    // savedMusicVolume * boost(db). When the user adjusts the global
+    // volume during a commercial, update the saved music volume and
+    // apply the boosted target so the ad volume follows user intent.
+    if (_state.isPlayingCommercial) {
+      _state.savedMusicVolume = _normalVolume;
+      final gain = pow(10, _state.commercialVolumeBoostDb / 20).toDouble();
+      final liveTarget = _normalVolume <= 0.0
+          ? 0.0
+          : (_normalVolume * gain).clamp(0.0, 3.0);
+      await _audioPlayer.setVolume(liveTarget);
+    } else {
+      await _audioPlayer.setVolume(_normalVolume);
+    }
   }
 
   /// Буст громкости рекламы над громкостью музыки, в НАСТОЯЩИХ dB (см.

@@ -17,7 +17,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   HANDLE hMutex = ::CreateMutex(nullptr, TRUE, L"SoundServiceSingleInstanceMutex");
   if (::GetLastError() == ERROR_ALREADY_EXISTS) {
     // Ищем уже открытое окно и выводим его на передний план
-    HWND hWnd = ::FindWindow(nullptr, L"Sound Service Music");
+    HWND hWnd = ::FindWindow(nullptr, L"Sound Service Music Player");
     if (hWnd == nullptr) {
       // Попробуем более широкий поиск по части заголовка
       hWnd = ::FindWindowEx(nullptr, nullptr, nullptr, nullptr);
@@ -56,7 +56,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(960, 600);
-  if (!window.Create(L"Sound Service Music", origin, size)) {
+  if (!window.Create(L"Sound Service Music Player", origin, size)) {
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);

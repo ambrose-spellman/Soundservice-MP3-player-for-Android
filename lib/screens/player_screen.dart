@@ -87,6 +87,7 @@ class PlayerScreen extends StatelessWidget {
           return OfflineNoTracksWidget(
             isRetrying: provider.isRetryingSetup,
             onRetry: () => provider.retryPlayerSetup(),
+            clockSkewDetected: provider.scheduleService.clockSkewDetected,
           );
         }
 

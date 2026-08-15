@@ -178,7 +178,9 @@ class Track {
   factory Track.fromJson(Map<String, dynamic> json) {
     return Track(
       id: json['id'],
-      title: json['title'],
+      // .trim() — с бека иногда приходит название с ведущим пробелом
+      // (подтверждено: фронт отдаёт json['title'] как есть, без обработки).
+      title: (json['title'] as String).trim(),
       artist: json['artist'],
       url: json['url'],
       coverUrl:

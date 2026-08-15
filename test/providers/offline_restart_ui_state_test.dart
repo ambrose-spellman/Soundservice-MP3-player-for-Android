@@ -27,6 +27,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sound_service/providers/app_provider.dart';
 import 'package:sound_service/models/playlist.dart';
+import 'package:sound_service/exceptions/api_exceptions.dart';
 
 Playlist _playlist(int id, String name) => Playlist(
   id: id,
@@ -124,6 +125,32 @@ void main() {
       expect(
         AppProvider.resolveCurrentPlaylist(current: null, newActive: null),
         isNull,
+      );
+    });
+  });
+
+  group('isAuthorizationFailure', () {
+    test('accepts an explicit unauthorized response', () {
+      expect(
+        AppProvider.isAuthorizationFailure(
+          UnauthorizedException('access rejected', statusCode: 401),
+        ),
+        isTrue,
+      );
+    });
+
+    test('does not treat network and TLS startup errors as logout', () {
+      expect(
+        AppProvider.isAuthorizationFailure(
+          NetworkException('HandshakeException: CERTIFICATE_VERIFY_FAILED'),
+        ),
+        isFalse,
+      );
+      expect(
+        AppProvider.isAuthorizationFailure(
+          NetworkException('SocketException: Failed host lookup'),
+        ),
+        isFalse,
       );
     });
   });

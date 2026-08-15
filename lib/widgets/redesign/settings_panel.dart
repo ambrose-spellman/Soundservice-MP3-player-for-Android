@@ -1,8 +1,10 @@
+import 'dart:io';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
 import '../../providers/app_provider.dart';
+import '../../services/log_service.dart';
 import '../../theme/redesign_tokens.dart';
 import 'logout_confirm_dialog.dart';
 
@@ -67,12 +69,15 @@ class _OrgCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(RSpacing.md),
+      padding: const EdgeInsets.all(RSpacing.lg),
       decoration: BoxDecoration(
         color: RColors.navSelectedBg,
         borderRadius: RRadius.lgBr,
       ),
+      // Figma node 1:105 — тег "активен" стоит по верхнему краю карточки
+      // (та же y=16, что и у иконки/текста), а не по центру всей карточки.
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Container(
             width: 72,
@@ -395,6 +400,13 @@ class _VersionRow extends StatelessWidget {
     );
   }
 }
+
+/// "Скачать логи за · [дата]" (Figma node 90:1117) — сохраняет лог за
+/// последние 24 часа на рабочий стол. В отличие от SaveLogButton (маленькая
+/// иконка на экране загрузки, сохраняет файл ТЕКУЩЕГО дня целиком) — этот
+/// именно "последние 24 часа" (см. AppLogger.exportLastHours), потому что
+/// сутки почти всегда затрагивают и вчерашний, и сегодняшний файл.
+// Download logs link removed per request. Keep AppLogger.exportLastHours() available.
 
 class _LogoutRow extends StatelessWidget {
   const _LogoutRow();

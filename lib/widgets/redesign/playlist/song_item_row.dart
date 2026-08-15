@@ -2,14 +2,19 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:just_audio/just_audio.dart' as ja;
+import 'package:provider/provider.dart';
 import '../../../models/cached_track.dart';
 import '../../../models/playlist.dart';
+import '../../../providers/app_provider.dart';
+import '../../../services/audio_service.dart';
 import '../../../services/cache_service.dart' hide debugPrint;
 import '../../../theme/redesign_tokens.dart';
 
 /// Строка трека в списке "Песни" попапа плейлиста (Figma node 1:1866) —
-/// только обложка и информация, без кнопок справа (play/pause и статус
-/// скачивания убраны по просьбе — трек в списке ничего не делает по тапу).
+/// справа кнопка play/pause для текущего играющего трека (жёлтая, Figma
+/// instance 1:522) или добавления в чёрный список для остальных (Figma
+/// node 1:1877).
 class SongItemRow extends StatefulWidget {
   const SongItemRow({
     super.key,
@@ -79,7 +84,157 @@ class _SongItemRowState extends State<SongItemRow> {
                 ],
               ),
             ),
+            const SizedBox(width: RSpacing.lg),
+            _TrailingButton(track: widget.track),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TrailingButton extends StatelessWidget {
+  const _TrailingButton({required this.track});
+
+  final Track track;
+
+  @override
+  Widget build(BuildContext context) {
+    return Consumer<AppProvider>(
+      builder: (context, provider, child) {
+        final audioService = provider.scheduleService.audioService;
+        return StreamBuilder<Track?>(
+          stream: audioService.currentTrackStream,
+          initialData: audioService.currentTrack,
+          builder: (context, snapshot) {
+            final isCurrentTrack = snapshot.data?.id == track.id;
+            return isCurrentTrack
+                ? _PlayPauseMiniButton(audioService: audioService)
+                : _BlacklistMiniButton(provider: provider, track: track);
+          },
+        );
+      },
+    );
+  }
+}
+
+/// Play/pause для строки текущего играющего трека (Figma instance 1:522 —
+/// жёлтая кнопка с иконкой паузы вместо иконки ЧС).
+class _PlayPauseMiniButton extends StatefulWidget {
+  const _PlayPauseMiniButton({required this.audioService});
+
+  final AudioPlayerService audioService;
+
+  @override
+  State<_PlayPauseMiniButton> createState() => _PlayPauseMiniButtonState();
+}
+
+class _PlayPauseMiniButtonState extends State<_PlayPauseMiniButton> {
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<ja.PlayerState>(
+      stream: widget.audioService.playerStateStream.cast<ja.PlayerState>(),
+      initialData: widget.audioService.playerState as ja.PlayerState?,
+      builder: (context, snapshot) {
+        final isPlaying =
+            (snapshot.data ?? widget.audioService.playerState as ja.PlayerState)
+                .playing;
+        return Material(
+          color: RColors.accent,
+          borderRadius: RRadius.mdBr,
+          child: InkWell(
+            borderRadius: RRadius.mdBr,
+            onTap: isPlaying
+                ? () => widget.audioService.pause()
+                : () => widget.audioService.play(),
+            child: SizedBox(
+              width: 48,
+              height: 48,
+              child: Center(
+                child: SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: SvgPicture.asset(
+                    isPlaying
+                        ? 'assets/icon/player_pause.svg'
+                        : 'assets/icon/play.svg',
+                    colorFilter: const ColorFilter.mode(
+                      RColors.textOnAccent,
+                      BlendMode.srcIn,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Добавление конкретного трека строки в чёрный список (Figma node
+/// 1:1877). В отличие от кнопки в плеере, работает не только с текущим
+/// играющим треком — AudioPlayerService.addTrackToBlacklist() сам решает,
+/// нужен ли кроссфейд (если это всё же текущий трек) или просто банит трек
+/// на сервере и убирает из мега-плейлиста без прерывания воспроизведения.
+class _BlacklistMiniButton extends StatelessWidget {
+  const _BlacklistMiniButton({required this.provider, required this.track});
+
+  final AppProvider provider;
+  final Track track;
+
+  Future<void> _handleTap(BuildContext context) async {
+    final success = await provider.addTrackToBlacklist(track.id);
+    if (!success && provider.blacklistError != null) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(provider.blacklistError!)),
+        );
+      }
+      provider.clearBlacklistError();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final canTap = provider.canAddToBlacklist && !provider.isAddingToBlacklist;
+    return Material(
+      color: RColors.border,
+      borderRadius: RRadius.mdBr,
+      child: InkWell(
+        borderRadius: RRadius.mdBr,
+        onTap: canTap ? () => _handleTap(context) : null,
+        child: SizedBox(
+          width: 48,
+          height: 48,
+          child: Tooltip(
+            message: canTap
+                ? 'Добавить в чёрный список'
+                : 'Недостаточно треков в кеше',
+            child: Center(
+              child: provider.isAddingToBlacklist
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: RColors.textSecondary,
+                      ),
+                    )
+                  : SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: SvgPicture.asset(
+                        'assets/icon/player_blacklist.svg',
+                        colorFilter: ColorFilter.mode(
+                          canTap ? RColors.textPrimary : RColors.textTertiary,
+                          BlendMode.srcIn,
+                        ),
+                      ),
+                    ),
+            ),
+          ),
         ),
       ),
     );

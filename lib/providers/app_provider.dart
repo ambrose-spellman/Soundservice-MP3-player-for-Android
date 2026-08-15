@@ -8,6 +8,7 @@ import '../services/cache_service.dart' hide debugPrint;
 import '../services/commercial_service.dart';
 import '../services/update_service.dart';
 import '../services/audio/startup_autoplay.dart';
+import '../exceptions/api_exceptions.dart';
 import '../models/playlist.dart';
 import '../models/loading_stage.dart';
 export '../models/loading_stage.dart';
@@ -243,6 +244,16 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
         _currentLoadingStage = LoadingStage.none;
       }
 
+      // Синхронизируем currentPlaylist с состоянием AudioService, чтобы
+      // UI сразу отражал фактический проигрываемый плейлист (иногда
+      // AudioService переключает плейлист асинхронно после фоновой
+      // загрузки треков).
+      final audioPlaylist = _scheduleService.audioService.currentPlaylist;
+      if (audioPlaylist != null) {
+        _currentPlaylist = audioPlaylist;
+        debugPrint('[AppProvider] Synced currentPlaylist from AudioService: ${audioPlaylist.name}');
+      }
+
       // Периодический пинг current_song + channel status на каждую смену
       // трека — самовосстанавливающийся, чтобы разовый сетевой сбой не
       // оставлял точку "оффлайн" навсегда (см. ScheduleService.notifyCurrentTrackChanged).
@@ -339,7 +350,17 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     // закрывается" без единой ошибки в логе, эта строка — первое, что
     // отличит управляемое закрытие ОС от тихого нативного краша.
     debugPrint('[AppProvider] AppLifecycleState changed: $state');
-    if (state == AppLifecycleState.paused ||
+    // ВАЖНО: на Windows этот билд, судя по логам с реальных сессий, никогда
+    // не доходит до paused/detached при обычной потере фокуса (alt-tab,
+    // клик по другому окну) — только inactive→resumed. Раньше здесь
+    // отслеживались только paused/detached, из-за чего _backgroundedAt
+    // всегда оставался null, а _onSystemResumed() ВСЕГДА уходил в ветку
+    // sentinel-значения 999s ("System resumed after 999s" на КАЖДЫЙ ресюм
+    // без исключений — видно в логах) — то есть проверка "< 15s, короткое
+    // открытие, не нужен forceReinit()" была мертва на практике, и
+    // forceReinit() дёргался на каждую даже мимолётную потерю фокуса.
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       _backgroundedAt = DateTime.now();
     } else if (state == AppLifecycleState.resumed) {
@@ -347,12 +368,29 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  /// Чистая логика вычисления "сколько приложение было в фоне" — вынесена
+  /// отдельно для тестируемости (AppProvider целиком тяжело поднять в
+  /// тесте — тянет ScheduleService/CommercialService и настоящий I/O).
+  /// backgroundedAt == null → sentinel 999 (считаем паузу долгой, пусть
+  /// лучше recovery отработает зря, чем не отработает, когда нужен).
+  /// Отрицательный разрыв — часы ушли назад, пока приложение было в фоне
+  /// (тот же класс бага, что и в ScheduleService._checkAndUpdatePlaylists)
+  /// — измеренному разрыву доверять нельзя, тоже откатываемся на sentinel.
+  @visibleForTesting
+  static int resolveBackgroundSeconds(DateTime? backgroundedAt, DateTime now) {
+    final backgroundSec = backgroundedAt != null
+        ? now.difference(backgroundedAt).inSeconds
+        : 999;
+    return backgroundSec < 0 ? 999 : backgroundSec;
+  }
+
   void _onSystemResumed() {
     if (_currentScreen != AppScreen.player) return;
 
-    final backgroundSec = _backgroundedAt != null
-        ? DateTime.now().difference(_backgroundedAt!).inSeconds
-        : 999;
+    final backgroundSec = resolveBackgroundSeconds(
+      _backgroundedAt,
+      DateTime.now(),
+    );
     _backgroundedAt = null;
 
     // Краткое открытие (< 15с) — уведомление, переключение приложений, etc.
@@ -982,6 +1020,10 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       debugPrint('[AppProvider] INIT STEP 2: ScheduleService.initialize() DONE, success=$success, playlists=${_scheduleService.playlists.length}');
 
       if (!success) {
+        if (isSavedCode) {
+          _showSavedSessionStartupFailure(code);
+          return false;
+        }
         debugPrint('[AppProvider] INIT STEP 2: FAILED → showing auth screen');
         if (isSavedCode) {
           _setError('Нет кэшированных данных. Подключитесь к интернету для загрузки плейлистов');
@@ -1072,6 +1114,11 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       debugPrint('[AppProvider] Error in _initializeApp: $e');
       if (_isDisposalError(e)) return false;
 
+      if (isSavedCode && !isAuthorizationFailure(e)) {
+        _showSavedSessionStartupFailure(code);
+        return false;
+      }
+
       if (isSavedCode) {
         // Проверяем, является ли ошибка связанной с недействительным кодом
         if (e.toString().contains('401') ||
@@ -1081,6 +1128,7 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
             e.toString().contains('код доступа')) {
           final prefs = await SharedPreferences.getInstance();
           await prefs.remove('auth_code');
+          await prefs.remove('auth_token');
           _setError('Код доступа недействителен, введите новый код');
         } else {
           _setError('Ошибка загрузки данных, проверьте интернет и попробуйте войти заново');
@@ -1096,6 +1144,31 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       notifyListeners();
       return false;
     }
+  }
+
+  /// A saved session survives startup failures that are not explicit server
+  /// authorization rejections. The player screen provides a retry action.
+  void _showSavedSessionStartupFailure(String code) {
+    _authCode = code;
+    _isAuthorized = true;
+    _isOfflineNoTracks = true;
+    _isRetryingSetup = false;
+    _isLoadingFirstTracks = false;
+    _isInitialLoading = false;
+    _currentLoadingStage = LoadingStage.none;
+    _currentScreen = AppScreen.player;
+    _setError('Не удалось загрузить данные. Проверьте интернет и повторите попытку');
+    _setLoading(false);
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  static bool isAuthorizationFailure(Object error) {
+    if (error is UnauthorizedException) return true;
+    final message = error.toString();
+    return message.contains('401') ||
+        message.contains('403') ||
+        message.contains('404');
   }
 
   /// Проверяет, является ли ошибка "app disposal" (закрытие приложения).
@@ -1216,6 +1289,20 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
 
     try {
+      // A startup network failure can happen before ScheduleService has any
+      // playlists. In that case retry the complete schedule initialization,
+      // rather than only retrying audio setup against an empty playlist list.
+      if (_playlists.isEmpty && _authCode != null) {
+        final initialized = await _scheduleService.initialize(
+          _authCode!,
+          checkAuth: true,
+        );
+        if (!initialized) {
+          throw StateError('Schedule initialization did not return playlists');
+        }
+        _playlists = _scheduleService.playlists;
+        _scheduleService.finishInitialization();
+      }
       await _setupPlayerAfterAuth();
       if (!_hasNoActivePlaylists && !_scheduleService.audioService.isPausedByUser) {
         await _autoStartPlayer();
@@ -1940,11 +2027,15 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
   // 4 слота — буст громкости рекламы над громкостью музыки в НАСТОЯЩИХ dB
   // (мультипликативный коэффициент 10^(dB/20) на AudioServiceState.audioPlayer,
   // см. CommercialPlaybackManager._currentCommercialTargetVolume), не
-  // аддитивная прибавка как было раньше. Значит "+3 dB" — это ровно +3 dB,
-  // без прежнего разрыва между ярлыком и фактической громкостью. Индекс 1
-  // ("+3 dB") — дефолт: реклама заметно громче музыки без резкого скачка.
+  // аддитивная прибавка как было раньше. Значит "+6 dB" — это ровно +6 dB,
+  // без разрыва между ярлыком и фактической громкостью. Ровный шаг 6 dB
+  // (стандарт в аудио — на слух примерно вдвое тише/громче на каждый шаг);
+  // раньше было [-2, 3, 6, 9] — неровные шаги (5/3/3), а -2 dB почти не
+  // читалось как "тише". Индекс 2 ("+6 dB") — дефолт: реклама заметно
+  // громче музыки без резкого скачка (тот же смысл, что раньше был у
+  // "+3 dB" в старой шкале).
   static const _adVolumeBoostKey = 'ad_volume_boost_level';
-  static const List<double> adVolumeBoostDb = [-2.0, 3.0, 6.0, 9.0];
+  static const List<double> adVolumeBoostDb = [-6.0, 0.0, 6.0, 12.0];
 
   /// Ярлыки генерируются из реальных значений — не могут разойтись с тем,
   /// что физически применяется (в отличие от старой отдельной строковой
@@ -1953,12 +2044,12 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       .map((db) => '${db >= 0 ? '+' : ''}${db.round()} dB')
       .toList(growable: false);
 
-  int _adVolumeBoostLevel = 1;
+  int _adVolumeBoostLevel = 2;
   int get adVolumeBoostLevel => _adVolumeBoostLevel;
 
   Future<void> _loadAdVolumeBoostLevel() async {
     final prefs = await SharedPreferences.getInstance();
-    final saved = prefs.getInt(_adVolumeBoostKey) ?? 1;
+    final saved = prefs.getInt(_adVolumeBoostKey) ?? 2;
     _adVolumeBoostLevel = saved.clamp(0, adVolumeBoostDb.length - 1);
     _scheduleService.audioService.commercialVolumeBoostDb =
         adVolumeBoostDb[_adVolumeBoostLevel];
@@ -2120,6 +2211,40 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       return false; // Ошибка
     } finally {
       // Сбрасываем флаг после завершения операции
+      _isAddingToBlacklist = false;
+      notifyListeners();
+    }
+  }
+
+  // Добавление произвольного трека (по id) в черный список — для кнопки в
+  // списке песен попапа плейлиста. Использует тот же общий флаг/ошибку, что
+  // и addCurrentTrackToBlacklist(), так что пока идёт один запрос — кнопки
+  // всех строк списка корректно показываются как занятые.
+  Future<bool> addTrackToBlacklist(int trackId) async {
+    _blacklistError = null;
+
+    if (_isAddingToBlacklist) {
+      debugPrint(
+        '[AppProvider] Already adding to blacklist, skipping duplicate call',
+      );
+      return false;
+    }
+
+    _isAddingToBlacklist = true;
+    notifyListeners();
+
+    try {
+      await _scheduleService.audioService.addTrackToBlacklist(trackId);
+      return true;
+    } on BlacklistNotEnoughTracksException catch (e) {
+      _blacklistError = e.message;
+      debugPrint('[AppProvider] Not enough tracks for blacklist: ${e.message}');
+      return false;
+    } catch (e) {
+      _blacklistError = 'Ошибка при добавлении трека в черный список';
+      debugPrint('[AppProvider] Error adding track to blacklist: $e');
+      return false;
+    } finally {
       _isAddingToBlacklist = false;
       notifyListeners();
     }
