@@ -85,35 +85,33 @@ class PlaylistDownloadingWidget extends StatelessWidget {
             ),
           ),
           const SizedBox(height: RSpacing.lg),
-          Container(
+          SizedBox(
             width: double.infinity,
-            padding: const EdgeInsets.symmetric(
-              horizontal: RSpacing.lg,
-              vertical: RSpacing.md,
-            ),
-            decoration: BoxDecoration(
-              color: RColors.border,
-              borderRadius: RRadius.mdBr,
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: SvgPicture.asset('assets/icon/warning.svg'),
-                ),
-                const SizedBox(width: RSpacing.sm),
-                const Flexible(
-                  child: Text(
-                    'Воспроизведение начнется автоматически после загрузки '
-                    'песен',
-                    style: RText.infoBanner,
-                    textAlign: TextAlign.center,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: RSpacing.lg,
+                vertical: RSpacing.md,
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: SvgPicture.asset('assets/icon/warning.svg'),
                   ),
-                ),
-              ],
+                  const SizedBox(width: RSpacing.sm),
+                  const Flexible(
+                    child: Text(
+                      'Воспроизведение начнется автоматически после загрузки '
+                      'песен',
+                      style: RText.infoBanner,
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ],

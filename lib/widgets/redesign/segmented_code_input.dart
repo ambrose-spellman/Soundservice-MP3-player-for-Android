@@ -84,6 +84,7 @@ class _SegmentedCodeInputState extends State<SegmentedCodeInput> {
           _CodeBox(
             controller: _controllers[index],
             focusNode: _focusNodes[index],
+            autofocus: index == 0,
             borderColor: _borderColorFor(index),
             onChanged: (v) => _handleChanged(index, v),
             onBackspace: () => _handleBackspace(index),
@@ -110,6 +111,7 @@ class _CodeBox extends StatelessWidget {
   const _CodeBox({
     required this.controller,
     required this.focusNode,
+    required this.autofocus,
     required this.borderColor,
     required this.onChanged,
     required this.onBackspace,
@@ -117,6 +119,7 @@ class _CodeBox extends StatelessWidget {
 
   final TextEditingController controller;
   final FocusNode focusNode;
+  final bool autofocus;
   final Color borderColor;
   final ValueChanged<String> onChanged;
   final VoidCallback onBackspace;
@@ -146,6 +149,7 @@ class _CodeBox extends StatelessWidget {
         child: TextField(
           controller: controller,
           focusNode: focusNode,
+          autofocus: autofocus,
           maxLength: 1,
           textAlign: TextAlign.center,
           style: RText.codeDigit,

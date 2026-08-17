@@ -77,7 +77,9 @@ class _AuthScreenState extends State<AuthScreen> {
                             minHeight: constraints.maxHeight - keyboardHeight,
                           ),
                           child: Padding(
-                            padding: const EdgeInsets.all(36),
+                            // Отступы формы по макету: 36 px от верхнего края
+                            // (и от боковых краёв) до логотипа.
+                            padding: const EdgeInsets.fromLTRB(36, 36, 36, 36),
                             child: provider.isLoading
                                 ? _buildCheckingContent()
                                 : _buildFormContent(provider),
@@ -118,20 +120,22 @@ class _AuthScreenState extends State<AuthScreen> {
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         const SoundServiceLogo(),
+        // Между логотипом и заголовком — 90 px.
         const SizedBox(height: 90),
         const Text(
           'Введите код безопасности\nдля запуска плеера',
           style: RText.screenTitle,
           textAlign: TextAlign.center,
         ),
-        const SizedBox(height: RSpacing.xl),
+        // Группа заголовок → код: 24 px.
+        const SizedBox(height: 24),
         SegmentedCodeInput(
           onChanged: _handleCodeChanged,
         ),
         // Инлайн-текст под кодом — только для реально неверного кода (Figma
         // node 74:934). "Вход с другого устройства" и прочие ошибки — только
         // тост сверху, без этого текста (см. AppProvider.isCodeError).
-        const SizedBox(height: RSpacing.xl),
+        const SizedBox(height: 24),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: RSpacing.md),
           child: Text.rich(
@@ -156,6 +160,7 @@ class _AuthScreenState extends State<AuthScreen> {
             textAlign: TextAlign.center,
           ),
         ),
+        // От поясняющего текста до кнопки — 36 px.
         const SizedBox(height: 36),
         PrimaryButton(
           label: 'Запустить плеер',
