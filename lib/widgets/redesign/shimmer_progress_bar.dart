@@ -117,11 +117,15 @@ class _ShimmerStripePainter extends CustomPainter {
       ..color = Colors.white.withValues(alpha: 0.08)
       ..strokeWidth = 8;
     final offset = phase * _gap;
+    // Полосы продолжаются за пределы родительской ленты. Видимая длина
+    // получается после ClipRRect, поэтому диагонали доходят до обоих краёв
+    // контейнера и не выглядят обрезанными по собственной высоте.
+    const extension = 24.0;
     for (double x = -size.height - _gap; x < size.width + _gap; x += _gap) {
       final dx = x + offset;
       canvas.drawLine(
-        Offset(dx, size.height),
-        Offset(dx + size.height, 0),
+        Offset(dx - extension, size.height + extension),
+        Offset(dx + size.height + extension, -extension),
         paint,
       );
     }
