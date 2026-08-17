@@ -2044,12 +2044,12 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       .map((db) => '${db >= 0 ? '+' : ''}${db.round()} dB')
       .toList(growable: false);
 
-  int _adVolumeBoostLevel = 2;
+  int _adVolumeBoostLevel = 1; // 0 dB по умолчанию
   int get adVolumeBoostLevel => _adVolumeBoostLevel;
 
   Future<void> _loadAdVolumeBoostLevel() async {
     final prefs = await SharedPreferences.getInstance();
-    final saved = prefs.getInt(_adVolumeBoostKey) ?? 2;
+    final saved = prefs.getInt(_adVolumeBoostKey) ?? 1;
     _adVolumeBoostLevel = saved.clamp(0, adVolumeBoostDb.length - 1);
     _scheduleService.audioService.commercialVolumeBoostDb =
         adVolumeBoostDb[_adVolumeBoostLevel];

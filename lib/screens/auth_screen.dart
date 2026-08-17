@@ -90,10 +90,10 @@ class _AuthScreenState extends State<AuthScreen> {
                 // Тост — только для "вход с другого устройства" и прочих
                 // не-кодовых ошибок (сеть/сервер). Неверный код показывает
                 // только инлайн-текст под SegmentedCodeInput, без тоста.
-                if (provider.errorMessage != null && !provider.isCodeError)
+                if (provider.errorMessage != null)
                   Positioned(
-                    top: 10,
-                    right: 10,
+                    top: 20,
+                    right: 20,
                     child: _ErrorToast(
                       title: provider.errorTitle,
                       message: provider.errorMessage!,
@@ -131,17 +131,6 @@ class _AuthScreenState extends State<AuthScreen> {
         // Инлайн-текст под кодом — только для реально неверного кода (Figma
         // node 74:934). "Вход с другого устройства" и прочие ошибки — только
         // тост сверху, без этого текста (см. AppProvider.isCodeError).
-        if (provider.isCodeError) ...[
-          const SizedBox(height: RSpacing.md),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: RSpacing.md),
-            child: Text(
-              provider.errorMessage!,
-              textAlign: TextAlign.center,
-              style: RText.trackSubtitle.copyWith(color: RColors.validationError),
-            ),
-          ),
-        ],
         const SizedBox(height: RSpacing.xl),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: RSpacing.md),
@@ -229,69 +218,76 @@ class _ErrorToast extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      constraints: const BoxConstraints(minWidth: 168, maxWidth: 260),
-      decoration: BoxDecoration(
-        color: RColors.errorSurface,
-        borderRadius: RRadius.smBr,
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x5C19161E),
-            blurRadius: 117,
-            offset: Offset(0, 9),
-          ),
-        ],
-      ),
-      child: Stack(
-        children: [
-          Padding(
-            padding: const EdgeInsets.only(
-              left: RSpacing.lg,
-              right: RSpacing.lg,
-              top: RSpacing.lg,
-              bottom: 20,
+    return SizedBox(
+      width: 213,
+      height: 90,
+      child: Container(
+        decoration: BoxDecoration(
+          color: RColors.errorSurface,
+          borderRadius: RRadius.smBr,
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x5C19161E),
+              blurRadius: 117,
+              offset: Offset(0, 9),
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  title,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    fontFamily: RText.fontFamily,
-                    color: RColors.textPrimary,
-                    fontWeight: FontWeight.w500,
-                    fontSize: 14,
-                    height: 20 / 14,
+          ],
+        ),
+        child: Stack(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisSize: MainAxisSize.max,
+                children: [
+                  Text(
+                    title,
+                    textAlign: TextAlign.center,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontFamily: RText.fontFamily,
+                      color: Color(0xFFFFFFFF),
+                      fontWeight: FontWeight.w500,
+                      fontSize: 14,
+                      height: 20 / 14,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  message,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    fontFamily: RText.fontFamily,
-                    color: RColors.textSecondary,
-                    fontWeight: FontWeight.w500,
-                    fontSize: 12,
+                  const SizedBox(height: 2),
+                  Text(
+                    message,
+                    textAlign: TextAlign.center,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontFamily: RText.fontFamily,
+                      color: Color(0xA3FFFFFF),
+                      fontWeight: FontWeight.w500,
+                      fontSize: 12,
+                    ),
                   ),
-                ),
-              ],
-            ),
-          ),
-          Positioned(
-            top: 2,
-            right: 2,
-            child: InkWell(
-              onTap: onDismiss,
-              borderRadius: RRadius.smBr,
-              child: const Padding(
-                padding: EdgeInsets.all(RSpacing.xs),
-                child: Icon(Icons.close, size: 16, color: RColors.textPrimary),
+                ],
               ),
             ),
-          ),
-        ],
+            Positioned(
+              top: 4,
+              right: 4,
+              child: InkWell(
+                onTap: onDismiss,
+                borderRadius: RRadius.smBr,
+                child: const Padding(
+                  padding: EdgeInsets.all(2),
+                  child: Icon(
+                    Icons.close,
+                    size: 18,
+                    color: RColors.textPrimary,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

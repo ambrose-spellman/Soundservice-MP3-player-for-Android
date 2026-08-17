@@ -22,10 +22,17 @@ class SettingsPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     return Consumer<AppProvider>(
       builder: (context, provider, child) {
-        return Padding(
-          padding: const EdgeInsets.all(RSpacing.lg),
-          child: Column(
-            children: [
+        // Используем тот же корневой контейнер, что и PlaylistsPanel:
+        // единая тёмная поверхность navBackground с большим радиусом.
+        return DecoratedBox(
+          decoration: BoxDecoration(
+            color: RColors.navBackground,
+            borderRadius: RRadius.lgBr,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(RSpacing.lg),
+            child: Column(
+              children: [
               const SizedBox(
                 height: 48,
                 child: Center(
@@ -52,7 +59,8 @@ class SettingsPanel extends StatelessWidget {
                   ),
                 ),
               ),
-            ],
+              ],
+            ),
           ),
         );
       },

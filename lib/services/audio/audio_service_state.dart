@@ -44,7 +44,7 @@ class AudioServiceState {
   // применяется как мультипликативный коэффициент 10^(dB/20), не
   // аддитивная прибавка. Настраивается пользователем в Настройках, 4
   // значения (см. AppProvider.adVolumeBoostDb/adVolumeBoostLevel).
-  double commercialVolumeBoostDb = 3.0;
+  double commercialVolumeBoostDb = 0.0;
 
   // ── Fade flags (written by VolumeFadeController, read by others) ──
   bool isFadingOut = false;

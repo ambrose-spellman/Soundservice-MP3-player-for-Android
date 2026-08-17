@@ -779,6 +779,29 @@ class ScheduleService extends ChangeNotifier {
     );
     _clockSkewDetected = true;
     notifyListeners();
+    // Ошибка TLS может прийти не через основной ApiService, а из отдельного
+    // Dio-загрузчика треков. Поэтому одного предупреждения недостаточно:
+    // сразу корректируем tracker через NTP и повторяем подготовку активного
+    // плейлиста, не переводя пользователя в logout/offline screen.
+    unawaited(_recoverAfterClockSkew());
+  }
+
+  Future<void> _recoverAfterClockSkew() async {
+    try {
+      await _attemptNtpFallback();
+      await _updateMegaPlaylist();
+      if (_playlists.any((p) => p.isActiveAt(getNowSynced()))) {
+        // Не запускаем второй проход, если стартовая предзагрузка ещё идёт.
+        if (!_isPreloading) {
+          await preloadAllPlaylists();
+        }
+        if (_megaPlaylistTracks.isNotEmpty) {
+          _notificationController.add('internet_restored');
+        }
+      }
+    } catch (e) {
+      debugPrint('[ScheduleService] Clock-skew recovery failed: $e');
+    }
   }
 
   void dismissClockSkewWarning() {
@@ -1670,6 +1693,9 @@ class ScheduleService extends ChangeNotifier {
 
   void _startServerTimeSyncTimer() {
     _serverTimeSyncTimer?.cancel();
+    // Не ждём первый десятиминутный тик: после старта из кэша нужно сразу
+    // получить актуальный Date-header и переоценить активный плейлист.
+    unawaited(_checkServerTimeNow());
     _serverTimeSyncTimer = Timer.periodic(
       _serverTimeSyncInterval,
       (_) => _checkServerTimeNow(),
@@ -1683,17 +1709,27 @@ class ScheduleService extends ChangeNotifier {
   Future<void> _checkServerTimeNow() async {
     if (_isDisposed || _authCode == null) return;
     try {
-      if (_isOnline) {
-        // Date-header is captured centrally by ApiService. This request is
-        // deliberately lightweight and still keeps the normal 401/403/404
-        // authorization handling intact.
-        await _apiService.getSettings();
-      } else {
-        await _attemptNtpFallback();
-      }
+      // Проверяем API независимо от запаздывающего connectivity-события:
+      // наличие сети подтверждается самим ответом сервера и его Date-header.
+      // Запрос лёгкий, а 401/403/404 по-прежнему проходят обычную auth-проверку.
+      await _apiService
+          .getSettings()
+          .timeout(const Duration(seconds: 10));
     } catch (e) {
-      // A failed time check must never stop cached playback.
-      debugPrint('[ScheduleService] Server time check failed: $e');
+      try {
+        // Если HTTPS/TLS ещё недоступен (например, часы сильно отстали),
+        // пробуем получить реальное время через NTP и продолжаем с кэшем.
+        await _attemptNtpFallback();
+        // NTP не вызывает обработчик Date-header, поэтому сразу пересобираем
+        // расписание на основе скорректированного времени, не дожидаясь
+        // минутного playlist-tick.
+        await _updateMegaPlaylist();
+      } catch (ntpError) {
+        debugPrint(
+          '[ScheduleService] Server time check failed: $e; '
+          'NTP fallback failed: $ntpError',
+        );
+      }
     }
   }
 
@@ -3966,7 +4002,10 @@ class ScheduleService extends ChangeNotifier {
     final newMs = _serverTimeDelta!.inMilliseconds;
     final driftMs = (newMs - oldMs).abs();
 
-    if (driftMs > 30000) {
+    // Первый серверный Date-header тоже должен пересобрать расписание:
+    // при старте из кэша локальный/сохранённый fallback мог показать, что
+    // активных плейлистов нет, хотя по реальному времени они уже активны.
+    if (oldDelta == null || driftMs > 30000) {
       debugPrint(
         '[ScheduleService] System clock corrected by ${driftMs ~/ 1000}s — '
         'refreshing schedule (old Δ=${oldMs ~/ 1000}s, new Δ=${newMs ~/ 1000}s)',
@@ -4119,11 +4158,19 @@ class ScheduleService extends ChangeNotifier {
       '[ScheduleService] Starting preload of ALL playlists (2 tracks each)...',
     );
 
-    // Проверяем интернет
+    // Проверяем интернет. Connectivity может кратковременно вернуть `none`
+    // сразу после старта, хотя авторизующий запрос уже успешно прошёл.
+    // В этом случае делаем короткий API-пробник и не отбрасываем загрузку
+    // треков только из-за запаздывающего события connectivity.
     final connectivityResult = await Connectivity().checkConnectivity();
     if (connectivityResult.contains(ConnectivityResult.none)) {
-      debugPrint('[ScheduleService] No internet connection, cannot preload');
-      return;
+      try {
+        await _apiService.getSettings().timeout(const Duration(seconds: 5));
+        _isOnline = true;
+      } catch (_) {
+        debugPrint('[ScheduleService] No internet connection, cannot preload');
+        return;
+      }
     }
 
     _isPreloading = true;
@@ -4153,7 +4200,7 @@ class ScheduleService extends ChangeNotifier {
           break;
         }
         // ВАЖНО: Проверяем интернет перед каждой итерацией цикла
-        if (!_isOnline) {
+        if (!_isOnline && !_clockSkewDetected) {
           debugPrint(
             '[ScheduleService] Internet connection lost during preload, stopping preload',
           );
@@ -4251,7 +4298,7 @@ class ScheduleService extends ChangeNotifier {
         _preloadScanCursor[playlist.id] = trackIndex;
         return false;
       }
-      if (!_isOnline) {
+      if (!_isOnline && !_clockSkewDetected) {
         _isDownloadPaused = true;
         _wasDownloadingWhenOffline = true;
         _preloadScanCursor[playlist.id] = trackIndex;
