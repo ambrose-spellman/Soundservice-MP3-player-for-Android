@@ -6,7 +6,6 @@ import '../constants/colors.dart';
 import '../providers/app_provider.dart';
 import '../services/log_service.dart';
 import '../widgets/update_banner.dart';
-import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 class ProfileScreen extends StatefulWidget {
@@ -706,20 +705,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
     BuildContext context,
     AppProvider provider,
   ) async {
-    final connectivityResult = await Connectivity().checkConnectivity();
-    if (connectivityResult.contains(ConnectivityResult.none)) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Нет подключения к интернету'),
-            backgroundColor: Colors.red,
-            duration: Duration(seconds: 3),
-          ),
-        );
-      }
-      return;
-    }
-
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(

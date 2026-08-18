@@ -16,6 +16,7 @@ class CommercialService extends ChangeNotifier {
   final ApiService _apiService = ApiService();
   List<Commercial> _commercials = [];
   Timer? _checkTimer;
+  bool _isCheckingCommercials = false;
   bool _isDownloadingCommercials = false;
   String? _authCode; // Сохраняем код авторизации для запросов
 
@@ -101,6 +102,17 @@ class CommercialService extends ChangeNotifier {
     await _checkAndPlayCommercials();
   }
 
+  /// Немедленно восстанавливает рекламный цикл после появления сети.
+  /// Сбрасываем guard последнего запроса: ошибка DNS/TLS не должна считаться
+  /// успешным обновлением и блокировать повторную загрузку на 3 минуты.
+  Future<void> handleNetworkRestored() async {
+    if (_authCode == null || _commercials.isEmpty) return;
+    debugPrint('[CommercialService] Network restored — restarting commercial cycle');
+    _lastCommercialsFetchedAt = null;
+    _startPeriodicCheckTimer();
+    await _checkAndPlayCommercials();
+  }
+
   /// Инициализация сервиса
   Future<void> initialize(String code) async {
     debugPrint('[CommercialService] Initializing...');
@@ -147,7 +159,7 @@ class CommercialService extends ChangeNotifier {
   }
 
   /// Загрузка рекламы с сервера
-  Future<void> loadCommercials(String code) async {
+  Future<bool> loadCommercials(String code) async {
     try {
       debugPrint('[CommercialService] Loading commercials from API...');
 
@@ -178,13 +190,15 @@ class CommercialService extends ChangeNotifier {
       });
 
       notifyListeners();
+      return true;
     } catch (e) {
       debugPrint('[CommercialService] Error loading commercials: $e');
+      return false;
     }
   }
 
   /// Обновление рекламы с сервера (для периодической проверки)
-  Future<void> _updateCommercialsFromServer(String code) async {
+  Future<bool> _updateCommercialsFromServer(String code) async {
     try {
       debugPrint('[CommercialService] Updating commercials from server...');
 
@@ -225,6 +239,7 @@ class CommercialService extends ChangeNotifier {
       } else {
         debugPrint('[CommercialService] No changes in commercials');
       }
+      return true;
     } catch (e) {
       debugPrint('[CommercialService] Error updating commercials: $e');
 
@@ -234,10 +249,11 @@ class CommercialService extends ChangeNotifier {
           '[CommercialService] Unauthorized access detected - triggering logout',
         );
         onUnauthorized?.call();
-        return;
+        return false;
       }
 
       // При других ошибках продолжаем работать с кешированными данными
+      return false;
     }
   }
 
@@ -504,6 +520,9 @@ class CommercialService extends ChangeNotifier {
       '[CommercialService] Starting timer after downloading commercials',
     );
     _startPeriodicCheckTimer();
+    // Не ждём следующего минутного тика: загрузка могла завершиться уже
+    // внутри текущего рекламного слота, который иначе будет пропущен.
+    unawaited(_checkAndPlayCommercials());
     } finally {
       _isDownloadingCommercials = false;
     }
@@ -591,6 +610,19 @@ class CommercialService extends ChangeNotifier {
 
   /// Проверка и воспроизведение рекламы по расписанию
   Future<void> _checkAndPlayCommercials() async {
+    if (_isCheckingCommercials) {
+      debugPrint('[CommercialService] Commercial check already running, skipping overlap');
+      return;
+    }
+    _isCheckingCommercials = true;
+    try {
+      await _checkAndPlayCommercialsImpl();
+    } finally {
+      _isCheckingCommercials = false;
+    }
+  }
+
+  Future<void> _checkAndPlayCommercialsImpl() async {
     // На паузе вообще не запускаем проверку: не дёргаем сервер,
     // не пытаемся проиграть, не помечаем как сыграно. Когда юзер
     // возобновит — следующий тик подхватит рекламу нормально.
@@ -633,9 +665,13 @@ class CommercialService extends ChangeNotifier {
         _commercialsFetchGuardMinutes,
       );
       if (shouldFetch) {
-        await _updateCommercialsFromServer(_authCode!);
+        final updated = await _updateCommercialsFromServer(_authCode!);
         await _updateLocalPaths();
-        _lastCommercialsFetchedAt = now;
+        // Ошибка сети/DNS/TLS не считается успешным fetch: после восстановления
+        // следующий вызов должен повторить запрос немедленно.
+        if (updated) {
+          _lastCommercialsFetchedAt = now;
+        }
       } else {
         debugPrint(
           '[CommercialService] commercials fetch skipped — last fetched '

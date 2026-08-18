@@ -148,17 +148,24 @@ class Commercial {
           ? currentTime.hour * 60 + currentTime.minute
           : 0;
 
-      // Проверяем точные времена
+      DateTime? nextCandidate;
+
+      // Точные времена и периодическое расписание образуют объединение.
+      // Не возвращаемся сразу из цикла: массив times может прийти
+      // несортированным, а ближайшим слотом может оказаться периодический.
       for (String timeStr in times) {
-        int targetMinutes = _timeToMinutes(timeStr);
+        final targetMinutes = _timeToMinutes(timeStr);
         if (targetMinutes > startMinute) {
-          return DateTime(
+          final candidate = DateTime(
             checkDay.year,
             checkDay.month,
             checkDay.day,
             targetMinutes ~/ 60,
             targetMinutes % 60,
           );
+          if (nextCandidate == null || candidate.isBefore(nextCandidate)) {
+            nextCandidate = candidate;
+          }
         }
       }
 
@@ -180,15 +187,20 @@ class Commercial {
         // Проверяем, что не превысили конец дня
         if (currentMinutes < 1440) {
           // 24 * 60
-          return DateTime(
+          final candidate = DateTime(
             checkDay.year,
             checkDay.month,
             checkDay.day,
             currentMinutes ~/ 60,
             currentMinutes % 60,
           );
+          if (nextCandidate == null || candidate.isBefore(nextCandidate)) {
+            nextCandidate = candidate;
+          }
         }
       }
+
+      if (nextCandidate != null) return nextCandidate;
     }
 
     return null;

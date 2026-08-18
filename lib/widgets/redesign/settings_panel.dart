@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
@@ -180,15 +179,6 @@ class _CommercialsRowState extends State<_CommercialsRow> {
 
   Future<void> _refresh() async {
     if (_refreshing) return;
-    final connectivity = await Connectivity().checkConnectivity();
-    if (connectivity.contains(ConnectivityResult.none)) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Нет подключения к интернету')),
-        );
-      }
-      return;
-    }
     setState(() => _refreshing = true);
     try {
       await widget.provider.refreshCommercials();

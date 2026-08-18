@@ -1,4 +1,3 @@
-import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
@@ -32,14 +31,6 @@ class _NowPlayingCardState extends State<NowPlayingCard> {
   }
 
   Future<void> _addToBlacklist(AppProvider provider) async {
-    final connectivity = await Connectivity().checkConnectivity();
-    if (connectivity.contains(ConnectivityResult.none)) {
-      _showToast(
-        'В офлайн режиме невозможно добавить трек в черный список.',
-      );
-      return;
-    }
-
     final success = await provider.addCurrentTrackToBlacklist();
     if (!mounted) return;
 
@@ -168,9 +159,8 @@ class _NowPlayingCardState extends State<NowPlayingCard> {
               if (_toastMessage != null)
                 Positioned(
                   top: 0,
-                  left: 0,
                   right: 0,
-                  child: Center(child: _BlacklistToast(message: _toastMessage!)),
+                  child: _BlacklistToast(message: _toastMessage!),
                 ),
             ],
           ),
@@ -231,7 +221,7 @@ class _BlacklistToast extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      constraints: const BoxConstraints(maxWidth: 340),
+      constraints: const BoxConstraints(maxWidth: 213),
       padding: const EdgeInsets.symmetric(horizontal: RSpacing.lg, vertical: 8),
       decoration: BoxDecoration(
         color: RColors.toastSurface,
@@ -244,7 +234,7 @@ class _BlacklistToast extends StatelessWidget {
             child: Text(
               message,
               style: RText.toastText,
-              maxLines: 2,
+              maxLines: 4,
               overflow: TextOverflow.ellipsis,
             ),
           ),

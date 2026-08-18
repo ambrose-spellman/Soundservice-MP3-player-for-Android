@@ -2099,7 +2099,11 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       debugPrint('[AppProvider] Starting commercials refresh...');
 
       // Загружаем рекламу с сервера и скачиваем в кеш
-      await _commercialService.loadCommercials(_authCode!);
+      final loaded = await _commercialService.loadCommercials(_authCode!);
+      if (!loaded) {
+        _setError('Не удалось обновить рекламу: сервер недоступен');
+        return;
+      }
 
       debugPrint(
         '[AppProvider] Commercials refreshed: ${_commercialService.commercials.length} commercials loaded',

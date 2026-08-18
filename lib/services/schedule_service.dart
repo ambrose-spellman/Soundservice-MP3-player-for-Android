@@ -1096,6 +1096,11 @@ class ScheduleService extends ChangeNotifier {
             // пересчитает расписание/разморозит плеер.
             await _checkAndUpdatePlaylists();
 
+            // Рекламный сервис использует отдельный ApiService и не получает
+            // connectivity-событие напрямую. Сразу сбрасываем его fetch-guard,
+            // обновляем кэш рекламы и проверяем слот, не дожидаясь минуты.
+            await _commercialService?.handleNetworkRestored();
+
             // Если была загрузка когда отключился интернет, возобновляем
             if (_wasDownloadingWhenOffline) {
               _wasDownloadingWhenOffline = false;
@@ -3322,6 +3327,13 @@ class ScheduleService extends ChangeNotifier {
             }
             await _audioService.setPlaylist(playlist, useExistingShuffle: true);
 
+            // Автоматическая смена расписания должна продолжить воспроизведение
+            // после stop() предыдущего плейлиста. Ручную паузу пользователя
+            // сохраняем и не снимаем.
+            if (!_audioService.isPausedByUser) {
+              await _audioService.play(true);
+            }
+
             // ВАЖНО: Проверяем, должен ли плеер автоматически воспроизводиться
             // ВАЖНО: НЕ вызываем play() здесь, чтобы избежать двойной инициализации
             debugPrint(
@@ -3353,15 +3365,11 @@ class ScheduleService extends ChangeNotifier {
             await _audioService.setPlaylist(playlist, useExistingShuffle: true);
 
             // ВАЖНО: Проверяем, должен ли плеер автоматически воспроизводиться
-            if (_audioService.shouldAutoPlay) {
-              debugPrint(
-                '[ScheduleService] Auto-playing online playlist switch (was playing)',
-              );
+            if (!_audioService.isPausedByUser) {
+              debugPrint('[ScheduleService] Auto-playing online playlist switch');
               await _audioService.play();
             } else {
-              debugPrint(
-                '[ScheduleService] Not auto-playing online playlist switch (was paused)',
-              );
+              debugPrint('[ScheduleService] Not auto-playing online playlist switch (paused by user)');
             }
           }
         }

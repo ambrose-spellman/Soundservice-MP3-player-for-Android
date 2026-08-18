@@ -1,7 +1,6 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:connectivity_plus/connectivity_plus.dart';
 import '../constants/colors.dart';
 import '../providers/app_provider.dart';
 import '../screens/player/play_pause_button.dart';
@@ -799,8 +798,9 @@ class PlayerScreen extends StatelessWidget {
     final provider = Provider.of<AppProvider>(context, listen: false);
 
     // ВАЖНО: Проверяем офлайн режим - в офлайне нельзя добавлять в черный список
-    final connectivity = await Connectivity().checkConnectivity();
-    final isOffline = connectivity.contains(ConnectivityResult.none);
+    // Connectivity-плагин может запаздывать после восстановления сети.
+    // Реальный запрос ниже — единственный источник истины.
+    final isOffline = false;
 
     if (isOffline) {
       // Показываем уведомление о том, что в офлайн режиме невозможно добавить в черный список
