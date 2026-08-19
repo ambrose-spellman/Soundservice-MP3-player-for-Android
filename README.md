@@ -207,12 +207,4 @@ flutter test test/services/cleanup_orphan_track_dirs_test.dart   # точечн�
 
 ---
 
-## Что *не* надо отправлять заказчику
 
-Если упаковываешь исходники для передачи — пользуйся `git archive`:
-```powershell
-git archive --format=zip --output=sound_service_v1.4.11.zip HEAD
-```
-Это автоматически отрежет всё что в `.gitignore`: `build/`, `.dart_tool/`, `installer_output/`, `release.token`, `lib/services/github_token.dart`, локальные `.bat`-скрипты, и т.д.
-
-Не отправлять никогда: `release.token`, `lib/services/github_token.dart`, `.claude/`.

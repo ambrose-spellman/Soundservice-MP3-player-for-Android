@@ -178,17 +178,9 @@ class _NowPlayingCardState extends State<NowPlayingCard> {
           : !provider.canAddToBlacklist
           ? 'Недостаточно треков (минимум 16 для добавления в черный список)'
           : 'Добавить в черный список',
-      onTap: () {
-        if (canAdd) {
-          _addToBlacklist(provider);
-        } else {
-          final tracksCount = provider.megaPlaylistTracksCount;
-          final message = tracksCount <= 15
-              ? 'Недостаточно треков: для добавления в черный список необходимо больше 15 скачанных треков. Сейчас доступно $tracksCount.'
-              : 'Кнопка недоступна';
-          _showToast(message);
-        }
-      },
+      // Пока сервер не ответил, кнопка полностью отключена: не показываем
+      // повторные тосты и не принимаем новые нажатия.
+      onTap: canAdd ? () => _addToBlacklist(provider) : null,
       child: provider.isAddingToBlacklist
           ? const SizedBox(
               width: 16,

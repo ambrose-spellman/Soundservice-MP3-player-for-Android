@@ -567,23 +567,7 @@ class PlayerScreen extends StatelessWidget {
   Widget _buildBlacklistButton(BuildContext context, AppProvider provider) {
     final canAdd = provider.canAddToBlacklist && !provider.isAddingToBlacklist;
     return IconButton(
-      onPressed: () {
-        if (canAdd) {
-          _addToBlacklist(context);
-        } else {
-          final tracksCount = provider.megaPlaylistTracksCount;
-          final message = tracksCount <= 15
-              ? 'Недостаточно треков: для добавления в черный список необходимо больше 15 скачанных треков. Сейчас доступно $tracksCount.'
-              : 'Кнопка недоступна';
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(message),
-              backgroundColor: Colors.orange,
-              duration: const Duration(seconds: 4),
-            ),
-          );
-        }
-      },
+      onPressed: canAdd ? () => _addToBlacklist(context) : null,
       icon: provider.isAddingToBlacklist
           ? const SizedBox(
               width: 20,
