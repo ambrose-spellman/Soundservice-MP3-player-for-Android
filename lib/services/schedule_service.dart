@@ -1119,10 +1119,12 @@ class ScheduleService extends ChangeNotifier {
               }
             }
 
-            // Обновляем мега-плейлист в фоне, если нужно
-            // Но не блокируем текущее воспроизведение
-            if (_audioService.playing || _audioService.currentTrack != null) {
-              // Плеер играет - обновляем мега-плейлист в фоне без прерывания
+            // Не пересобираем мега-плейлист поверх работающего аудио сразу
+            // после восстановления сети: при смене серверного времени/списка
+            // этот reconcile может остановить текущий кешированный трек.
+            // Очередной плановый тик обновит его уже безопасно.
+            if (!(_audioService.playing || _audioService.currentTrack != null)) {
+              // Плеер не играет - можно безопасно обновить мега-плейлист
               // ВАЖНО: После обновления мега-плейлиста синхронизируем текущий индекс трека
               _updateMegaPlaylist()
                   .then((_) {
@@ -1258,7 +1260,15 @@ class ScheduleService extends ChangeNotifier {
       '[ScheduleService] Воспроизведение рекламы: $commercialName (${commercialTracks.length} треков)',
     );
 
+    Timer? uiTicker;
     try {
+      // AudioPlayerService не является ChangeNotifier, поэтому UI сам не
+      // узнаёт о переходе в рекламный блок. Публикуем состояние до и после
+      // воспроизведения, а во время длинного блока поддерживаем баннер.
+      notifyListeners();
+      uiTicker = Timer.periodic(const Duration(milliseconds: 250), (_) {
+        if (_audioService.isPlayingCommercial) notifyListeners();
+      });
       final played = await _audioService.playCommercials(commercialTracks, commercialName);
       if (played) {
         debugPrint('[ScheduleService] Реклама успешно воспроизведена');
@@ -1269,6 +1279,9 @@ class ScheduleService extends ChangeNotifier {
     } catch (e) {
       debugPrint('[ScheduleService] Ошибка воспроизведения рекламы: $e');
       return false;
+    } finally {
+      uiTicker?.cancel();
+      notifyListeners();
     }
   }
 
