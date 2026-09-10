@@ -596,10 +596,28 @@ class ScheduleService extends ChangeNotifier {
 
         // Если плеер играл — останавливаем немедленно, не ждём следующего тика
         if (_currentActivePlaylist != null) {
+          _currentActivePlaylist = null;
+          _audioService.updateActivePlaylists([]);
+
+          if (_audioService.isPlayingCommercial) {
+            // ВАЖНО: Реклама сейчас звучит — НЕ дёргаем stop()/clearAllTracks().
+            // clearAllTracks() стирает _currentShuffledTracks, из которого
+            // CommercialPlaybackManager.playCommercials() в finally-блоке
+            // резолвит трек для возврата к музыке после рекламы — при пустом
+            // списке возврат к музыке молча не происходит (зависание плеера,
+            // баги 61/62/63). Даём треку доиграть, onTrackCompleted сам
+            // остановит воспроизведение, когда обнаружит отсутствие активных
+            // плейлистов.
+            debugPrint(
+              '[ScheduleService] Active playlist gone during commercial — deferring stop until commercial/track completes',
+            );
+            notifyListeners();
+            return;
+          }
+
           debugPrint(
             '[ScheduleService] Active playlist gone — stopping playback immediately',
           );
-          _currentActivePlaylist = null;
           final isPlaying =
               _audioService.playing || _audioService.currentTrack != null;
           try {
@@ -610,7 +628,6 @@ class ScheduleService extends ChangeNotifier {
           } catch (_) {
             await _audioService.stop();
           }
-          _audioService.updateActivePlaylists([]);
           _audioService.clearAllTracks();
           notifyListeners();
         }
@@ -2700,13 +2717,17 @@ class ScheduleService extends ChangeNotifier {
           debugPrint(
             '[ScheduleService] Commercial is playing, will stop after commercial completes',
           );
-          // Не останавливаем сейчас - реклама доиграет до конца
-          // Остановка произойдет после завершения рекламы
+          // ВАЖНО: НЕ вызываем clearAllTracks() здесь — реклама ещё звучит,
+          // и после неё CommercialPlaybackManager резолвит трек для возврата
+          // к музыке из _currentShuffledTracks (см. playCommercials() finally).
+          // Если список уже пуст, возврат к музыке молча не происходит и
+          // плеер зависает (баги 61/62/63). Даём треку доиграть, onTrackCompleted
+          // сам остановит воспроизведение, когда обнаружит отсутствие активных
+          // плейлистов.
           _currentActivePlaylist = null;
           _megaPlaylistTracks.clear();
           _audioService.updateActivePlaylists([]);
-          // Очищаем мега-плейлист, чтобы следующий трек не начал играть
-          _audioService.clearAllTracks();
+          notifyListeners();
           return;
         }
 
@@ -3021,144 +3042,6 @@ class ScheduleService extends ChangeNotifier {
   // Обновление объединенного списка треков при изменении активных плейлистов (УДАЛЕНО - больше не используется)
   // Future<void> _refreshCombinedPlaylistIfNeeded() { ... } - УДАЛЕНО
 
-  // Переключение на плейлист с fade-in эффектом
-  Future<void> _switchToPlaylistWithFade(Playlist? playlist) async {
-    debugPrint(
-      '[ScheduleService] _switchToPlaylistWithFade called for: ${playlist?.name}',
-    );
-
-    // Переключение по расписанию
-
-    if (playlist != null) {
-      // Проверяем готовность плейлиста
-      await _checkPlaylistReadiness(playlist);
-
-      final isReady = isPlaylistReadyToPlay(playlist.id);
-      final downloadedCount = getPlaylistDownloadedCount(playlist.id);
-
-      debugPrint(
-        '[ScheduleService] Playlist readiness: $isReady, downloaded: $downloadedCount',
-      );
-
-      if (isReady) {
-        // Плейлист готов - устанавливаем и начинаем воспроизведение с fade-in
-        debugPrint(
-          '[ScheduleService] Playlist ready, setting in audio service with fade-in',
-        );
-        // ВАЖНО: Устанавливаем перемешанные треки перед setPlaylist
-        final shuffledTracks = _playlistShuffledTracks[playlist.id];
-        if (shuffledTracks != null && shuffledTracks.isNotEmpty) {
-          _audioService.setShuffledTracks(shuffledTracks);
-        }
-        await _audioService.setPlaylist(playlist, useExistingShuffle: true);
-
-        // ВАЖНО: Обновляем активный плейлист сразу после установки в аудиосервис
-        if (_currentActivePlaylist?.id != playlist.id) {
-          _currentActivePlaylist = playlist;
-          // Обновляем список активных плейлистов в AudioPlayerService
-          _audioService.updateActivePlaylists([playlist]);
-          debugPrint(
-            '[ScheduleService] Active playlist updated to: ${playlist.name}',
-          );
-          // Уведомляем UI об изменении активного плейлиста
-          notifyListeners();
-        }
-
-        // ВАЖНО: НЕ запускаем автоматическое воспроизведение при инициализации
-        // Пользователь должен сам нажать play
-        debugPrint(
-          '[ScheduleService] Playlist ready, but not starting playback automatically',
-        );
-      } else {
-        // Проверяем офлайн режим
-        final connectivityResult = await Connectivity().checkConnectivity();
-
-        if (connectivityResult.contains(ConnectivityResult.none)) {
-          // Офлайн режим - проверяем кеш
-
-          if (downloadedCount > 0) {
-            // Есть скачанные треки - устанавливаем плейлист и начинаем воспроизведение с fade-in
-            // ВАЖНО: Устанавливаем перемешанные треки перед setPlaylist
-            final shuffledTracks = _playlistShuffledTracks[playlist.id];
-            if (shuffledTracks != null && shuffledTracks.isNotEmpty) {
-              _audioService.setShuffledTracks(shuffledTracks);
-            }
-            await _audioService.setPlaylist(playlist, useExistingShuffle: true);
-
-            // ВАЖНО: Ждем установки трека перед уведомлением UI
-            int trackWaitAttempts = 0;
-            const maxTrackWaitAttempts = 30; // 3 секунды максимум
-            while (_audioService.currentTrack == null &&
-                trackWaitAttempts < maxTrackWaitAttempts) {
-              await Future.delayed(const Duration(milliseconds: 100));
-              trackWaitAttempts++;
-            }
-
-            // ВАЖНО: Уведомляем UI об изменении плейлиста и трека
-            notifyListeners();
-
-            // ВАЖНО: Обновляем активный плейлист сразу после установки в аудиосервис
-            if (_currentActivePlaylist?.id != playlist.id) {
-              _currentActivePlaylist = playlist;
-              // Обновляем список активных плейлистов в AudioPlayerService
-              _audioService.updateActivePlaylists([playlist]);
-              debugPrint(
-                '[ScheduleService] Active playlist updated to: ${playlist.name}',
-              );
-              // Уведомляем UI об изменении активного плейлиста
-              notifyListeners();
-            }
-
-            // ВАЖНО: НЕ запускаем автоматическое воспроизведение при инициализации
-            debugPrint(
-              '[ScheduleService] Offline playlist ready, but not starting playback automatically',
-            );
-          } else {
-            // Нет скачанных треков - показываем ошибку
-            _notificationController.add('no_cached_tracks');
-          }
-        } else {
-          // Есть интернет - начинаем прогрессивное скачивание
-          debugPrint('[ScheduleService] Starting progressive download');
-          await startProgressiveDownload(playlist);
-
-          // Если есть хотя бы один скачанный трек, начинаем воспроизведение с fade-in
-          if (downloadedCount > 0) {
-            debugPrint(
-              '[ScheduleService] Starting playback with available tracks and fade-in',
-            );
-            // ВАЖНО: Устанавливаем перемешанные треки перед setPlaylist
-            final shuffledTracks = _playlistShuffledTracks[playlist.id];
-            if (shuffledTracks != null && shuffledTracks.isNotEmpty) {
-              _audioService.setShuffledTracks(shuffledTracks);
-            }
-            await _audioService.setPlaylist(playlist, useExistingShuffle: true);
-
-            // ВАЖНО: Обновляем активный плейлист сразу после установки в аудиосервис
-            if (_currentActivePlaylist?.id != playlist.id) {
-              _currentActivePlaylist = playlist;
-              // Обновляем список активных плейлистов в AudioPlayerService
-              _audioService.updateActivePlaylists([playlist]);
-              debugPrint(
-                '[ScheduleService] Active playlist updated to: ${playlist.name}',
-              );
-              // Уведомляем UI об изменении активного плейлиста
-              notifyListeners();
-            }
-
-            // ВАЖНО: НЕ запускаем автоматическое воспроизведение при инициализации
-            debugPrint(
-              '[ScheduleService] Online playlist ready, but not starting playback automatically',
-            );
-          }
-        }
-      }
-    } else {
-      debugPrint('[ScheduleService] No playlist, pausing audio');
-      _audioService.pause();
-    }
-  }
-
   // Переключение на плейлист
   Future<void> _switchToPlaylist(Playlist? playlist) async {
     debugPrint(
@@ -3389,7 +3272,10 @@ class ScheduleService extends ChangeNotifier {
       }
     } else {
       debugPrint('[ScheduleService] No playlist, pausing audio');
-      _audioService.pause();
+      // Системная пауза (нет плейлиста для воспроизведения) — не помечаем
+      // как ручную паузу пользователя, иначе активация следующего плейлиста
+      // по расписанию не запустит автоплей (баги 59/65).
+      _audioService.pause(isUserAction: false);
     }
 
     notifyListeners();

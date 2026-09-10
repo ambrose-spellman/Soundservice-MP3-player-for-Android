@@ -2239,7 +2239,12 @@ class AudioPlayerService {
   }
 
   // Пауза
-  Future<void> pause() async {
+  // [isUserAction] — false для системных пауз (например, "нет активного
+  // плейлиста по расписанию"), которые не должны выглядеть как ручная пауза
+  // пользователя. Иначе _isPausedByUser застревает в true и следующая
+  // активация плейлиста по расписанию молча не запускает автоплей
+  // (баги 59/65 — "плейлист активировался, но встал на паузу").
+  Future<void> pause({bool isUserAction = true}) async {
     // ВАЖНО: Игнорируем вызовы pause во время грейс-периода после crossfade
     // Crossfade уже корректно переключил трек; ложный pause приводит к остановке воспроизведения
     if (_crossfadeJustCompleted || _audioPlayer.isCrossfading) {
@@ -2259,10 +2264,11 @@ class AudioPlayerService {
 
       await _audioPlayer.pause();
       _wasPlaying = false;
-      _isPausedByUser =
-          true; // Помечаем, что пользователь явно поставил на паузу
+      if (isUserAction) {
+        _isPausedByUser = true; // Помечаем, что пользователь явно поставил на паузу
+      }
       debugPrint(
-        '[AudioService] Playback paused by user (all fade effects cancelled)',
+        '[AudioService] Playback paused (isUserAction=$isUserAction, all fade effects cancelled)',
       );
     } catch (e) {
       debugPrint('[AudioService] Error pausing playback: $e');

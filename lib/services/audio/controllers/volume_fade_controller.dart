@@ -62,6 +62,7 @@ class VolumeFadeController {
       _state.isFadingOut = false;
       _fadeOutTimer?.cancel();
       _fadeOutTimer = null;
+      _restoreNormalVolume();
     }
   }
 
@@ -124,7 +125,19 @@ class VolumeFadeController {
       _state.isFadingIn = false;
       _fadeInTimer?.cancel();
       _fadeInTimer = null;
+      _restoreNormalVolume();
     }
+  }
+
+  /// Возвращает громкость к нормальному уровню при отмене fade на середине.
+  /// Без этого трек мог навсегда остаться на промежуточной громкости
+  /// fade-а (например тихим/беззвучным) до тех пор, пока пользователь
+  /// вручную не тронет ползунок громкости (баг 64 — трек без звука после
+  /// возврата из рекламы во время восстановления сети).
+  void _restoreNormalVolume() {
+    _state.audioPlayer.setVolume(_state.normalVolume).catchError((e) {
+      debugPrint('[AudioService] Error restoring volume after fade cancel: $e');
+    });
   }
 
   /// Плавный переход к определенной громкости
