@@ -237,7 +237,7 @@ class _NavigationPanelState extends State<NavigationPanel> {
                       ),
                       const SizedBox(width: 12),
                       const Text(
-                        'Sound Service',
+                        'Music Player',
                         style: TextStyle(
                           color: AppColors.textPrimary,
                           fontWeight: FontWeight.bold,

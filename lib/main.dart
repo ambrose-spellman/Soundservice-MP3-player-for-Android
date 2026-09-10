@@ -106,7 +106,7 @@ class MusicPlayerApp extends StatelessWidget {
         return AppProvider()..initialize();
       },
       child: MaterialApp(
-        title: 'Sound Service',
+        title: 'Music Player',
         theme: AppColors.darkTheme,
         home: const AppRouter(),
         debugShowCheckedModeBanner: false,

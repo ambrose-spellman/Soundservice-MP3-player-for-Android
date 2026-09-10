@@ -2,9 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import '../../theme/redesign_tokens.dart';
 
-/// Логотип "Sound Service": иконка-метка + wordmark. Ассеты экспортированы
-/// из Figma (node 1:1196, "Logo") в SVG — сохраняет прозрачный фон и
-/// чёткость на любом масштабе. Итоговый блок — 82x34.
+/// Логотип: иконка-метка (Figma node 1:1196, "Logo" — SVG-ассет, сохраняет
+/// прозрачный фон и чёткость на любом масштабе) + название "Music Player".
+///
+/// Название рендерится текстом, а не SVG-wordmark-ом: прежний
+/// logo_wordmark.svg — это буквы "SOUND SERVICE", сведённые в конкретные
+/// vector path-ы при экспорте из Figma, их нельзя просто "переименовать" без
+/// пересборки ассета в дизайн-инструменте.
 class SoundServiceLogo extends StatelessWidget {
   const SoundServiceLogo({super.key});
 
@@ -20,10 +24,16 @@ class SoundServiceLogo extends StatelessWidget {
           child: SvgPicture.asset('assets/icon/logo_sign.svg'),
         ),
         const SizedBox(width: RSpacing.sm),
-        SizedBox(
-          width: 55,
-          height: 23,
-          child: SvgPicture.asset('assets/icon/logo_wordmark.svg'),
+        const Text(
+          'Music Player',
+          style: TextStyle(
+            fontFamily: RText.fontFamily,
+            fontSize: 18,
+            fontWeight: FontWeight.w700,
+            color: Colors.white,
+            height: 1.0,
+            decoration: TextDecoration.none,
+          ),
         ),
       ],
     );

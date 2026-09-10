@@ -53,7 +53,7 @@ class PlayerScreen extends StatelessWidget {
                 ),
               ),
               title: const Text(
-                'Sound Service',
+                'Music Player',
                 style: TextStyle(
                   color: AppColors.textPrimary,
                   fontSize: 18,
@@ -121,7 +121,7 @@ class PlayerScreen extends StatelessWidget {
                 ),
               ),
               title: const Text(
-                'Sound Service',
+                'Music Player',
                 style: TextStyle(
                   color: AppColors.textPrimary,
                   fontSize: 18,
@@ -194,7 +194,7 @@ class PlayerScreen extends StatelessWidget {
                           ),
                         ),
                   title: const Text(
-                    'Sound Service',
+                    'Music Player',
                     style: TextStyle(
                       color: AppColors.textPrimary,
                       fontSize: 18,

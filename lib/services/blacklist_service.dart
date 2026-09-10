@@ -18,3 +18,13 @@ class BlacklistNotEnoughTracksException implements Exception {
   @override
   String toString() => message;
 }
+
+// Исключение для попытки добавить в черный список без интернета
+class BlacklistOfflineException implements Exception {
+  final String message;
+
+  BlacklistOfflineException(this.message);
+
+  @override
+  String toString() => message;
+}

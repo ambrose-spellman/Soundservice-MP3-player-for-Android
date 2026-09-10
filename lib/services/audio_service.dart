@@ -2976,8 +2976,27 @@ class AudioPlayerService {
         '[AudioService] Not enough tracks in mega playlist: $megaPlaylistTracksCount (minimum: >$minTracksRequired)',
       );
       throw BlacklistNotEnoughTracksException(
-        'Недостаточно треков в кеше: для добавления в черный список необходимо больше $minTracksRequired скачанных треков. Сейчас доступно $megaPlaylistTracksCount.',
+        'Недостаточно треков. Скачайте ещё, нужно минимум $minTracksRequired.',
       );
+    }
+
+    // ВАЖНО: Бан отправляется на сервер, поэтому без интернета операция
+    // всегда провалится. Проверяем связь до самого запроса и показываем
+    // понятную причину, а не сырой текст сетевого исключения/таймаута.
+    // Если сама проверка не смогла отработать (плагин недоступен) — не
+    // блокируем операцию из-за этого, даём реальному сетевому запросу
+    // ниже решить (и упасть со своей ошибкой при таймауте).
+    try {
+      final connectivity = await Connectivity().checkConnectivity();
+      if (connectivity.contains(ConnectivityResult.none)) {
+        throw BlacklistOfflineException(
+          'Для работы чёрного списка требуется интернет',
+        );
+      }
+    } on BlacklistOfflineException {
+      rethrow;
+    } catch (e) {
+      debugPrint('[AudioService] Connectivity check failed, proceeding anyway: $e');
     }
 
     // Сохраняем текущий трек ДО установки флага, чтобы избежать race condition
@@ -3124,8 +3143,21 @@ class AudioPlayerService {
     }
     if (megaPlaylistTracksCount <= minTracksRequired) {
       throw BlacklistNotEnoughTracksException(
-        'Недостаточно треков в кеше: для добавления в черный список необходимо больше $minTracksRequired скачанных треков. Сейчас доступно $megaPlaylistTracksCount.',
+        'Недостаточно треков. Скачайте ещё, нужно минимум $minTracksRequired.',
       );
+    }
+
+    try {
+      final connectivity = await Connectivity().checkConnectivity();
+      if (connectivity.contains(ConnectivityResult.none)) {
+        throw BlacklistOfflineException(
+          'Для работы чёрного списка требуется интернет',
+        );
+      }
+    } on BlacklistOfflineException {
+      rethrow;
+    } catch (e) {
+      debugPrint('[AudioService] Connectivity check failed, proceeding anyway: $e');
     }
 
     _isAddingToBlacklist = true;
@@ -3471,7 +3503,7 @@ class AudioPlayerService {
   void _updateAndroidForegroundService(bool isPlaying) {
     if (isPlaying && !_foregroundServiceRunning) {
       _foregroundServiceRunning = true;
-      final title = currentTrack?.title ?? 'SoundService';
+      final title = currentTrack?.title ?? 'Music Player';
       _androidChannel.invokeMethod('startForeground', {'title': title}).catchError((e) {
         debugPrint('[AudioService] startForeground error: $e');
         _foregroundServiceRunning = false;

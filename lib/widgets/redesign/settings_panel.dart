@@ -391,7 +391,7 @@ class _VersionRow extends StatelessWidget {
       height: 48,
       child: Center(
         child: Text(
-          'Sound Service · v${provider.appVersion}',
+          'Music Player · v${provider.appVersion}',
           style: RText.timeLabel,
         ),
       ),

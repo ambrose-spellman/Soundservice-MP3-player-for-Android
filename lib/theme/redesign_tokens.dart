@@ -245,6 +245,10 @@ class RText {
     fontSize: 14,
     fontWeight: FontWeight.w500,
     color: RColors.textSecondary,
+    // Figma: line-height 100% — без явного height Flutter берёт увеличенный
+    // built-in line-height шрифта (Manrope), из-за чего текст визуально
+    // выглядит мельче/просторнее, чем в макете (баг 67).
+    height: 1.0,
     decoration: TextDecoration.none,
   );
 

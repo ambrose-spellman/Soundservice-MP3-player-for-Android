@@ -3,7 +3,8 @@ import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import '../services/schedule_service.dart' hide debugPrint;
-import '../services/blacklist_service.dart' show BlacklistNotEnoughTracksException;
+import '../services/blacklist_service.dart'
+    show BlacklistNotEnoughTracksException, BlacklistOfflineException;
 import '../services/cache_service.dart' hide debugPrint;
 import '../services/commercial_service.dart';
 import '../services/update_service.dart';
@@ -2079,7 +2080,7 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       final desktop = '${Platform.environment['USERPROFILE']}\\Desktop';
       final script = '''
 \$WScriptShell = New-Object -ComObject WScript.Shell
-\$Shortcut = \$WScriptShell.CreateShortcut("$desktop\\Sound Service.lnk")
+\$Shortcut = \$WScriptShell.CreateShortcut("$desktop\\Music Player.lnk")
 \$Shortcut.TargetPath = "$exePath"
 \$Shortcut.Save()
 ''';
@@ -2208,6 +2209,11 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       debugPrint('[AppProvider] Not enough tracks for blacklist: ${e.message}');
       notifyListeners();
       return false; // Не удалось добавить из-за недостатка треков
+    } on BlacklistOfflineException catch (e) {
+      _blacklistError = e.message;
+      debugPrint('[AppProvider] Offline, cannot add to blacklist: ${e.message}');
+      notifyListeners();
+      return false;
     } catch (e) {
       _blacklistError = 'Ошибка при добавлении трека в черный список';
       debugPrint('[AppProvider] Error adding track to blacklist: $e');
@@ -2243,6 +2249,10 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     } on BlacklistNotEnoughTracksException catch (e) {
       _blacklistError = e.message;
       debugPrint('[AppProvider] Not enough tracks for blacklist: ${e.message}');
+      return false;
+    } on BlacklistOfflineException catch (e) {
+      _blacklistError = e.message;
+      debugPrint('[AppProvider] Offline, cannot add to blacklist: ${e.message}');
       return false;
     } catch (e) {
       _blacklistError = 'Ошибка при добавлении трека в черный список';

@@ -498,65 +498,6 @@ class CacheService {
     return null;
   }
 
-  /// Скачивает обложку по url, если её нет локально, и возвращает путь к файлу
-  /// ОБНОВЛЕНО: Использует новую структуру кеша, но сохраняет совместимость
-  Future<String?> downloadAndCacheCover(String url, int trackId) async {
-    try {
-      // Сначала проверяем новую структуру кеша
-      final cachedTrack = await loadCachedTrack(trackId);
-      if (cachedTrack != null && await cachedTrack.hasCover()) {
-        debugPrint(
-          '[CacheService] Обложка уже существует в новой структуре: ${cachedTrack.coverPath}',
-        );
-        return cachedTrack.coverPath;
-      }
-
-      // Создаем новую структуру кеша
-      final dir = await getAppCacheDirectory();
-      final trackDir = join(dir.path, 'track_cache', '$trackId');
-      final trackDirFile = Directory(trackDir);
-      await trackDirFile.create(recursive: true);
-
-      final coverPath = join(trackDir, 'cover.jpg');
-      final coverFile = File(coverPath);
-
-      if (await coverFile.exists()) {
-        debugPrint('[CacheService] Обложка уже существует: $coverPath');
-        return coverPath;
-      }
-
-      debugPrint('[CacheService] Скачиваем обложку: $url -> $coverPath');
-
-      // Скачиваем файл
-      final dio = Dio();
-      await dio.download(url, coverPath, cancelToken: _downloadCancelToken);
-
-      // Обновляем метаданные трека
-      if (cachedTrack != null) {
-        final updatedTrack = CachedTrack(
-          id: cachedTrack.id,
-          title: cachedTrack.title,
-          artist: cachedTrack.artist,
-          url: cachedTrack.url,
-          coverUrl: cachedTrack.coverUrl,
-          duration: cachedTrack.duration,
-          audioPath: cachedTrack.audioPath,
-          coverPath: coverPath,
-          cachedAt: cachedTrack.cachedAt,
-        );
-
-        final metadataPath = join(trackDir, 'metadata.json');
-        await updatedTrack.saveMetadata(metadataPath);
-      }
-
-      debugPrint('[CacheService] Обложка успешно скачана: $coverPath');
-      return coverPath;
-    } catch (e) {
-      debugPrint('[CacheService] Ошибка скачивания обложки: $e');
-      return null;
-    }
-  }
-
   /// Скачивает трек с обложкой в единую папку
   Future<CachedTrack?> downloadAndCacheTrackWithCover({
     required int trackId,
@@ -701,14 +642,59 @@ class CacheService {
       var coverWasNewlyDownloaded = false;
       if (coverUrl != null && coverPath != null) {
         final coverFile = File(coverPath);
-        if (!await coverFile.exists()) {
-          debugPrint('[CacheService] Скачиваем обложку для трека $trackId');
-          final dio = Dio();
-          await dio.download(coverUrl, coverPath, cancelToken: _downloadCancelToken);
-          debugPrint('[CacheService] Обложка скачана: $coverPath');
-          coverWasNewlyDownloaded = true;
+        if (await coverFile.exists() && await coverFile.length() > 0) {
+          finalCoverPath = coverPath;
+        } else {
+          // ВАЖНО: Раньше обложка качалась сразу в финальный путь без
+          // валидации — при обрыве соединения на диске оставался битый/пустой
+          // файл, а coverFile.exists() считал его валидным навсегда. Трек
+          // корректно проигрывался, но обложка не открывалась в UI (баг 66 —
+          // "обложки не прогружаются, хотя есть"). Как и с аудио выше, качаем
+          // во временный файл и переименовываем только после проверки размера.
+          //
+          // Ошибка скачивания обложки не должна ронять кеширование трека
+          // целиком: обложка необязательна для воспроизведения, UI и так
+          // умеет откатываться на coverUrl (сетевая загрузка) или заглушку.
+          final tempCoverPath = '$coverPath.tmp';
+          final tempCoverFile = File(tempCoverPath);
+          try {
+            if (await tempCoverFile.exists()) await tempCoverFile.delete();
+            if (await coverFile.exists()) await coverFile.delete();
+
+            debugPrint('[CacheService] Скачиваем обложку для трека $trackId');
+            final dio = Dio();
+            int? coverExpectedSize;
+            await dio.download(
+              coverUrl,
+              tempCoverPath,
+              cancelToken: _downloadCancelToken,
+              onReceiveProgress: (received, total) {
+                if (total != -1) coverExpectedSize = total;
+              },
+            );
+
+            final size = await tempCoverFile.length();
+            final sizeOk = size > 0 &&
+                (coverExpectedSize == null || size == coverExpectedSize);
+            if (!sizeOk) {
+              throw Exception(
+                'Обложка скачалась не полностью: $size из ${coverExpectedSize ?? "?"} байт',
+              );
+            }
+
+            await tempCoverFile.rename(coverPath);
+            finalCoverPath = coverPath;
+            coverWasNewlyDownloaded = true;
+            debugPrint('[CacheService] Обложка скачана и проверена: $coverPath ($size байт)');
+          } catch (e) {
+            debugPrint(
+              '[CacheService] Не удалось скачать обложку для трека $trackId: $e',
+            );
+            try {
+              if (await tempCoverFile.exists()) await tempCoverFile.delete();
+            } catch (_) {}
+          }
         }
-        finalCoverPath = coverPath;
       }
 
       // Создаём объект кешированного трека с ожидаемым размером

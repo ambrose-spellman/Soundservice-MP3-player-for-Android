@@ -643,7 +643,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             ),
                           ),
                           Text(
-                            'Sound Service v${provider.appVersion}',
+                            'Music Player v${provider.appVersion}',
                             style: const TextStyle(
                               color: AppColors.textSecondary,
                               fontSize: 14,
