@@ -169,6 +169,12 @@ class TrackSourceResolver {
       '[AudioService] Updating local paths for playlist: ${_state.currentPlaylist!.name}',
     );
 
+    // ВАЖНО: Раньше здесь был debugPrint с полным путём на КАЖДЫЙ найденный
+    // трек — для мега-плейлиста в сотни скачанных треков это давало сотни
+    // строк вида "Using cached local path: C:\...\track_cache\<id>\audio.mp3"
+    // на каждый вызов setPlaylist(), забивая лог-файл (упирался в дневной
+    // лимит размера за десятки минут — см. log_service.dart). Итоговая
+    // сводная строка ниже даёт тот же диагностический сигнал без спама.
     int foundFiles = 0;
     for (final track in _state.currentPlaylist!.tracks) {
       if (_state.localPathsCache.containsKey(track.id)) {
@@ -176,7 +182,6 @@ class TrackSourceResolver {
         final file = File(cachedPath);
         if (await file.exists()) {
           foundFiles++;
-          debugPrint('[AudioService] Using cached local path: $cachedPath');
           continue;
         } else {
           _state.localPathsCache.remove(track.id);
@@ -188,9 +193,6 @@ class TrackSourceResolver {
         if (await file.exists()) {
           _state.localPathsCache[track.id] = track.localPath!;
           foundFiles++;
-          debugPrint(
-            '[AudioService] Using existing local path: ${track.localPath}',
-          );
           continue;
         }
       }
@@ -201,9 +203,6 @@ class TrackSourceResolver {
         if (await file.exists()) {
           _state.localPathsCache[track.id] = localPath;
           foundFiles++;
-          debugPrint(
-            '[AudioService] Found local path via CacheService: $localPath',
-          );
         }
       }
     }
@@ -223,16 +222,14 @@ class TrackSourceResolver {
     final downloadedTracks = <Track>[];
     final missingTracks = <Track>[];
 
+    // ВАЖНО: Как и в updateLocalPaths() выше, лог на каждый трек (а не
+    // итоговая сводка) для мега-плейлиста в сотни треков забивал лог-файл.
     for (final track in originalTracks) {
       final isCached = await _state.cacheService!.isTrackCached(track.id);
       if (isCached) {
         downloadedTracks.add(track);
-        debugPrint('[AudioService] Трек "${track.title}" скачан');
       } else {
         missingTracks.add(track);
-        debugPrint(
-          '[AudioService] Трек "${track.title}" недоскачен, добавляем в фоновую докачку',
-        );
       }
     }
 

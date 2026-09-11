@@ -465,9 +465,6 @@ class CommercialService extends ChangeNotifier {
 
             if (await file.exists()) {
               updatedTracks.add(track.copyWith(localPath: localPath));
-              debugPrint(
-                '[CommercialService] Found local file for commercial track ${track.id}',
-              );
             } else {
               updatedTracks.add(track.copyWith(localPath: null));
             }
