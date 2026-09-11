@@ -81,10 +81,6 @@ class AudioServiceState {
   int? pendingTrackId;
   bool isHistoryNavigation = false;
 
-  // ── Playlist switching ──
-  int tracksPlayedFromCurrentPlaylist = 0;
-  int maxTracksPerPlaylist = 0;
-
   // ── Crossfade ──
   bool autoCrossfadeTriggered = false;
   bool crossfadeJustCompleted = false;
@@ -93,12 +89,6 @@ class AudioServiceState {
   bool nextTrackPreloaded = false;
   // Флаг: запущена фоновая загрузка следующего трека в кеш (для URL-треков)
   bool nextTrackDownloading = false;
-
-  // ── Playlist preparation ──
-  bool isPreparingNextPlaylist = false;
-  Playlist? preparedNextPlaylist;
-  List<Track>? preparedShuffledTracks;
-  Timer? preparationTimer;
 
   // ── Refresh timer ──
   Timer? refreshTracksTimer;
@@ -121,7 +111,6 @@ class AudioServiceState {
   Function()? onPlaylistChanged;
   Function()? onPlaylistReady;
   Function()? onCheckActivePlaylists;
-  Function()? onSwitchToNextPlaylist;
   Function(int playlistId)? onGetOriginalPlaylist;
   Function(int trackId)? onRemoveTrackFromMegaPlaylist;
   // ScheduleService поддерживает дебаунсированное (2с) состояние сети,

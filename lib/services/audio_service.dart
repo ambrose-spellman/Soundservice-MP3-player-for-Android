@@ -20,7 +20,6 @@ import 'audio/controllers/volume_fade_controller.dart';
 import 'audio/controllers/track_source_resolver.dart';
 import 'audio/controllers/history_manager.dart';
 import 'audio/controllers/commercial_playback_manager.dart';
-import 'audio/controllers/playlist_preparation_manager.dart';
 
 class AudioPlayerService {
   /// Тот же класс бага, что и ScheduleService.shouldSkipPlaylistRefresh() /
@@ -48,7 +47,6 @@ class AudioPlayerService {
   late final TrackSourceResolver _trackResolver;
   late final PlaybackHistoryManager _historyManager;
   late final CommercialPlaybackManager _commercialManager;
-  late final PlaylistPreparationManager _playlistPrep;
 
   // Expose state for controllers (package-private)
   AudioServiceState get state => _state;
@@ -60,14 +58,6 @@ class AudioPlayerService {
   Map<int, Track> get _historyTrackSnapshots => _state.historyTrackSnapshots;
   int? get _historyPosition => _state.historyPosition;
   set _historyPosition(int? v) => _state.historyPosition = v;
-
-  // Playlist preparation (→ PlaylistPreparationManager) — delegates to state
-  Playlist? get _preparedNextPlaylist => _state.preparedNextPlaylist;
-  set _preparedNextPlaylist(Playlist? v) => _state.preparedNextPlaylist = v;
-  List<Track>? get _preparedShuffledTracks => _state.preparedShuffledTracks;
-  set _preparedShuffledTracks(List<Track>? v) => _state.preparedShuffledTracks = v;
-  Timer? get _preparationTimer => _state.preparationTimer;
-  set _preparationTimer(Timer? v) => _state.preparationTimer = v;
 
   // ── State delegates: core audio ──
   SoLoudCrossfadeController get _audioPlayer => _state.audioPlayer;
@@ -104,8 +94,6 @@ class AudioPlayerService {
   set _savedMusicVolume(double? v) => _state.savedMusicVolume = v;
 
   // ── State delegates: guards ──
-  bool get _isPreparingNextPlaylist => _state.isPreparingNextPlaylist;
-  set _isPreparingNextPlaylist(bool v) => _state.isPreparingNextPlaylist = v;
   bool get _isAddingToBlacklist => _state.isAddingToBlacklist;
   set _isAddingToBlacklist(bool v) => _state.isAddingToBlacklist = v;
   bool get _isRefiltering => _state.isRefiltering;
@@ -160,8 +148,6 @@ class AudioPlayerService {
   set onPlaylistReady(Function()? v) => _state.onPlaylistReady = v;
   Function()? get onCheckActivePlaylists => _state.onCheckActivePlaylists;
   set onCheckActivePlaylists(Function()? v) => _state.onCheckActivePlaylists = v;
-  Function()? get onSwitchToNextPlaylist => _state.onSwitchToNextPlaylist;
-  set onSwitchToNextPlaylist(Function()? v) => _state.onSwitchToNextPlaylist = v;
   Function(int)? get onGetOriginalPlaylist => _state.onGetOriginalPlaylist;
   set onGetOriginalPlaylist(Function(int)? v) => _state.onGetOriginalPlaylist = v;
   Function(int)? get onRemoveTrackFromMegaPlaylist => _state.onRemoveTrackFromMegaPlaylist;
@@ -194,28 +180,6 @@ class AudioPlayerService {
   Future<String?> _ensureTrackLocalFile(Track track) =>
       _trackResolver.ensureTrackLocalFile(track);
 
-  void _startPlaylistPreparation() =>
-      _playlistPrep.startPlaylistPreparation();
-
-  void setPreparedPlaylist(Playlist playlist, List<Track> shuffledTracks) =>
-      _playlistPrep.setPreparedPlaylist(playlist, shuffledTracks);
-
-  Future<void> _switchToPreparedPlaylist([bool wasPlaying = true]) =>
-      _playlistPrep.switchToPreparedPlaylist(wasPlaying);
-
-  void _checkForPlaylistPreparation(Duration position) =>
-      _playlistPrep.checkForPlaylistPreparation(position);
-
-  // Генерация случайного количества треков для воспроизведения из плейлиста (1-5)
-  void _generateRandomTrackCount() {
-    final random = Random();
-    _maxTracksPerPlaylist = random.nextInt(5) + 1; // От 1 до 5 треков
-    _tracksPlayedFromCurrentPlaylist = 0; // Сбрасываем счетчик
-    debugPrint(
-      '[AudioService] 🎲 RANDOM TRACK COUNT: Will play $_maxTracksPerPlaylist tracks from current playlist',
-    );
-  }
-
   void _logCurrentState() {
     final track = (_currentShuffledTracks.isNotEmpty && _currentTrackIndex < _currentShuffledTracks.length)
         ? _currentShuffledTracks[_currentTrackIndex]
@@ -234,10 +198,6 @@ class AudioPlayerService {
   set _pendingTrackId(int? v) => _state.pendingTrackId = v;
   bool get _isHistoryNavigation => _state.isHistoryNavigation;
   set _isHistoryNavigation(bool v) => _state.isHistoryNavigation = v;
-  int get _tracksPlayedFromCurrentPlaylist => _state.tracksPlayedFromCurrentPlaylist;
-  set _tracksPlayedFromCurrentPlaylist(int v) => _state.tracksPlayedFromCurrentPlaylist = v;
-  int get _maxTracksPerPlaylist => _state.maxTracksPerPlaylist;
-  set _maxTracksPerPlaylist(int v) => _state.maxTracksPerPlaylist = v;
   bool get _wasPlaying => _state.wasPlaying;
   set _wasPlaying(bool v) => _state.wasPlaying = v;
   bool get _isPausedByUser => _state.isPausedByUser;
@@ -384,13 +344,6 @@ class AudioPlayerService {
     _trackResolver = TrackSourceResolver(_state);
     _historyManager = PlaybackHistoryManager(_state, _trackResolver);
     _commercialManager = CommercialPlaybackManager(_state, _trackResolver, _volumeFade);
-    _playlistPrep = PlaylistPreparationManager(
-      _state,
-      setCurrentTrack: _setCurrentTrack,
-      play: (quickMode) => play(quickMode),
-      generateRandomTrackCount: _generateRandomTrackCount,
-      finishPreviousNavigation: _finishPreviousNavigation,
-    );
 
     // Добавляем слушатель для автоматического переключения при завершении трека
     _audioPlayer.playerStateStream.listen((playerState) async {
@@ -551,8 +504,6 @@ class AudioPlayerService {
     // ВАЖНО: Добавляем слушатель позиции для отслеживания завершения трека
     // Это особенно важно в офлайне, где playerStateStream может не срабатывать
     _audioPlayer.positionStream.listen((position) async {
-      _checkForPlaylistPreparation(position);
-
       Duration? duration = _audioPlayer.duration;
       Track? currentTrackMetadata;
       if (_currentTrackIndex >= 0 &&
@@ -1013,12 +964,6 @@ class AudioPlayerService {
     // Сбрасываем флаги уведомления
     _shouldNotifyTrackStarted = false;
     _pendingTrackId = null;
-
-    // Генерируем случайное количество треков для воспроизведения из этого плейлиста
-    debugPrint(
-      '[AudioService] 🎲 Generating random track count for playlist: ${playlist.name}',
-    );
-    _generateRandomTrackCount();
 
     // Уведомляем UI об изменении состояния рекламы
     onTrackChanged?.call();
@@ -1732,7 +1677,6 @@ class AudioPlayerService {
       // Коммитим переход в очереди и зеркалим (раньше: _currentTrackIndex = nextIndex).
       await onRequestNextTrack?.call();
       _setMirrorFromQueue(nextTrack);
-      _tracksPlayedFromCurrentPlaylist++;
 
       // UI уведомления
       _shouldNotifyTrackStarted = true;
@@ -3373,9 +3317,6 @@ class AudioPlayerService {
       _isPausedByUser = false;
     }
   }
-
-  // Геттер для проверки состояния предварительной подготовки
-  bool get isPreparingNextPlaylist => _isPreparingNextPlaylist;
 
   /// Восстановление после тихого зависания: playing=false, пользователь не паузил.
   /// Пробует простой play(), при неудаче — полный reinit через recoverAfterSystemResume.

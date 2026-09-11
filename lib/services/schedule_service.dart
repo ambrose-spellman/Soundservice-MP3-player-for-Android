@@ -288,143 +288,11 @@ class ScheduleService extends ChangeNotifier {
     return null;
   }
 
-  /// Переключение на следующий активный плейлист (упрощенная версия)
-  Future<void> _switchToNextActivePlaylist() async {
-    // ВАЖНО: Проверяем авторизацию и состояние плеера
-    if (_authCode == null) {
-      debugPrint('[ScheduleService] No auth code, skipping playlist switch');
-      return;
-    }
-
-    if (_isDisposed) {
-      debugPrint(
-        '[ScheduleService] Service disposed, skipping playlist switch',
-      );
-      return;
-    }
-
-    final now = getNowSynced();
-    final activePlaylists = getAllActivePlaylists(now);
-
-    if (activePlaylists.isEmpty) {
-      debugPrint('[ScheduleService] No active playlists, stopping playback');
-      _audioService.stop();
-      _currentActivePlaylist = null;
-      notifyListeners();
-      return;
-    }
-
-    // Если только один активный плейлист, остаемся с ним
-    if (activePlaylists.length == 1) {
-      debugPrint(
-        '[ScheduleService] Only one active playlist, staying with current',
-      );
-      return;
-    }
-
-    // Находим следующий плейлист после текущего
-    Playlist? nextPlaylist;
-    if (_currentActivePlaylist != null) {
-      final currentIndex = activePlaylists.indexWhere(
-        (p) => p.id == _currentActivePlaylist!.id,
-      );
-
-      if (currentIndex != -1) {
-        // Переключаемся на следующий плейлист в списке
-        final nextIndex = (currentIndex + 1) % activePlaylists.length;
-        nextPlaylist = activePlaylists[nextIndex];
-        debugPrint(
-          '[ScheduleService] Switching from ${_currentActivePlaylist!.name} to ${nextPlaylist.name}',
-        );
-      } else {
-        // Текущий плейлист не найден в активных, берем первый
-        nextPlaylist = activePlaylists.first;
-        debugPrint(
-          '[ScheduleService] Current playlist not found in active, switching to ${nextPlaylist.name}',
-        );
-      }
-    } else {
-      // Нет текущего плейлиста, берем первый
-      nextPlaylist = activePlaylists.first;
-      debugPrint(
-        '[ScheduleService] No current playlist, switching to ${nextPlaylist.name}',
-      );
-    }
-
-    // Переключаемся на следующий плейлист (обычное переключение без fade)
-    debugPrint(
-      '[ScheduleService] 🔄 SWITCHING PLAYLIST: ${_currentActivePlaylist?.name ?? "None"} → ${nextPlaylist.name}',
-    );
-    await _switchToPlaylist(nextPlaylist);
-    debugPrint(
-      '[ScheduleService] ✅ Successfully switched to playlist: ${nextPlaylist.name}',
-    );
-  }
-
   /// Запуск таймера расписания (событийный подход)
   void _startScheduleTimer() {
     _scheduleTimer?.cancel();
 
     debugPrint('[ScheduleService] Event-based schedule timer started');
-  }
-
-  /// Предварительная подготовка следующего плейлиста для плавного переключения
-  Future<void> _prepareNextPlaylist() async {
-    if (_isDisposed || _authCode == null) {
-      debugPrint(
-        '[ScheduleService] Service disposed or no auth, skipping preparation',
-      );
-      return;
-    }
-
-    debugPrint(
-      '[ScheduleService] 🚀 PREPARING NEXT PLAYLIST for smooth switch...',
-    );
-
-    // Получаем все активные плейлисты
-    final now = getNowSynced();
-    final activePlaylists = getAllActivePlaylists(now);
-
-    if (activePlaylists.isEmpty) {
-      debugPrint('[ScheduleService] No active playlists for preparation');
-      return;
-    }
-
-    // Находим следующий плейлист
-    Playlist? nextPlaylist;
-    if (_currentActivePlaylist != null) {
-      final currentIndex = activePlaylists.indexWhere(
-        (p) => p.id == _currentActivePlaylist!.id,
-      );
-      if (currentIndex != -1 && currentIndex < activePlaylists.length - 1) {
-        nextPlaylist = activePlaylists[currentIndex + 1];
-      } else {
-        nextPlaylist = activePlaylists.first;
-      }
-    } else {
-      nextPlaylist = activePlaylists.first;
-    }
-
-    // nextPlaylist не может быть null, так как activePlaylists.first всегда возвращает значение
-    debugPrint('[ScheduleService] Preparing playlist: ${nextPlaylist.name}');
-
-    // Проверяем готовность плейлиста
-    await _updatePlaylistDownloadProgress(nextPlaylist.id);
-    final downloadedCount = _playlistDownloadedCount[nextPlaylist.id] ?? 0;
-
-    if (downloadedCount >= 2) {
-      // Плейлист готов - подготавливаем перемешанные треки
-      final shuffledTracks = _playlistShuffledTracks[nextPlaylist.id];
-      if (shuffledTracks != null && shuffledTracks.isNotEmpty) {
-        // Устанавливаем подготовленный плейлист в AudioService
-        _audioService.setPreparedPlaylist(nextPlaylist, shuffledTracks);
-        debugPrint(
-          '[ScheduleService] ✅ Playlist prepared successfully: ${nextPlaylist.name}',
-        );
-      } else {
-      }
-    } else {
-    }
   }
 
   // Проверка готовности плейлиста к воспроизведению (минимум 2 трека)
@@ -1022,25 +890,6 @@ class ScheduleService extends ChangeNotifier {
       }
 
       notifyListeners();
-    };
-
-    // Подключаем callback для переключения на следующий плейлист
-    _audioService.onSwitchToNextPlaylist = () async {
-      debugPrint('[ScheduleService] ===== SWITCHING TO NEXT PLAYLIST =====');
-      debugPrint(
-        '[ScheduleService] Current active playlist: ${_currentActivePlaylist?.name ?? "None"}',
-      );
-
-      // ВАЖНО: Добавляем небольшую задержку для стабильности переключения
-      await Future.delayed(const Duration(milliseconds: 100));
-
-      // Если это предварительная подготовка, вызываем подготовку
-      if (_audioService.isPreparingNextPlaylist) {
-        await _prepareNextPlaylist();
-      } else {
-        // Обычное переключение
-        await _switchToNextActivePlaylist();
-      }
     };
 
     // Подключаем callback для удаления трека из мега-плейлиста
