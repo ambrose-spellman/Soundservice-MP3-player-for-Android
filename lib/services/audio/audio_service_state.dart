@@ -124,6 +124,14 @@ class AudioServiceState {
   Function()? onSwitchToNextPlaylist;
   Function(int playlistId)? onGetOriginalPlaylist;
   Function(int trackId)? onRemoveTrackFromMegaPlaylist;
+  // ScheduleService поддерживает дебаунсированное (2с) состояние сети,
+  // специально сглаживающее флап интернета при восстановлении соединения —
+  // см. _connectivitySubscription/_isOnline в schedule_service.dart. Когда
+  // задан, оффлайн-проверки чёрного списка используют это состояние вместо
+  // сырого Connectivity().checkConnectivity(), который может на секунду
+  // отдать false-negative прямо в момент флапа (баг 79 — "интернет уже
+  // восстановился, а кнопка ЧС всё ещё говорит, что его нет").
+  bool Function()? getIsOnline;
 
   // ── Queue-driven selection (migration branch) ──
   // Когда заданы, AudioService спрашивает «какой трек дальше/назад» у очереди

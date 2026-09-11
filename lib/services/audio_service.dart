@@ -166,6 +166,8 @@ class AudioPlayerService {
   set onGetOriginalPlaylist(Function(int)? v) => _state.onGetOriginalPlaylist = v;
   Function(int)? get onRemoveTrackFromMegaPlaylist => _state.onRemoveTrackFromMegaPlaylist;
   set onRemoveTrackFromMegaPlaylist(Function(int)? v) => _state.onRemoveTrackFromMegaPlaylist = v;
+  bool Function()? get getIsOnline => _state.getIsOnline;
+  set getIsOnline(bool Function()? v) => _state.getIsOnline = v;
 
   // ── Queue-driven selection (migration branch) ──
   Future<Track?> Function()? get onRequestNextTrack => _state.onRequestNextTrack;
@@ -1514,6 +1516,34 @@ class AudioPlayerService {
   Future<bool> _isOnline() async {
     final connectivity = await Connectivity().checkConnectivity();
     return !connectivity.contains(ConnectivityResult.none);
+  }
+
+  /// Бросает [BlacklistOfflineException], если устройство офлайн.
+  ///
+  /// ВАЖНО: Предпочитаем [getIsOnline] — дебаунсированное (2с) состояние
+  /// сети из ScheduleService, которое специально сглаживает флап интернета
+  /// при восстановлении соединения. Сырой Connectivity().checkConnectivity()
+  /// (fallback, если колбэк не подключён — например в тестах) может на
+  /// секунду отдать false-negative прямо в момент флапа, из-за чего кнопка
+  /// чёрного списка говорила "нет интернета", хотя соединение уже
+  /// восстановилось (баг 79). Ошибка самой проверки не блокирует операцию —
+  /// решить это должен реальный сетевой запрос ниже (и упасть со своей
+  /// ошибкой при таймауте).
+  Future<void> _throwIfOfflineForBlacklist() async {
+    try {
+      final online = getIsOnline != null
+          ? getIsOnline!()
+          : await _isOnline();
+      if (!online) {
+        throw BlacklistOfflineException(
+          'Для работы чёрного списка требуется интернет',
+        );
+      }
+    } on BlacklistOfflineException {
+      rethrow;
+    } catch (e) {
+      debugPrint('[AudioService] Connectivity check failed, proceeding anyway: $e');
+    }
   }
 
   // Перемешивание треков
@@ -2980,24 +3010,7 @@ class AudioPlayerService {
       );
     }
 
-    // ВАЖНО: Бан отправляется на сервер, поэтому без интернета операция
-    // всегда провалится. Проверяем связь до самого запроса и показываем
-    // понятную причину, а не сырой текст сетевого исключения/таймаута.
-    // Если сама проверка не смогла отработать (плагин недоступен) — не
-    // блокируем операцию из-за этого, даём реальному сетевому запросу
-    // ниже решить (и упасть со своей ошибкой при таймауте).
-    try {
-      final connectivity = await Connectivity().checkConnectivity();
-      if (connectivity.contains(ConnectivityResult.none)) {
-        throw BlacklistOfflineException(
-          'Для работы чёрного списка требуется интернет',
-        );
-      }
-    } on BlacklistOfflineException {
-      rethrow;
-    } catch (e) {
-      debugPrint('[AudioService] Connectivity check failed, proceeding anyway: $e');
-    }
+    await _throwIfOfflineForBlacklist();
 
     // Сохраняем текущий трек ДО установки флага, чтобы избежать race condition
     final track = currentTrack;
@@ -3147,18 +3160,7 @@ class AudioPlayerService {
       );
     }
 
-    try {
-      final connectivity = await Connectivity().checkConnectivity();
-      if (connectivity.contains(ConnectivityResult.none)) {
-        throw BlacklistOfflineException(
-          'Для работы чёрного списка требуется интернет',
-        );
-      }
-    } on BlacklistOfflineException {
-      rethrow;
-    } catch (e) {
-      debugPrint('[AudioService] Connectivity check failed, proceeding anyway: $e');
-    }
+    await _throwIfOfflineForBlacklist();
 
     _isAddingToBlacklist = true;
     try {

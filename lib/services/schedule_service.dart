@@ -1076,6 +1076,12 @@ class ScheduleService extends ChangeNotifier {
     _audioService.onRequestPreviousTrack = () => _playbackQueue.previous();
     _audioService.onPeekNextTrack = () => _playbackQueue.next;
 
+    // Даём AudioService доступ к дебаунсированному состоянию сети — иначе
+    // офлайн-проверка чёрного списка (throwIfOfflineForBlacklist) опрашивает
+    // Connectivity() напрямую и может поймать false-negative прямо в момент
+    // флапа интернета (баг 79).
+    _audioService.getIsOnline = () => _isOnline;
+
     // Передаем сервисы в AudioPlayerService
     _audioService.setCacheService(_cacheService);
     _audioService.setApiService(_apiService);
