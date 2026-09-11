@@ -16,7 +16,45 @@ import 'widgets/loading_skeleton.dart';
 import 'services/log_service.dart';
 import 'services/cache_service.dart';
 
-void main() async {
+void main() {
+  // ВАЖНО: Без этого перехвата необработанное исключение (в build() виджета
+  // или в асинхронном коде вне explicit try/catch) улетало в никуда — ни
+  // строчки в логе, а экран оставался пустым/белым без единой зацепки для
+  // диагностики (баг 76 — "белый экран, после рестарта не помогло, лоадер
+  // не появился"). Теперь любая такая ошибка гарантированно попадает в
+  // лог-файл до того, как экран замрёт, и ErrorWidget.builder ниже рисует
+  // видимое сообщение вместо пустого прямоугольника Flutter release-режима.
+  FlutterError.onError = (FlutterErrorDetails details) {
+    AppLogger.log(
+      '[main] FlutterError: ${details.exceptionAsString()}\n${details.stack}',
+    );
+    AppLogger.flush(); // на случай, если процесс не переживёт эту ошибку
+    FlutterError.presentError(details);
+  };
+  ErrorWidget.builder = (FlutterErrorDetails details) {
+    AppLogger.log(
+      '[main] ErrorWidget shown: ${details.exceptionAsString()}',
+    );
+    AppLogger.flush();
+    return Container(
+      color: AppColors.primaryBackground,
+      alignment: Alignment.center,
+      padding: const EdgeInsets.all(24),
+      child: const Text(
+        'Произошла ошибка. Приложение скоро перезапустится.',
+        style: TextStyle(color: Colors.white70, fontSize: 16),
+        textAlign: TextAlign.center,
+      ),
+    );
+  };
+
+  runZonedGuarded(_runApp, (error, stack) {
+    AppLogger.log('[main] UNCAUGHT ZONE ERROR: $error\n$stack');
+    AppLogger.flush();
+  });
+}
+
+Future<void> _runApp() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   // Инициализация sqflite для десктопных платформ (Windows, Linux, macOS)
