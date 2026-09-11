@@ -2174,8 +2174,34 @@ class AudioPlayerService {
       // ВАЖНО: Проверяем, есть ли текущий трек для воспроизведения
       if (_currentShuffledTracks.isEmpty ||
           _currentTrackIndex >= _currentShuffledTracks.length) {
-        debugPrint('[AudioService] No current track available for playback');
-        return;
+        // Queue-driven режим: зеркало могло остаться пустым, если очередь
+        // ещё не успела наполниться в момент setPlaylist() (например сразу
+        // после активации плейлиста по расписанию, пока идёт докачка). С тех
+        // пор ничто больше не перечитывает очередь — кнопка Play выглядела
+        // зависшей навсегда, хотя треки к этому моменту уже могли скачаться
+        // (баг 74). Пробуем получить трек прямо сейчас, прежде чем сдаваться.
+        if (onRequestNextTrack != null) {
+          final track = await onRequestNextTrack!.call();
+          if (track != null) {
+            debugPrint(
+              '[AudioService] play(): mirror was empty, pulled a track from queue',
+            );
+            _setMirrorFromQueue(track);
+            // Зеркало обновили, но движку ещё не задан источник — без этого
+            // ниже был бы play() без setSource() (тишина или устаревший трек).
+            await _setCurrentTrack(0, 0, false, true, false);
+            try {
+              await _audioPlayer.seek(Duration.zero);
+            } catch (e) {
+              debugPrint('[AudioService] Error resetting track position: $e');
+            }
+          }
+        }
+        if (_currentShuffledTracks.isEmpty ||
+            _currentTrackIndex >= _currentShuffledTracks.length) {
+          debugPrint('[AudioService] No current track available for playback');
+          return;
+        }
       }
 
       // ВАЖНО: play() дёргается из нескольких независимых мест (ScheduleService
