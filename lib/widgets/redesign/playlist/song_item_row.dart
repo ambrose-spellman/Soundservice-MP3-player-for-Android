@@ -10,6 +10,7 @@ import '../../../providers/app_provider.dart';
 import '../../../services/audio_service.dart';
 import '../../../services/cache_service.dart' hide debugPrint;
 import '../../../theme/redesign_tokens.dart';
+import '../blacklist_toast.dart';
 
 /// Строка трека в списке "Песни" попапа плейлиста (Figma node 1:1866) —
 /// справа кнопка play/pause для текущего играющего трека (жёлтая, Figma
@@ -188,9 +189,7 @@ class _BlacklistMiniButton extends StatelessWidget {
     final success = await provider.addTrackToBlacklist(track.id);
     if (!success && provider.blacklistError != null) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(provider.blacklistError!)),
-        );
+        BlacklistToast.show(context, provider.blacklistError!);
       }
       provider.clearBlacklistError();
     }
