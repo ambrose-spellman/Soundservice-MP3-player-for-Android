@@ -23,6 +23,15 @@ class NowPlayingCard extends StatefulWidget {
 class _NowPlayingCardState extends State<NowPlayingCard> {
   String? _toastMessage;
 
+  // ВАЖНО: Дублирует provider.isAddingToBlacklist локальным флагом, который
+  // выставляется синхронно ДО первого await и не зависит от того, успел ли
+  // Consumer перестроиться между кадрами. provider.isAddingToBlacklist сам
+  // по себе уже защищает от повторной обработки (тот же синхронный паттерн
+  // check-then-set), но кнопка визуально могла на мгновение оставаться
+  // кликабельной между тапом и перестройкой — при быстрых повторных тапах
+  // это выглядело так, будто чёрный список "не ждёт" ответа сервера.
+  bool _isBlacklisting = false;
+
   void _showToast(String message) {
     setState(() => _toastMessage = message);
     Future.delayed(const Duration(seconds: 2), () {
@@ -31,16 +40,22 @@ class _NowPlayingCardState extends State<NowPlayingCard> {
   }
 
   Future<void> _addToBlacklist(AppProvider provider) async {
-    final success = await provider.addCurrentTrackToBlacklist();
-    if (!mounted) return;
+    if (_isBlacklisting) return;
+    setState(() => _isBlacklisting = true);
+    try {
+      final success = await provider.addCurrentTrackToBlacklist();
+      if (!mounted) return;
 
-    if (success) {
-      _showToast('Трек добавлен в черный список');
-    } else if (provider.blacklistError != null) {
-      _showToast(provider.blacklistError!);
-      provider.clearBlacklistError();
-    } else {
-      _showToast('Не удалось добавить трек в черный список');
+      if (success) {
+        _showToast('Трек добавлен в черный список');
+      } else if (provider.blacklistError != null) {
+        _showToast(provider.blacklistError!);
+        provider.clearBlacklistError();
+      } else {
+        _showToast('Не удалось добавить трек в черный список');
+      }
+    } finally {
+      if (mounted) setState(() => _isBlacklisting = false);
     }
   }
 
@@ -187,10 +202,11 @@ class _NowPlayingCardState extends State<NowPlayingCard> {
   }
 
   Widget _buildBlacklistButton(AppProvider provider) {
-    final canAdd = provider.canAddToBlacklist && !provider.isAddingToBlacklist;
+    final isBusy = provider.isAddingToBlacklist || _isBlacklisting;
+    final canAdd = provider.canAddToBlacklist && !isBusy;
     return PlayerActionButton(
       hoverColor: canAdd ? RColors.playerButtonBgHover : null,
-      tooltip: provider.isAddingToBlacklist
+      tooltip: isBusy
           ? 'Добавление в черный список...'
           : !provider.canAddToBlacklist
           ? 'Недостаточно треков (минимум 16 для добавления в черный список)'
@@ -198,7 +214,7 @@ class _NowPlayingCardState extends State<NowPlayingCard> {
       // Пока сервер не ответил, кнопка полностью отключена: не показываем
       // повторные тосты и не принимаем новые нажатия.
       onTap: canAdd ? () => _addToBlacklist(provider) : null,
-      child: provider.isAddingToBlacklist
+      child: isBusy
           ? const SizedBox(
               width: 16,
               height: 16,

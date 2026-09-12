@@ -179,25 +179,43 @@ class _PlayPauseMiniButtonState extends State<_PlayPauseMiniButton> {
 /// играющим треком — AudioPlayerService.addTrackToBlacklist() сам решает,
 /// нужен ли кроссфейд (если это всё же текущий трек) или просто банит трек
 /// на сервере и убирает из мега-плейлиста без прерывания воспроизведения.
-class _BlacklistMiniButton extends StatelessWidget {
+class _BlacklistMiniButton extends StatefulWidget {
   const _BlacklistMiniButton({required this.provider, required this.track});
 
   final AppProvider provider;
   final Track track;
 
+  @override
+  State<_BlacklistMiniButton> createState() => _BlacklistMiniButtonState();
+}
+
+class _BlacklistMiniButtonState extends State<_BlacklistMiniButton> {
+  // ВАЖНО: см. аналогичный флаг в NowPlayingCard — синхронная локальная
+  // блокировка, не зависящая от того, успел ли Consumer перестроить дерево
+  // между тапом и ответом сервера (баг: экран "схлопывался" после
+  // нескольких быстрых нажатий на ЧС подряд).
+  bool _isProcessing = false;
+
   Future<void> _handleTap(BuildContext context) async {
-    final success = await provider.addTrackToBlacklist(track.id);
-    if (!success && provider.blacklistError != null) {
-      if (context.mounted) {
-        BlacklistToast.show(context, provider.blacklistError!);
+    if (_isProcessing) return;
+    setState(() => _isProcessing = true);
+    try {
+      final success = await widget.provider.addTrackToBlacklist(widget.track.id);
+      if (!success && widget.provider.blacklistError != null) {
+        if (context.mounted) {
+          BlacklistToast.show(context, widget.provider.blacklistError!);
+        }
+        widget.provider.clearBlacklistError();
       }
-      provider.clearBlacklistError();
+    } finally {
+      if (mounted) setState(() => _isProcessing = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final canTap = provider.canAddToBlacklist && !provider.isAddingToBlacklist;
+    final isBusy = widget.provider.isAddingToBlacklist || _isProcessing;
+    final canTap = widget.provider.canAddToBlacklist && !isBusy;
     return Material(
       color: RColors.border,
       borderRadius: RRadius.mdBr,
@@ -212,7 +230,7 @@ class _BlacklistMiniButton extends StatelessWidget {
                 ? 'Добавить в чёрный список'
                 : 'Недостаточно треков в кеше',
             child: Center(
-              child: provider.isAddingToBlacklist
+              child: isBusy
                   ? const SizedBox(
                       width: 16,
                       height: 16,
