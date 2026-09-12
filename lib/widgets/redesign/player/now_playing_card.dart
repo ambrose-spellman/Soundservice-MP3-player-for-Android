@@ -88,6 +88,23 @@ class _NowPlayingCardState extends State<NowPlayingCard> {
                   valueColor: AlwaysStoppedAnimation<Color>(RColors.accent),
                 ),
               )
+            else if (currentTrack == null)
+              // ВАЖНО: Без этой ветки прогресс-бар и кнопки управления
+              // (prev/play/ЧС/громкость) рисовались даже когда играть
+              // нечего — NowPlayingCover в topGroup сворачивается в
+              // SizedBox.shrink() при track == null, а тут ничего не
+              // сворачивалось, и экран выглядел "схлопнутым": заголовок,
+              // пустота вместо обложки, а ниже — управление несуществующим
+              // треком. Например после бана треков до нуля в маленьком
+              // тестовом плейлисте.
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: RSpacing.lg),
+                child: Text(
+                  'Нет доступных треков',
+                  style: RText.trackSubtitle,
+                  textAlign: TextAlign.center,
+                ),
+              )
             else ...[
               StreamingPlayerProgressBar(
                 positionStream: audioService.positionStream,
