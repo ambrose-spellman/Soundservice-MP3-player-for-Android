@@ -2954,18 +2954,26 @@ class AudioPlayerService {
     }
 
     // Проверяем минимальное количество треков в мега-плейлисте (в кеше) перед добавлением в черный список
-    // Для мега-плейлиста проверяем количество треков через callback onGetOriginalPlaylist
     // Нужно больше 15 треков в мега-плейлисте, чтобы после удаления осталось минимум 15
     const minTracksRequired = 15;
     int megaPlaylistTracksCount = _currentShuffledTracks.length;
 
-    // Если это мега-плейлист, получаем реальное количество треков из оригинального плейлиста
-    if (_currentPlaylist?.id == -1 && onGetOriginalPlaylist != null) {
-      final originalPlaylist = onGetOriginalPlaylist!(-1);
-      if (originalPlaylist != null) {
-        megaPlaylistTracksCount = originalPlaylist.tracks.length;
+    // ВАЖНО: Раньше здесь стояла проверка _currentPlaylist?.id == -1, но
+    // _currentPlaylist — это метаданные "какой плейлист сейчас играет" для
+    // UI, а не признак того, что активно НЕСКОЛЬКО плейлистов. Когда активен
+    // всего один плейлист, _switchToPlaylist() кладёт сюда его настоящий
+    // playlist.id (не -1) — условие никогда не срабатывало, и порог считался
+    // по _currentShuffledTracks (зеркало очереди [current, next] в
+    // queue-driven режиме, 1-2 элемента), из-за чего ЧС оказывался
+    // заблокирован навсегда, даже если реально скачано 27 треков. Порог
+    // "минимум 15 останется после удаления" всегда должен считаться по
+    // общему пулу активных плейлистов, а не по тому, что сейчас в зеркале.
+    if (onGetOriginalPlaylist != null) {
+      final originalMegaPlaylist = onGetOriginalPlaylist!(-1);
+      if (originalMegaPlaylist != null) {
+        megaPlaylistTracksCount = originalMegaPlaylist.tracks.length;
         debugPrint(
-          '[AudioService] Mega playlist detected, checking original tracks count: $megaPlaylistTracksCount',
+          '[AudioService] Checking against mega playlist original tracks count: $megaPlaylistTracksCount',
         );
       }
     }
@@ -3118,10 +3126,13 @@ class AudioPlayerService {
 
     const minTracksRequired = 15;
     int megaPlaylistTracksCount = _currentShuffledTracks.length;
-    if (_currentPlaylist?.id == -1 && onGetOriginalPlaylist != null) {
-      final originalPlaylist = onGetOriginalPlaylist!(-1);
-      if (originalPlaylist != null) {
-        megaPlaylistTracksCount = originalPlaylist.tracks.length;
+    // См. комментарий в addCurrentTrackToBlacklist() выше — считаем по
+    // общему пулу активных плейлистов, а не по _currentPlaylist?.id == -1,
+    // которое давно перестало быть надёжным признаком "мега-режима".
+    if (onGetOriginalPlaylist != null) {
+      final originalMegaPlaylist = onGetOriginalPlaylist!(-1);
+      if (originalMegaPlaylist != null) {
+        megaPlaylistTracksCount = originalMegaPlaylist.tracks.length;
       }
     }
     if (megaPlaylistTracksCount <= minTracksRequired) {

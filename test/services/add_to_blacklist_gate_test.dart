@@ -4,13 +4,20 @@
 // AudioService._currentShuffledTracks is now just a 1-2 element mirror of
 // PlaybackQueue's [current, next] in queue-driven mode — it is NOT the real
 // track count anymore. The gate must use onGetOriginalPlaylist(-1) (backed
-// by ScheduleService's real, unshrunk mega-playlist list) whenever the
-// current "playlist" is the virtual mega-playlist (id == -1), falling back
-// to _currentShuffledTracks.length only outside of that mode. This was
-// manually verified during the cleanup; these tests lock it in so a future
-// change can't silently make the gate read the 2-element mirror again
-// (which would permanently block blacklisting once queue-driven mode grew
-// the mirror down to 1-2 elements).
+// by ScheduleService's real, unshrunk mega-playlist list) whenever that
+// callback is available, falling back to _currentShuffledTracks.length only
+// when it isn't (e.g. no ScheduleService wired at all, as in the early-guard
+// tests below).
+//
+// Earlier this only called onGetOriginalPlaylist when
+// currentPlaylist?.id == -1, on the assumption that -1 reliably means
+// "mega-playlist mode". That assumption was wrong: _switchToPlaylist() sets
+// currentPlaylist to the real, non -1 id whenever exactly one playlist is
+// active — a very common case — so the real-count lookup silently never ran
+// and the gate fell back to the 1-2 element mirror, permanently blocking
+// blacklisting even with dozens of tracks actually downloaded. Fixed to
+// always prefer onGetOriginalPlaylist(-1) when the callback is set,
+// regardless of currentPlaylist.id.
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sound_service/models/playlist.dart';
@@ -102,6 +109,29 @@ void main() {
         expect(
           () => service.addCurrentTrackToBlacklist(),
           throwsA(isA<BlacklistNotEnoughTracksException>()),
+        );
+      },
+    );
+
+    test(
+      'single active playlist (currentPlaylist.id != -1) still uses the real '
+      'pool count via onGetOriginalPlaylist, not the shrunk mirror — '
+      'regression for the case where exactly one playlist is active',
+      () async {
+        // This is the exact real-world shape of the bug: _switchToPlaylist()
+        // sets currentPlaylist to the real playlist (id 7, not -1) when only
+        // one playlist is active, while the queue-driven mirror is still
+        // just [current, next]. onGetOriginalPlaylist(-1) is ScheduleService's
+        // real total across all active playlists (e.g. 27 downloaded tracks)
+        // and must be used regardless of currentPlaylist.id.
+        service.state.currentPlaylist = _playlist(7, []);
+        service.state.currentShuffledTracks = [_track(1), _track(2)];
+        service.onGetOriginalPlaylist =
+            (_) => _playlist(-1, List.generate(27, (i) => _track(100 + i)));
+
+        await expectLater(
+          service.addCurrentTrackToBlacklist(),
+          throwsA(isNot(isA<BlacklistNotEnoughTracksException>())),
         );
       },
     );

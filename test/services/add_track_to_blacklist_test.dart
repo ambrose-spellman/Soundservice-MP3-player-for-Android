@@ -168,6 +168,31 @@ void main() {
         );
       },
     );
+
+    test(
+      'uses the real pool count via onGetOriginalPlaylist even when '
+      'currentPlaylist.id != -1 (single active playlist)',
+      () async {
+        // setUp() already set currentPlaylist to _playlist(5, []) — a real,
+        // non -1 id, matching what _switchToPlaylist() does when only one
+        // playlist is active. The mirror is tiny but the real pool (what
+        // onGetOriginalPlaylist(-1) returns) has plenty of tracks.
+        final tracks = [_track(1), _track(2)];
+        service.state
+          ..currentShuffledTracks = tracks
+          ..currentTrackIndex = 0;
+        service.onGetOriginalPlaylist =
+            (_) => _playlist(-1, List.generate(27, (i) => _track(100 + i)));
+
+        final target = tracks[1]; // not the current track
+        when(() => apiService.banSong(target.id, 'auth-code'))
+            .thenAnswer((_) async {});
+
+        await service.addTrackToBlacklist(target.id);
+
+        verify(() => apiService.banSong(target.id, 'auth-code')).called(1);
+      },
+    );
   });
 
   group('addTrackToBlacklist — concurrency guard', () {
