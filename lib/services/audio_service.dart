@@ -3052,8 +3052,28 @@ class AudioPlayerService {
       }
 
       if (_currentShuffledTracks.isEmpty) {
-        await _audioPlayer.stop();
-        return;
+        // ВАЖНО: Зеркало — это лишь [current, next?] из очереди в
+        // queue-driven режиме. Если "next" ещё не был подгружен (мирное
+        // зеркало из 1 элемента — обычное дело сразу после старта трека),
+        // удаление текущего опустошает его целиком, хотя в реальном пуле
+        // (мега-плейлисте) треков полно. Раньше это тихо стопало плеер
+        // навсегда — UI показывал бесконечный спиннер вместо следующего
+        // трека (баг: "после ЧС плеер ушёл на загрузку" и не вернулся).
+        // Просим у очереди свежий трек, как и в play() (баг 74), прежде
+        // чем сдаваться.
+        if (onRequestNextTrack != null) {
+          final refilled = await onRequestNextTrack!.call();
+          if (refilled != null) {
+            debugPrint(
+              '[AudioService] Mirror emptied after ban, pulled a track from queue',
+            );
+            _setMirrorFromQueue(refilled);
+          }
+        }
+        if (_currentShuffledTracks.isEmpty) {
+          await _audioPlayer.stop();
+          return;
+        }
       }
 
       if (_currentTrackIndex >= _currentShuffledTracks.length) {
