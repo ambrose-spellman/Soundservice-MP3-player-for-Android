@@ -219,9 +219,7 @@ class _NowPlayingCardState extends State<NowPlayingCard> {
       hoverColor: canAdd ? RColors.playerButtonBgHover : null,
       tooltip: isBusy
           ? 'Добавление в черный список...'
-          : !provider.canAddToBlacklist
-          ? 'Недостаточно треков (минимум 16 для добавления в черный список)'
-          : 'Добавить в черный список',
+          : provider.blacklistLimitTooltip,
       // Пока сервер не ответил, кнопка полностью отключена: не показываем
       // повторные тосты и не принимаем новые нажатия.
       onTap: canAdd ? () => _addToBlacklist(provider) : null,

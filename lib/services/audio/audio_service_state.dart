@@ -37,6 +37,14 @@ class AudioServiceState {
   // Watchdog: автоматически сбрасывает isNavigating если он завис > 15с
   Timer? navigationWatchdogTimer;
 
+  // ── Blacklist rate limit ──
+  // Метки времени успешных банов за последний час (anti-abuse: не больше
+  // N в час, вместо старого порога "минимум 15 треков должно остаться").
+  // В памяти, не персистится — рестарт приложения сбрасывает окно, это
+  // осознанный компромисс (защита от случайного/импульсивного
+  // "выбанил весь плейлист", а не hardened rate-limit).
+  final List<DateTime> recentBlacklistTimestamps = [];
+
   // ── Volume ──
   double normalVolume = 1.0;
   double? savedMusicVolume;

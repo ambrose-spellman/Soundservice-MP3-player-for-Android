@@ -4,7 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import '../services/schedule_service.dart' hide debugPrint;
 import '../services/blacklist_service.dart'
-    show BlacklistNotEnoughTracksException, BlacklistOfflineException;
+    show BlacklistLimitExceededException, BlacklistOfflineException;
 import '../services/cache_service.dart' hide debugPrint;
 import '../services/commercial_service.dart';
 import '../services/update_service.dart';
@@ -783,15 +783,27 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
   int get firstTracksTotal => _firstTracksTotal;
   LoadingStage get currentLoadingStage => _currentLoadingStage;
 
-  // Получение количества треков в мега-плейлисте (для проверки возможности добавления в черный список)
-  int get megaPlaylistTracksCount {
-    return _scheduleService.megaPlaylistTracks.length;
+  // Проверка, можно ли добавлять в черный список (anti-abuse лимит на банов
+  // в час, а не порог по оставшимся трекам — см. AudioPlayerService).
+  bool get canAddToBlacklist =>
+      !_scheduleService.audioService.isBlacklistRateLimited;
+
+  // Сколько минут осталось до сброса лимита банов, или null если лимит не достигнут.
+  int? get blacklistRateLimitMinutesRemaining {
+    final resetAt = _scheduleService.audioService.blacklistRateLimitResetAt;
+    if (resetAt == null) return null;
+    final remaining = resetAt.difference(DateTime.now());
+    if (remaining.isNegative) return null;
+    return (remaining.inSeconds / 60).ceil().clamp(1, 60);
   }
 
-  // Проверка, можно ли добавлять в черный список (нужно больше 15 треков в мега-плейлисте)
-  bool get canAddToBlacklist {
-    const minTracksRequired = 15;
-    return megaPlaylistTracksCount > minTracksRequired;
+  // Текст тултипа кнопки ЧС, когда лимит банов исчерпан — общий для всех
+  // трёх мест, где показывается кнопка (плеер, попап плейлиста, старый экран).
+  String get blacklistLimitTooltip {
+    final minutes = blacklistRateLimitMinutesRemaining;
+    return minutes != null
+        ? 'Лимит банов исчерпан. Попробуйте через $minutes мин.'
+        : 'Добавить в черный список';
   }
 
   // Геттер для проверки загрузки
@@ -2203,12 +2215,12 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       notifyListeners();
 
       return true; // Успешно добавлено
-    } on BlacklistNotEnoughTracksException catch (e) {
-      // Обрабатываем исключение недостаточного количества треков
+    } on BlacklistLimitExceededException catch (e) {
+      // Anti-abuse лимит: не больше N банов в час
       _blacklistError = e.message;
-      debugPrint('[AppProvider] Not enough tracks for blacklist: ${e.message}');
+      debugPrint('[AppProvider] Blacklist rate limit hit: ${e.message}');
       notifyListeners();
-      return false; // Не удалось добавить из-за недостатка треков
+      return false;
     } on BlacklistOfflineException catch (e) {
       _blacklistError = e.message;
       debugPrint('[AppProvider] Offline, cannot add to blacklist: ${e.message}');
@@ -2246,9 +2258,9 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     try {
       await _scheduleService.audioService.addTrackToBlacklist(trackId);
       return true;
-    } on BlacklistNotEnoughTracksException catch (e) {
+    } on BlacklistLimitExceededException catch (e) {
       _blacklistError = e.message;
-      debugPrint('[AppProvider] Not enough tracks for blacklist: ${e.message}');
+      debugPrint('[AppProvider] Blacklist rate limit hit: ${e.message}');
       return false;
     } on BlacklistOfflineException catch (e) {
       _blacklistError = e.message;

@@ -1491,6 +1491,53 @@ class AudioPlayerService {
     }
   }
 
+  // ── Blacklist rate limit (anti-abuse) ──
+  // Заменяет старый порог "минимум 15 треков должно остаться в мега-плейлисте":
+  // тот блокировал ЧС насмерть при маленьком пуле и никак не мешал банить
+  // весь плейлист по одному треку, пока в нём оставалось >15. Вместо этого —
+  // не больше [_blacklistMaxPerHour] банов за скользящий час, чтобы плейлист
+  // не выбивало целиком случайным/импульсивным множественным нажатием.
+  static const int _blacklistMaxPerHour = 10;
+  static const Duration _blacklistRateLimitWindow = Duration(hours: 1);
+
+  void _purgeOldBlacklistTimestamps() {
+    final cutoff = DateTime.now().subtract(_blacklistRateLimitWindow);
+    _state.recentBlacklistTimestamps.removeWhere((t) => t.isBefore(cutoff));
+  }
+
+  /// true, если лимит банов за последний час исчерпан.
+  bool get isBlacklistRateLimited {
+    _purgeOldBlacklistTimestamps();
+    return _state.recentBlacklistTimestamps.length >= _blacklistMaxPerHour;
+  }
+
+  /// Когда лимит освободится (старейшая метка + час), или null если не лимитировано.
+  DateTime? get blacklistRateLimitResetAt {
+    _purgeOldBlacklistTimestamps();
+    if (_state.recentBlacklistTimestamps.length < _blacklistMaxPerHour) {
+      return null;
+    }
+    return _state.recentBlacklistTimestamps.first.add(_blacklistRateLimitWindow);
+  }
+
+  Future<void> _throwIfBlacklistRateLimited() async {
+    _purgeOldBlacklistTimestamps();
+    if (_state.recentBlacklistTimestamps.length >= _blacklistMaxPerHour) {
+      final resetAt =
+          _state.recentBlacklistTimestamps.first.add(_blacklistRateLimitWindow);
+      final minutesLeft =
+          (resetAt.difference(DateTime.now()).inSeconds / 60).ceil().clamp(1, 60);
+      throw BlacklistLimitExceededException(
+        'Лимит: не больше $_blacklistMaxPerHour треков в час. Попробуйте через $minutesLeft мин.',
+        resetAt,
+      );
+    }
+  }
+
+  void _recordBlacklistTimestamp() {
+    _state.recentBlacklistTimestamps.add(DateTime.now());
+  }
+
   // Перемешивание треков
   void _shuffleTracks() {
     if (_currentPlaylist == null) return;
@@ -2953,40 +3000,9 @@ class AudioPlayerService {
       return;
     }
 
-    // Проверяем минимальное количество треков в мега-плейлисте (в кеше) перед добавлением в черный список
-    // Нужно больше 15 треков в мега-плейлисте, чтобы после удаления осталось минимум 15
-    const minTracksRequired = 15;
-    int megaPlaylistTracksCount = _currentShuffledTracks.length;
-
-    // ВАЖНО: Раньше здесь стояла проверка _currentPlaylist?.id == -1, но
-    // _currentPlaylist — это метаданные "какой плейлист сейчас играет" для
-    // UI, а не признак того, что активно НЕСКОЛЬКО плейлистов. Когда активен
-    // всего один плейлист, _switchToPlaylist() кладёт сюда его настоящий
-    // playlist.id (не -1) — условие никогда не срабатывало, и порог считался
-    // по _currentShuffledTracks (зеркало очереди [current, next] в
-    // queue-driven режиме, 1-2 элемента), из-за чего ЧС оказывался
-    // заблокирован навсегда, даже если реально скачано 27 треков. Порог
-    // "минимум 15 останется после удаления" всегда должен считаться по
-    // общему пулу активных плейлистов, а не по тому, что сейчас в зеркале.
-    if (onGetOriginalPlaylist != null) {
-      final originalMegaPlaylist = onGetOriginalPlaylist!(-1);
-      if (originalMegaPlaylist != null) {
-        megaPlaylistTracksCount = originalMegaPlaylist.tracks.length;
-        debugPrint(
-          '[AudioService] Checking against mega playlist original tracks count: $megaPlaylistTracksCount',
-        );
-      }
-    }
-
-    // Проверяем, что в мега-плейлисте больше 10 треков
-    if (megaPlaylistTracksCount <= minTracksRequired) {
-      debugPrint(
-        '[AudioService] Not enough tracks in mega playlist: $megaPlaylistTracksCount (minimum: >$minTracksRequired)',
-      );
-      throw BlacklistNotEnoughTracksException(
-        'Недостаточно треков. Скачайте ещё, нужно минимум $minTracksRequired.',
-      );
-    }
+    // Anti-abuse: не больше _blacklistMaxPerHour банов за скользящий час
+    // (заменяет старый порог "минимум 15 треков должно остаться").
+    await _throwIfBlacklistRateLimited();
 
     await _throwIfOfflineForBlacklist();
 
@@ -3015,6 +3031,7 @@ class AudioPlayerService {
             onTimeout: () => throw Exception('Тайм-аут запроса на сервер (нет соединения)'),
           );
           serverBanSuccess = true;
+          _recordBlacklistTimestamp();
         } catch (e) {
           throw Exception('Не удалось добавить трек в черный список на сервере: $e');
         }
@@ -3124,22 +3141,8 @@ class AudioPlayerService {
       return;
     }
 
-    const minTracksRequired = 15;
-    int megaPlaylistTracksCount = _currentShuffledTracks.length;
-    // См. комментарий в addCurrentTrackToBlacklist() выше — считаем по
-    // общему пулу активных плейлистов, а не по _currentPlaylist?.id == -1,
-    // которое давно перестало быть надёжным признаком "мега-режима".
-    if (onGetOriginalPlaylist != null) {
-      final originalMegaPlaylist = onGetOriginalPlaylist!(-1);
-      if (originalMegaPlaylist != null) {
-        megaPlaylistTracksCount = originalMegaPlaylist.tracks.length;
-      }
-    }
-    if (megaPlaylistTracksCount <= minTracksRequired) {
-      throw BlacklistNotEnoughTracksException(
-        'Недостаточно треков. Скачайте ещё, нужно минимум $minTracksRequired.',
-      );
-    }
+    // Anti-abuse: не больше _blacklistMaxPerHour банов за скользящий час.
+    await _throwIfBlacklistRateLimited();
 
     await _throwIfOfflineForBlacklist();
 
@@ -3151,6 +3154,7 @@ class AudioPlayerService {
             const Duration(seconds: 8),
             onTimeout: () => throw Exception('Тайм-аут запроса на сервер (нет соединения)'),
           );
+          _recordBlacklistTimestamp();
         } catch (e) {
           throw Exception('Не удалось добавить трек в черный список на сервере: $e');
         }

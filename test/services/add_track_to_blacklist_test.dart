@@ -23,9 +23,9 @@
 //   - the non-playing-track path: banSong is called with the right id, the
 //     track is removed from the mirror list, onRemoveTrackFromMegaPlaylist
 //     fires, and currentTrack/playback are left untouched.
-//   - the shared >15-tracks gate (see add_to_blacklist_gate_test.dart for the
-//     mega-playlist-vs-mirror nuance already covered there) still blocks the
-//     non-playing-track path and makes no server call.
+//   - the shared anti-abuse rate limit gate (see add_to_blacklist_gate_test.dart
+//     for the general rate-limiter behavior) still blocks the non-playing-track
+//     path and makes no server call once the hourly cap is hit.
 //   - the _isAddingToBlacklist concurrency guard on the non-playing-track
 //     path.
 //
@@ -144,21 +144,24 @@ void main() {
     );
   });
 
-  group('addTrackToBlacklist — track-count gate', () {
+  group('addTrackToBlacklist — rate limit gate', () {
     test(
-      'throws BlacklistNotEnoughTracksException and never calls banSong '
-      'when there are <=15 tracks',
+      'throws BlacklistLimitExceededException and never calls banSong '
+      'once 10 bans already happened in the last hour',
       () async {
-        final tracks = List.generate(10, (i) => _track(i));
+        final tracks = List.generate(20, (i) => _track(i));
         service.state
           ..currentShuffledTracks = tracks
-          ..currentTrackIndex = 0; // currentTrack == tracks[0]
+          ..currentTrackIndex = 0 // currentTrack == tracks[0]
+          ..recentBlacklistTimestamps.addAll(
+            List.generate(10, (_) => DateTime.now().subtract(const Duration(minutes: 5))),
+          );
 
         final target = tracks[3]; // deliberately not the current track
 
         await expectLater(
           () => service.addTrackToBlacklist(target.id),
-          throwsA(isA<BlacklistNotEnoughTracksException>()),
+          throwsA(isA<BlacklistLimitExceededException>()),
         );
 
         verifyNever(() => apiService.banSong(any(), any()));
@@ -170,27 +173,22 @@ void main() {
     );
 
     test(
-      'uses the real pool count via onGetOriginalPlaylist even when '
-      'currentPlaylist.id != -1 (single active playlist)',
+      'records a timestamp on a successful ban, counted towards the limit',
       () async {
-        // setUp() already set currentPlaylist to _playlist(5, []) — a real,
-        // non -1 id, matching what _switchToPlaylist() does when only one
-        // playlist is active. The mirror is tiny but the real pool (what
-        // onGetOriginalPlaylist(-1) returns) has plenty of tracks.
-        final tracks = [_track(1), _track(2)];
+        final tracks = List.generate(20, (i) => _track(i));
         service.state
           ..currentShuffledTracks = tracks
           ..currentTrackIndex = 0;
-        service.onGetOriginalPlaylist =
-            (_) => _playlist(-1, List.generate(27, (i) => _track(100 + i)));
 
-        final target = tracks[1]; // not the current track
+        final target = tracks[5];
         when(() => apiService.banSong(target.id, 'auth-code'))
             .thenAnswer((_) async {});
 
+        expect(service.state.recentBlacklistTimestamps, isEmpty);
+
         await service.addTrackToBlacklist(target.id);
 
-        verify(() => apiService.banSong(target.id, 'auth-code')).called(1);
+        expect(service.state.recentBlacklistTimestamps.length, 1);
       },
     );
   });

@@ -226,9 +226,9 @@ class _BlacklistMiniButtonState extends State<_BlacklistMiniButton> {
           width: 48,
           height: 48,
           child: Tooltip(
-            message: canTap
-                ? 'Добавить в чёрный список'
-                : 'Недостаточно треков в кеше',
+            message: isBusy
+                ? 'Добавление в черный список...'
+                : widget.provider.blacklistLimitTooltip,
             child: Center(
               child: isBusy
                   ? const SizedBox(

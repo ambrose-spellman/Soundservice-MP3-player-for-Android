@@ -1,23 +1,17 @@
-// Regression tests for the addCurrentTrackToBlacklist() eligibility gate
-// (>15 downloaded tracks required) after the mega-playlist cleanup.
+// Regression tests for the addCurrentTrackToBlacklist() eligibility gates.
 //
-// AudioService._currentShuffledTracks is now just a 1-2 element mirror of
-// PlaybackQueue's [current, next] in queue-driven mode — it is NOT the real
-// track count anymore. The gate must use onGetOriginalPlaylist(-1) (backed
-// by ScheduleService's real, unshrunk mega-playlist list) whenever that
-// callback is available, falling back to _currentShuffledTracks.length only
-// when it isn't (e.g. no ScheduleService wired at all, as in the early-guard
-// tests below).
+// History: this used to require >15 tracks downloaded in the mega-playlist
+// (so that after removal at least 15 remained). That threshold blocked
+// legitimate single-track bans in smaller libraries and, separately, had a
+// bug where it silently fell back to the 1-2 element queue-driven mirror
+// instead of the real pool count whenever currentPlaylist.id != -1 (i.e.
+// almost always, once exactly one playlist was active).
 //
-// Earlier this only called onGetOriginalPlaylist when
-// currentPlaylist?.id == -1, on the assumption that -1 reliably means
-// "mega-playlist mode". That assumption was wrong: _switchToPlaylist() sets
-// currentPlaylist to the real, non -1 id whenever exactly one playlist is
-// active — a very common case — so the real-count lookup silently never ran
-// and the gate fell back to the 1-2 element mirror, permanently blocking
-// blacklisting even with dozens of tracks actually downloaded. Fixed to
-// always prefer onGetOriginalPlaylist(-1) when the callback is set,
-// regardless of currentPlaylist.id.
+// Replaced with an anti-abuse rate limit instead: no more than
+// _blacklistMaxPerHour (10) bans per rolling hour, tracked via
+// AudioServiceState.recentBlacklistTimestamps. This lets a user always
+// remove a track they dislike, while still preventing a playlist from being
+// wiped out by a burst of repeated taps.
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sound_service/models/playlist.dart';
@@ -62,76 +56,60 @@ void main() {
     });
   });
 
-  group('addCurrentTrackToBlacklist — track-count gate', () {
-    test('throws BlacklistNotEnoughTracksException outside mega-playlist mode with <=15 tracks', () async {
-      service.state.currentPlaylist = _playlist(5, []);
-      service.state.currentShuffledTracks =
-          List.generate(10, (i) => _track(i));
+  group('AudioPlayerService — blacklist rate limit', () {
+    test('isBlacklistRateLimited is false with no recent bans', () {
+      expect(service.isBlacklistRateLimited, isFalse);
+      expect(service.blacklistRateLimitResetAt, isNull);
+    });
 
-      expect(
-        () => service.addCurrentTrackToBlacklist(),
-        throwsA(isA<BlacklistNotEnoughTracksException>()),
+    test('isBlacklistRateLimited is true once 10 bans happened in the last hour', () {
+      service.state.recentBlacklistTimestamps.addAll(
+        List.generate(10, (_) => DateTime.now().subtract(const Duration(minutes: 5))),
       );
+
+      expect(service.isBlacklistRateLimited, isTrue);
+      expect(service.blacklistRateLimitResetAt, isNotNull);
+    });
+
+    test('timestamps older than an hour are purged and do not count', () {
+      service.state.recentBlacklistTimestamps.addAll(
+        List.generate(10, (_) => DateTime.now().subtract(const Duration(hours: 2))),
+      );
+
+      expect(service.isBlacklistRateLimited, isFalse);
+      expect(service.state.recentBlacklistTimestamps, isEmpty);
     });
 
     test(
-      'mega-playlist mode: uses the real playlist count via onGetOriginalPlaylist, '
-      'not the shrunk queue-driven mirror',
+      'addCurrentTrackToBlacklist throws BlacklistLimitExceededException '
+      'when the rate limit is already hit',
       () async {
-        // Mirror only has 2 elements (as it does once PlaybackQueue drives
-        // selection), but the real mega-playlist has plenty of tracks.
-        service.state.currentPlaylist = _playlist(-1, []);
-        service.state.currentShuffledTracks = [_track(1), _track(2)];
-        service.onGetOriginalPlaylist =
-            (_) => _playlist(-1, List.generate(20, (i) => _track(100 + i)));
-
-        // Gate passes (doesn't throw BlacklistNotEnoughTracksException) and
-        // execution proceeds to the server-ban step, which throws its own
-        // (different) exception because no ApiService is configured in this
-        // test — that distinct exception is proof the count gate was cleared.
-        await expectLater(
-          service.addCurrentTrackToBlacklist(),
-          throwsA(isNot(isA<BlacklistNotEnoughTracksException>())),
+        service.state.currentPlaylist = _playlist(5, []);
+        service.state.currentShuffledTracks = List.generate(20, (i) => _track(i));
+        service.state.recentBlacklistTimestamps.addAll(
+          List.generate(10, (_) => DateTime.now().subtract(const Duration(minutes: 5))),
         );
-      },
-    );
-
-    test(
-      'mega-playlist mode: still blocks when the real playlist count is <=15, '
-      'even if the mirror happens to look larger',
-      () async {
-        service.state.currentPlaylist = _playlist(-1, []);
-        service.state.currentShuffledTracks =
-            List.generate(20, (i) => _track(i));
-        service.onGetOriginalPlaylist =
-            (_) => _playlist(-1, List.generate(10, (i) => _track(100 + i)));
 
         expect(
           () => service.addCurrentTrackToBlacklist(),
-          throwsA(isA<BlacklistNotEnoughTracksException>()),
+          throwsA(isA<BlacklistLimitExceededException>()),
         );
       },
     );
 
     test(
-      'single active playlist (currentPlaylist.id != -1) still uses the real '
-      'pool count via onGetOriginalPlaylist, not the shrunk mirror — '
-      'regression for the case where exactly one playlist is active',
+      'addCurrentTrackToBlacklist proceeds past the rate-limit check when '
+      'under the limit (fails later on the unconfigured ApiService instead)',
       () async {
-        // This is the exact real-world shape of the bug: _switchToPlaylist()
-        // sets currentPlaylist to the real playlist (id 7, not -1) when only
-        // one playlist is active, while the queue-driven mirror is still
-        // just [current, next]. onGetOriginalPlaylist(-1) is ScheduleService's
-        // real total across all active playlists (e.g. 27 downloaded tracks)
-        // and must be used regardless of currentPlaylist.id.
-        service.state.currentPlaylist = _playlist(7, []);
-        service.state.currentShuffledTracks = [_track(1), _track(2)];
-        service.onGetOriginalPlaylist =
-            (_) => _playlist(-1, List.generate(27, (i) => _track(100 + i)));
+        service.state.currentPlaylist = _playlist(5, []);
+        service.state.currentShuffledTracks = List.generate(20, (i) => _track(i));
+        service.state.recentBlacklistTimestamps.addAll(
+          List.generate(9, (_) => DateTime.now().subtract(const Duration(minutes: 5))),
+        );
 
         await expectLater(
           service.addCurrentTrackToBlacklist(),
-          throwsA(isNot(isA<BlacklistNotEnoughTracksException>())),
+          throwsA(isNot(isA<BlacklistLimitExceededException>())),
         );
       },
     );

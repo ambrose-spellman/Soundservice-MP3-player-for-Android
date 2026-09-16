@@ -586,9 +586,7 @@ class PlayerScreen extends StatelessWidget {
           : AppColors.textSecondary.withValues(alpha: 0.5),
       tooltip: provider.isAddingToBlacklist
           ? 'Добавление в черный список...'
-          : !provider.canAddToBlacklist
-          ? 'Недостаточно треков (минимум 16 для добавления в черный список)'
-          : 'Добавить в черный список',
+          : provider.blacklistLimitTooltip,
     );
   }
 
