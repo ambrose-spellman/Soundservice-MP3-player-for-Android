@@ -658,6 +658,20 @@ class ScheduleService extends ChangeNotifier {
 
   void _onClockSkewDetected() {
     if (_isDisposed || _clockSkewDetected) return;
+
+    if (!shouldSurfaceClockSkewWarning(_serverTimeDelta)) {
+      // TLS handshake упал, но известная дельта с сервером небольшая —
+      // почти наверняка не сломанные часы (легитимный часовой пояс
+      // устройства или случайный сетевой сбой). Не пугаем пользователя
+      // баннером, но recovery всё равно безопасно запускаем на всякий случай.
+      debugPrint(
+        '[ScheduleService] TLS handshake failed but Δ=${_serverTimeDelta?.inMinutes}min '
+        'is within normal range — not surfacing clock-skew warning',
+      );
+      unawaited(_recoverAfterClockSkew());
+      return;
+    }
+
     debugPrint(
       '[ScheduleService] Clock-skew (TLS certificate) failure detected in '
       'background request — surfacing warning to user',
@@ -1661,6 +1675,28 @@ class ScheduleService extends ChangeNotifier {
     if (lastFetchedAt == null) return true;
     final elapsed = now.difference(lastFetchedAt);
     return elapsed.isNegative || elapsed.inHours >= 24;
+  }
+
+  /// Порог, ниже которого TLS-сбой НЕ считаем поводом пугать пользователя
+  /// "проверьте системные часы". Реальный сбой валидации сертификата из-за
+  /// часов требует расхождения на порядки больше терпимости (обычно месяцы/
+  /// годы — вне окна действия сертификата), а не единицы часов. Разница в
+  /// пару часов — это почти наверняка легитимный часовой пояс устройства,
+  /// отличный от пояса организации (например Бишкек UTC+6 vs Астана UTC+5),
+  /// либо случайный сетевой сбой при рукопожатии, а не сломанные часы —
+  /// баннер "Некорректные дата и время" в таком случае был ложным срабатыванием.
+  @visibleForTesting
+  static const Duration clockSkewWarningThreshold = Duration(hours: 3);
+
+  /// true — показывать баннер "проверьте часы"; false — TLS-сбой, но
+  /// известная дельта с сервером (см. _serverTimeDelta) в пределах нормы,
+  /// значит дело не в часах. [serverTimeDelta] == null (ни разу не
+  /// синхронизировались) — безопасный дефолт: показываем предупреждение,
+  /// нет данных чтобы его исключить.
+  @visibleForTesting
+  static bool shouldSurfaceClockSkewWarning(Duration? serverTimeDelta) {
+    if (serverTimeDelta == null) return true;
+    return serverTimeDelta.abs() >= clockSkewWarningThreshold;
   }
 
   Future<void> _checkAndUpdatePlaylists() async {

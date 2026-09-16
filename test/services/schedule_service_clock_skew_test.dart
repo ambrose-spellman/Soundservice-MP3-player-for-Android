@@ -126,4 +126,58 @@ void main() {
       },
     );
   });
+
+  group('ScheduleService.shouldSurfaceClockSkewWarning', () {
+    // Bug report: a device in Bishkek (UTC+6) running a schedule synced to
+    // Astana (UTC+5) — legitimately ~1h apart — hit a TLS handshake error
+    // (unrelated network hiccup) and the app showed "проверьте системные
+    // часы" (check your system clock), which was flat-out wrong: the
+    // server-time delta was small, nowhere near what an actual broken clock
+    // (and a real CERTIFICATE_VERIFY_FAILED) would look like. Previously
+    // ANY TLS handshake failure was assumed to mean broken clock; now it's
+    // gated on the tracked server/local delta actually being large.
+
+    test('no server delta yet — surfaces the warning (safe default)', () {
+      expect(ScheduleService.shouldSurfaceClockSkewWarning(null), isTrue);
+    });
+
+    test('small delta (~1h timezone-like difference) — does not surface', () {
+      expect(
+        ScheduleService.shouldSurfaceClockSkewWarning(const Duration(hours: 1)),
+        isFalse,
+      );
+    });
+
+    test('delta just under the threshold — does not surface', () {
+      expect(
+        ScheduleService.shouldSurfaceClockSkewWarning(
+          ScheduleService.clockSkewWarningThreshold - const Duration(minutes: 1),
+        ),
+        isFalse,
+      );
+    });
+
+    test('delta exactly at the threshold — surfaces (boundary inclusive)', () {
+      expect(
+        ScheduleService.shouldSurfaceClockSkewWarning(
+          ScheduleService.clockSkewWarningThreshold,
+        ),
+        isTrue,
+      );
+    });
+
+    test('large delta (genuinely broken clock) — surfaces', () {
+      expect(
+        ScheduleService.shouldSurfaceClockSkewWarning(const Duration(days: 30)),
+        isTrue,
+      );
+    });
+
+    test('negative large delta (clock set far in the future) — surfaces', () {
+      expect(
+        ScheduleService.shouldSurfaceClockSkewWarning(const Duration(hours: -10)),
+        isTrue,
+      );
+    });
+  });
 }

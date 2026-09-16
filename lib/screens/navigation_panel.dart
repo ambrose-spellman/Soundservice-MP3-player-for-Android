@@ -128,31 +128,36 @@ class _NavigationPanelState extends State<NavigationPanel> {
                     ),
                   ),
                 ),
-                // Плашка "Рекламный блок" (Figma node 62:912) — глобальный
-                // индикатор поверх любого раздела, пока играет реклама, а не
-                // только на "Сейчас в эфире".
-                if (provider.scheduleService.audioService.isPlayingCommercial)
-                  const Positioned(
+                // Стек уведомлений сверху справа — единое место и стиль для
+                // всех тостов (реклама, предупреждение о часах), а не
+                // раскиданные по разным углам. Column сам разводит их по
+                // вертикали, когда несколько показаны одновременно.
+                if (provider.scheduleService.audioService.isPlayingCommercial ||
+                    provider.scheduleService.clockSkewDetected)
+                  Positioned(
                     top: 28,
                     right: 17,
-                    child: AdPlayingBanner(),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        if (provider.scheduleService.audioService.isPlayingCommercial)
+                          const AdPlayingBanner(),
+                        if (provider.scheduleService.audioService.isPlayingCommercial &&
+                            provider.scheduleService.clockSkewDetected)
+                          const SizedBox(height: 8),
+                        if (provider.scheduleService.clockSkewDetected)
+                          const ClockSkewBanner(),
+                      ],
+                    ),
                   ),
                 // Плашка "Доступно обновление" — тот же плавающий тост-слот,
-                // что и реклама выше, но снизу справа, чтобы не конфликтовать.
+                // что и уведомления выше, но снизу справа, чтобы не конфликтовать.
                 if (provider.hasUpdate)
                   const Positioned(
                     bottom: 28,
                     right: 17,
                     child: RedesignUpdateBanner(),
                   ),
-                // Предупреждение о сбитых дате/времени — сверху слева, чтобы
-                // не конфликтовать с рекламой (справа сверху) и обновлением
-                // (справа снизу).
-                const Positioned(
-                  top: 28,
-                  left: 17,
-                  child: ClockSkewBanner(),
-                ),
               ],
             ),
           );
