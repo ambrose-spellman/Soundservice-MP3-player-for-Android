@@ -104,22 +104,33 @@ class _NowPlayingCardState extends State<NowPlayingCard> {
                 ),
               )
             else if (currentTrack == null)
-              // ВАЖНО: Без этой ветки прогресс-бар и кнопки управления
-              // (prev/play/ЧС/громкость) рисовались даже когда играть
-              // нечего — NowPlayingCover в topGroup сворачивается в
-              // SizedBox.shrink() при track == null, а тут ничего не
-              // сворачивалось, и экран выглядел "схлопнутым": заголовок,
-              // пустота вместо обложки, а ниже — управление несуществующим
-              // треком. Например после бана треков до нуля в маленьком
-              // тестовом плейлисте.
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: RSpacing.lg),
-                child: Text(
-                  'Нет доступных треков',
-                  style: RText.trackSubtitle,
-                  textAlign: TextAlign.center,
-                ),
-              )
+              // ВАЖНО: currentTrack == null бывает в двух разных ситуациях,
+              // которые нельзя показывать одинаково:
+              //  1) треки в пуле ЕСТЬ, но движок ещё не успел поставить
+              //     первый (обычное явление сразу после старта/активации
+              //     плейлиста, доли секунды) — тут нужен просто спиннер,
+              //     иначе пользователь на миг видит "нет треков" прямо
+              //     перед тем, как трек начинает играть (путает).
+              //  2) треки в пуле закончились по-настоящему (например бан
+              //     всех треков в маленьком тестовом плейлисте) — тут
+              //     progress bar/controls рисовать нельзя (управление
+              //     несуществующим треком, экран выглядит "схлопнутым"),
+              //     показываем текст.
+              (provider.scheduleService.megaPlaylistTracks.isNotEmpty
+                  ? const Padding(
+                      padding: EdgeInsets.symmetric(vertical: RSpacing.lg),
+                      child: CircularProgressIndicator(
+                        valueColor: AlwaysStoppedAnimation<Color>(RColors.accent),
+                      ),
+                    )
+                  : const Padding(
+                      padding: EdgeInsets.symmetric(vertical: RSpacing.lg),
+                      child: Text(
+                        'Нет доступных треков',
+                        style: RText.trackSubtitle,
+                        textAlign: TextAlign.center,
+                      ),
+                    ))
             else ...[
               StreamingPlayerProgressBar(
                 positionStream: audioService.positionStream,
