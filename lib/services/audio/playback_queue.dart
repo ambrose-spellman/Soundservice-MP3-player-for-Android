@@ -87,6 +87,14 @@ class PlaybackQueue {
   /// Used to detect schedule transitions / server edits / new downloads.
   List<int> _builtPool = const [];
 
+  /// Track ids banned by the user (client-side, immediate). A ban doesn't
+  /// delete the locally cached audio file nor immediately update
+  /// [_playlists] (that only happens on the next full server sync) — without
+  /// this exclusion set, [_pick]/[refill] would happily re-select or
+  /// re-buffer a track the instant after it was banned (observed live: a
+  /// crossfade straight back into the just-banned track).
+  final Set<int> _bannedIds = {};
+
   /// Played-track history for user "previous" navigation (oldest → newest).
   /// Distinct from [_recent] (which is only for repeat-avoidance on pick).
   final List<Track> _history = [];
@@ -136,6 +144,17 @@ class PlaybackQueue {
     _builtPool = const [];
   }
 
+  /// Excludes [trackId] from selection immediately — purges it from the
+  /// forward buffer and blocks it from being picked/re-buffered again until
+  /// the next full playlists sync removes it server-side. Does NOT touch
+  /// [current]: if the banned track is currently playing, the caller is
+  /// responsible for calling [advance] afterward to move off it (same as
+  /// any other track-completion transition).
+  void banTrack(int trackId) {
+    _bannedIds.add(trackId);
+    _buffer.removeWhere((t) => t.id == trackId);
+  }
+
   /// Full reset (e.g. on logout). Clears everything including [current].
   void clear() {
     _current = null;
@@ -147,6 +166,7 @@ class PlaybackQueue {
     _builtPool = const [];
     _history.clear();
     _historyPos = null;
+    _bannedIds.clear();
   }
 
   // ── Core operations ──
@@ -265,7 +285,10 @@ class PlaybackQueue {
   void _dropInvalid(DateTime now, Set<int> downloadedTrackIds) {
     final activeIds = _activeTrackIds(now);
     _buffer.removeWhere(
-      (t) => !downloadedTrackIds.contains(t.id) || !activeIds.contains(t.id),
+      (t) =>
+          !downloadedTrackIds.contains(t.id) ||
+          !activeIds.contains(t.id) ||
+          _bannedIds.contains(t.id),
     );
   }
 
@@ -335,12 +358,14 @@ class PlaybackQueue {
     return ids;
   }
 
-  /// Sorted list of available (active ∩ downloaded) track ids.
+  /// Sorted list of available (active ∩ downloaded ∩ not banned) track ids.
   List<int> _poolSignature(DateTime now, Set<int> downloadedTrackIds) {
     final ids = <int>{};
     for (final p in _activePlaylists(now)) {
       for (final t in p.tracks) {
-        if (downloadedTrackIds.contains(t.id)) ids.add(t.id);
+        if (downloadedTrackIds.contains(t.id) && !_bannedIds.contains(t.id)) {
+          ids.add(t.id);
+        }
       }
     }
     final list = ids.toList()..sort();
@@ -356,6 +381,7 @@ class PlaybackQueue {
     final out = <Track>[];
     for (final t in p.tracks) {
       if (!downloadedTrackIds.contains(t.id)) continue;
+      if (_bannedIds.contains(t.id)) continue;
       final path = paths?[t.id];
       out.add(
         (path != null && (t.localPath == null || t.localPath!.isEmpty))

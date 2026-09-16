@@ -128,6 +128,83 @@ void main() {
   });
 
   // ═══════════════════════════════════════════
+  // Banned tracks — client-side ban must take effect immediately, without
+  // waiting for a server re-sync or for the local file to be deleted.
+  //
+  // Regression: live device log showed a ban immediately followed by
+  // "TRUE CROSSFADE (blacklist): <same track>" — the queue had no concept
+  // of a ban and just re-picked/re-buffered the same id right back, since
+  // the track was still "downloaded" (local file untouched by a ban) and
+  // still present in the playlist (client's _playlists copy isn't
+  // re-synced from the server until the next periodic fetch).
+  // ═══════════════════════════════════════════
+  group('PlaybackQueue — banned tracks', () {
+    test('a banned track is purged from the buffer immediately', () {
+      final q = PlaybackQueue(targetBufferSize: 5, random: Random(1))
+        ..setSongIsRandom(false)
+        ..updatePlaylists([pl(id: 1, trackIds: [1, 2, 3, 4, 5, 6])]);
+      q.advance(mon(12, 0), ids([1, 2, 3, 4, 5, 6]));
+      expect(q.upcoming.map((t) => t.id), contains(2));
+
+      q.banTrack(2);
+
+      expect(q.upcoming.map((t) => t.id), isNot(contains(2)));
+    });
+
+    test('a banned track is never picked again by refill/advance', () {
+      final q = PlaybackQueue(targetBufferSize: 3, random: Random(1))
+        ..setSongIsRandom(false)
+        ..updatePlaylists([pl(id: 1, trackIds: [1, 2])]);
+      final first = q.advance(mon(12, 0), ids([1, 2]))!;
+
+      q.banTrack(first.id);
+
+      // Only the other track is left in a 2-track pool — every subsequent
+      // pick must be it, never the banned one, however many times we ask.
+      final other = first.id == 1 ? 2 : 1;
+      for (var i = 0; i < 6; i++) {
+        expect(q.advance(mon(12, 0), ids([1, 2]))!.id, other);
+      }
+    });
+
+    test('banning the currently-playing track does not touch current — '
+        'the caller must call advance() to move off it', () {
+      final q = PlaybackQueue(random: Random(1))
+        ..setSongIsRandom(false)
+        ..updatePlaylists([pl(id: 1, trackIds: [1, 2, 3])]);
+      final current = q.advance(mon(12, 0), ids([1, 2, 3]))!;
+
+      q.banTrack(current.id);
+
+      expect(q.current?.id, current.id);
+    });
+
+    test('banning empties a 1-track pool — starves cleanly, no crash', () {
+      final q = PlaybackQueue(random: Random(1))
+        ..setSongIsRandom(false)
+        ..updatePlaylists([pl(id: 1, trackIds: [1])]);
+      q.advance(mon(12, 0), ids([1]));
+
+      q.banTrack(1);
+
+      expect(q.advance(mon(12, 0), ids([1])), isNull);
+      expect(q.isStarved, isTrue);
+    });
+
+    test('reconcile() also respects bans (pool-change detection)', () {
+      final q = PlaybackQueue(targetBufferSize: 5, random: Random(1))
+        ..setSongIsRandom(false)
+        ..updatePlaylists([pl(id: 1, trackIds: [1, 2, 3, 4, 5, 6])]);
+      q.advance(mon(12, 0), ids([1, 2, 3, 4, 5, 6]));
+
+      q.banTrack(3);
+      q.reconcile(mon(12, 0), ids([1, 2, 3, 4, 5, 6]));
+
+      expect(q.upcoming.map((t) => t.id), isNot(contains(3)));
+    });
+  });
+
+  // ═══════════════════════════════════════════
   // Repeat avoidance
   // ═══════════════════════════════════════════
   group('PlaybackQueue — repeat avoidance', () {

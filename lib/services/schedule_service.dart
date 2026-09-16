@@ -4593,13 +4593,23 @@ class ScheduleService extends ChangeNotifier {
   }
 
   // Удаляет трек из мега-плейлиста (например, при добавлении в черный список).
-  // Список — только для UI (счётчик/список треков); выбор трека для
-  // воспроизведения делает PlaybackQueue независимо и получает бан трека
-  // через обычный reconcile (трек просто пропадёт из кэша активных ID).
+  // _megaPlaylistTracks — только для UI (счётчик/список треков).
+  //
+  // ВАЖНО: PlaybackQueue.banTrack() ниже — это НЕ просто дублирование.
+  // Раньше комментарий здесь уверял, что бан "просто пропадёт из кэша
+  // активных ID" через обычный reconcile — неверно: бан не удаляет
+  // локальный аудиофайл и не обновляет _playlists немедленно (это только
+  // на следующей полной синхронизации с сервером), поэтому PlaybackQueue
+  // продолжал считать только что забаненный трек доступным и мог тут же
+  // вернуть/забуферизировать его снова — на реальном устройстве это
+  // выглядело как "TRUE CROSSFADE (blacklist): <тот же трек>" сразу после
+  // его бана. banTrack() исключает трек немедленно, до следующей синхронизации.
   void removeTrackFromMegaPlaylist(int trackId) {
     final initialLength = _megaPlaylistTracks.length;
     _megaPlaylistTracks.removeWhere((track) => track.id == trackId);
     final removed = initialLength - _megaPlaylistTracks.length;
+
+    _playbackQueue.banTrack(trackId);
 
     if (removed > 0) {
       notifyListeners();

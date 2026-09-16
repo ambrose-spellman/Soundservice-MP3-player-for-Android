@@ -1,22 +1,24 @@
-// Regression test: banning the currently-playing track used to leave the
-// player permanently stuck with no current track whenever the queue-driven
-// mirror (_currentShuffledTracks, just [current, next?]) only held the
-// current track with no "next" preloaded yet — a common state right after a
-// track starts. Removing the banned track emptied the mirror, and the old
-// code just stopped playback and returned without ever asking the queue for
-// a replacement, even though the real pool (mega-playlist) still had plenty
-// of other tracks.
+// Regression tests: banning the currently-playing track used to leave the
+// player either permanently stuck (empty mirror) or — worse — crossfading
+// right back into the SAME track it just banned.
 //
-// User-visible symptom: tap the blacklist button on the player's "Сейчас в
-// эфире" panel — the cover/controls vanish and NowPlayingCard shows its
-// loading spinner (currentTrack == null but the pool is non-empty, see
-// now_playing_card.dart) forever, since nothing ever repopulated
-// currentTrack. Looked like the player "ушёл на загрузку" (went into
-// loading) and never came back.
+// _currentShuffledTracks is just the queue-driven mirror [current, next?].
+// addCurrentTrackToBlacklist() used to only ask the queue (onRequestNextTrack,
+// i.e. PlaybackQueue.advance()) for a replacement when removing the banned
+// track emptied the mirror completely. If the mirror still had a preloaded
+// "next" slot, the code crossfaded straight into it WITHOUT ever calling
+// advance() — so PlaybackQueue.current silently stayed pointed at the
+// just-banned track. The next time the queue picked/refilled (which, per a
+// separate bug, didn't even know the track was banned — see
+// playback_queue_test.dart's "banned tracks" group), it could hand that same
+// stale id straight back out. Live device log showed exactly this:
+// "TRUE CROSSFADE (blacklist): <track>" immediately followed by another ban
+// of the identical id.
 //
-// Same fix shape as bug 74 (play() re-asking the queue when the mirror is
-// empty) — addCurrentTrackToBlacklist() now does the same right after the
-// removal empties the mirror, before falling back to stop().
+// Fixed by always committing the transition through the queue after a ban —
+// the same onRequestNextTrack()-then-_setMirrorFromQueue() pattern next()
+// already uses on every natural track completion — regardless of what
+// happened to be sitting in the mirror.
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
@@ -47,7 +49,7 @@ void main() {
       ..authCode = 'auth-code';
   });
 
-  group('addCurrentTrackToBlacklist — mirror refill after emptying', () {
+  group('addCurrentTrackToBlacklist — always commits the transition via the queue', () {
     test(
       'mirror had only the banned track (no next preloaded) — pulls a '
       'replacement from the queue instead of getting stuck',
@@ -79,19 +81,21 @@ void main() {
     );
 
     test(
-      'mirror had a next track preloaded — removal leaves it in place, '
-      'no queue call needed',
+      'mirror already had a next track preloaded — STILL asks the queue '
+      '(does not just consume the mirror-cached next), so the queue\'s own '
+      'current stays in sync and can never hand back the just-banned id',
       () async {
         final current = _track(1);
-        final next = _track(2);
+        final staleNext = _track(2); // what was preloaded before the ban
         service.state
-          ..currentShuffledTracks = [current, next]
+          ..currentShuffledTracks = [current, staleNext]
           ..currentTrackIndex = 0;
 
         var requestCount = 0;
+        final fromQueue = _track(999); // what the queue actually commits to
         service.onRequestNextTrack = () async {
           requestCount++;
-          return _track(999);
+          return fromQueue;
         };
 
         when(() => apiService.banSong(current.id, 'auth-code'))
@@ -103,14 +107,20 @@ void main() {
           await service.addCurrentTrackToBlacklist();
         } catch (_) {}
 
-        expect(requestCount, 0);
-        expect(service.currentTrack?.id, next.id);
+        expect(
+          requestCount,
+          1,
+          reason: 'must commit via the queue even when the mirror already '
+              'had a next track, or PlaybackQueue.current desyncs from '
+              'what is actually playing',
+        );
+        expect(service.currentTrack?.id, fromQueue.id);
       },
     );
 
     test(
-      'mirror emptied and the queue has nothing either — stops playback '
-      'cleanly instead of hanging forever',
+      'queue has nothing to give (starved) — stops playback cleanly '
+      'instead of hanging forever',
       () async {
         final current = _track(1);
         service.state

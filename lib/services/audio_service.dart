@@ -3051,29 +3051,30 @@ class AudioPlayerService {
         onRemoveTrackFromMegaPlaylist!(track.id);
       }
 
+      // ВАЖНО: В queue-driven режиме ВСЕГДА коммитим переход через
+      // onRequestNextTrack (= PlaybackQueue.advance()), а не просто
+      // доедаем то, что случайно осталось в зеркале [current, next?].
+      // Раньше, если "next" уже был подгружен в зеркало, код crossfade'ился
+      // прямо на него, ни разу не вызвав advance() — PlaybackQueue.current
+      // оставался протухшим (всё ещё указывал на только что забаненный
+      // трек). При следующем вызове advance() (или refill()) очередь,
+      // ничего не зная о бане, могла тут же вернуть/добавить в буфер ТОТ
+      // ЖЕ забаненный трек — на реальном устройстве наблюдалось буквально
+      // "TRUE CROSSFADE (blacklist): <тот же трек>" сразу после его бана.
+      // Это тот же коммит, что next() уже делает на каждом естественном
+      // завершении трека — здесь просто применяем его последовательно.
+      if (onRequestNextTrack != null) {
+        final picked = await onRequestNextTrack!.call();
+        if (picked != null) {
+          _setMirrorFromQueue(picked);
+        } else {
+          _currentShuffledTracks = [];
+        }
+      }
+
       if (_currentShuffledTracks.isEmpty) {
-        // ВАЖНО: Зеркало — это лишь [current, next?] из очереди в
-        // queue-driven режиме. Если "next" ещё не был подгружен (мирное
-        // зеркало из 1 элемента — обычное дело сразу после старта трека),
-        // удаление текущего опустошает его целиком, хотя в реальном пуле
-        // (мега-плейлисте) треков полно. Раньше это тихо стопало плеер
-        // навсегда — UI показывал бесконечный спиннер вместо следующего
-        // трека (баг: "после ЧС плеер ушёл на загрузку" и не вернулся).
-        // Просим у очереди свежий трек, как и в play() (баг 74), прежде
-        // чем сдаваться.
-        if (onRequestNextTrack != null) {
-          final refilled = await onRequestNextTrack!.call();
-          if (refilled != null) {
-            debugPrint(
-              '[AudioService] Mirror emptied after ban, pulled a track from queue',
-            );
-            _setMirrorFromQueue(refilled);
-          }
-        }
-        if (_currentShuffledTracks.isEmpty) {
-          await _audioPlayer.stop();
-          return;
-        }
+        await _audioPlayer.stop();
+        return;
       }
 
       if (_currentTrackIndex >= _currentShuffledTracks.length) {
