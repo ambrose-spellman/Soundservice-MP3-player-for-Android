@@ -108,6 +108,15 @@ class PlaybackQueue {
   Track? get current => _current;
   List<Track> get upcoming => List.unmodifiable(_buffer);
 
+  /// Whether [trackId] is currently excluded via [banTrack]. Lets integration
+  /// layers that rebuild their own UI-facing track lists from server/cache
+  /// data (e.g. ScheduleService's mega-playlist) filter out banned tracks
+  /// too — otherwise a banned track (server still lists it, file still
+  /// cached) reappears in the UI on the next rebuild even though this queue
+  /// will never select it again, showing a "loading" state that never
+  /// resolves instead of the correct empty state.
+  bool isBanned(int trackId) => _bannedIds.contains(trackId);
+
   /// The next track that will play — what the integration preloads for crossfade.
   /// During history replay (after `previous()`), the next track is the forward
   /// history entry, not the buffer head — keep peek consistent with [advance].

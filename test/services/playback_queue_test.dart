@@ -202,6 +202,20 @@ void main() {
 
       expect(q.upcoming.map((t) => t.id), isNot(contains(3)));
     });
+
+    test('isBanned() reflects banned state — lets integrations (e.g. '
+        "ScheduleService's UI-facing mega-playlist rebuild) filter banned "
+        'tracks out of their own lists too', () {
+      final q = PlaybackQueue(random: Random(1))
+        ..updatePlaylists([pl(id: 1, trackIds: [1, 2])]);
+
+      expect(q.isBanned(1), isFalse);
+
+      q.banTrack(1);
+
+      expect(q.isBanned(1), isTrue);
+      expect(q.isBanned(2), isFalse);
+    });
   });
 
   // ═══════════════════════════════════════════

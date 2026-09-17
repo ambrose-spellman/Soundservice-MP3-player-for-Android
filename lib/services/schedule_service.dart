@@ -377,31 +377,58 @@ class ScheduleService extends ChangeNotifier {
       return;
     }
 
-    // Собираем скачанные треки по всем активным плейлистам.
-    // getCachedTrackIdToPath(): один listdir + File.exists() для audio.mp3 —
-    // быстро и фильтрует in-progress .tmp загрузки. Также возвращает пути,
-    // поэтому треки сразу получают localPath.
-    //
-    // ВАЖНО: этот список больше НЕ определяет порядок/выбор воспроизведения —
-    // это делает PlaybackQueue (через _reconcileQueue() выше). Он служит только
-    // источником для UI (список треков мега-плейлиста, счётчик для блэклиста),
-    // поэтому порядок/балансировка/шаффл здесь не нужны — просто объединение
-    // без дублей. (Раньше здесь был round-robin/random balancing с решаффлом
-    // хвоста — именно этот код годами давал баг "залипание на паре треков",
-    // который мы фиксировали весь день; в queue-driven режиме он не нужен.)
+    _megaPlaylistTracks = await _collectMegaPlaylistTracks(activePlaylists);
+  }
+
+  /// Собирает скачанные треки по всем активным плейлистам в единый список
+  /// без дублей — источник для UI (список треков мега-плейлиста, счётчик
+  /// для блэклиста). Используется и в _createMegaPlaylist(), и в
+  /// _updateMegaPlaylist() — раньше это были две независимые копии одной и
+  /// той же логики, из-за чего фикс бана применился только к одной из них.
+  ///
+  /// getCachedTrackIdToPath(): один listdir + File.exists() для audio.mp3 —
+  /// быстро и фильтрует in-progress .tmp загрузки. Также возвращает пути,
+  /// поэтому треки сразу получают localPath.
+  //
+  // ВАЖНО: этот список больше НЕ определяет порядок/выбор воспроизведения —
+  // это делает PlaybackQueue (через _reconcileQueue()). Он служит только
+  // источником для UI, поэтому порядок/балансировка/шаффл здесь не нужны —
+  // просто объединение без дублей. (Раньше здесь был round-robin/random
+  // balancing с решаффлом хвоста — именно этот код годами давал баг
+  // "залипание на паре треков", который мы фиксировали весь день; в
+  // queue-driven режиме он не нужен.)
+  //
+  // ВАЖНО: исключаем PlaybackQueue.isBanned() — сервер может ещё отдавать
+  // забаненный трек в составе плейлиста, а локальный файл бан не удаляет,
+  // поэтому без этого фильтра забаненный трек возвращался бы сюда на
+  // каждой пересборке, хотя очередь его больше никогда не выберет. UI в
+  // этом случае показывал бы бесконечный спиннер ("треки есть, грузится")
+  // вместо корректного пустого состояния.
+  Future<List<Track>> _collectMegaPlaylistTracks(
+    List<Playlist> activePlaylists,
+  ) async {
     final cachedIdToPath = await _cacheService.getCachedTrackIdToPath();
     final seen = <int>{};
     final result = <Track>[];
     for (final playlist in activePlaylists) {
+      // ДИАГНОСТИКА: ловим случаи, когда в кэше плейлиста числится мало
+      // треков (playlist.tracks — устаревший локальный список), но на диске
+      // реально скачано намного больше.
+      final downloadedCount =
+          playlist.tracks.where((t) => cachedIdToPath.containsKey(t.id)).length;
+      debugPrint(
+        '[ScheduleService] MEGA-DEBUG "${playlist.name}": playlist.tracks=${playlist.tracks.length}, downloaded=$downloadedCount',
+      );
       for (final t in playlist.tracks) {
         final path = cachedIdToPath[t.id];
         if (path == null) continue;
+        if (_playbackQueue.isBanned(t.id)) continue;
         _trackIdToPlaylistName[t.id] = playlist.name;
         if (!seen.add(t.id)) continue;
         result.add(t.localPath != null ? t : t.copyWith(localPath: path));
       }
     }
-    _megaPlaylistTracks = result;
+    return result;
   }
 
   /// Получает скачанные треки для плейлиста
@@ -502,27 +529,9 @@ class ScheduleService extends ChangeNotifier {
         return;
       }
 
-      // Собираем скачанные треки по всем активным плейлистам (без дублей).
-      final cachedIdToPath = await _cacheService.getCachedTrackIdToPath();
-      final seen = <int>{};
-      final result = <Track>[];
-      for (final playlist in activePlaylists) {
-        // ДИАГНОСТИКА: ловим случаи, когда в кэше плейлиста числится мало
-        // треков (playlist.tracks — устаревший локальный список), но на диске
-        // реально скачано намного больше.
-        final downloadedCount =
-            playlist.tracks.where((t) => cachedIdToPath.containsKey(t.id)).length;
-        debugPrint(
-          '[ScheduleService] MEGA-DEBUG "${playlist.name}": playlist.tracks=${playlist.tracks.length}, downloaded=$downloadedCount',
-        );
-        for (final t in playlist.tracks) {
-          final path = cachedIdToPath[t.id];
-          if (path == null) continue;
-          _trackIdToPlaylistName[t.id] = playlist.name;
-          if (!seen.add(t.id)) continue;
-          result.add(t.localPath != null ? t : t.copyWith(localPath: path));
-        }
-      }
+      // Собираем скачанные треки по всем активным плейлистам (без дублей,
+      // без забаненных — см. _collectMegaPlaylistTracks()).
+      final result = await _collectMegaPlaylistTracks(activePlaylists);
 
       // Начинаем скачивание для новых активных плейлистов, чтобы их треки
       // стали доступны для воспроизведения. Используем реальный "предыдущий"
