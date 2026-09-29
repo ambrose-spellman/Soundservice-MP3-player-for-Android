@@ -332,15 +332,45 @@ class ApiService {
     }
   }
 
+  // ── Устойчивый 401 на периодических авторизационных проверках ──────────
+  // (getPlaylists/getSettings/getSongIsRandomSetting, опрашиваются каждую
+  // минуту фоновым таймером _playlistCheckTimer). Раньше логаутило на первом
+  // же 401/403/404 без единого подтверждения — при кратковременном сбое
+  // прокси/сервера (особенно вероятном во время параллельной докачки
+  // нескольких плейлистов, создающей пиковую нагрузку) случайный единичный
+  // ответ мгновенно выбивал клиента и требовал заново вводить код (баг:
+  // клиента "выкинуло из кабинета" ровно в момент пиковой фоновой докачки,
+  // лог обрывается без единой строки про 401 от sendChannelStatus/
+  // sendCurrentSong — то есть это отдельный путь logout, не тот, что уже
+  // защищён порогом в _recordTokenAuthResult ниже).
+  // 404 убран из набора совсем — это "эндпоинт не найден" (типичный
+  // побочный эффект деплоя/роутинга на сервере), а не признак отозванного
+  // токена. Оставлен только 401, и логаут срабатывает после 2 подряд идущих
+  // отказов — реальный отзыв токена держится на каждом вызове часами (см.
+  // комментарий у _recordTokenAuthResult), разовый сбой — нет.
+  int _consecutiveAuthCheckFailures = 0;
+  static const _authCheckFailureThreshold = 2;
+
   /// Централизованная проверка авторизации
   void _checkAuthorizationStatus(int? statusCode) {
-    if (statusCode == 401 || statusCode == 404 || statusCode == 403) {
-      debugPrint('[ApiService] Unauthorized ($statusCode) - logout');
-      onUnauthorized?.call();
+    if (statusCode == 401) {
+      _consecutiveAuthCheckFailures++;
+      debugPrint(
+        '[ApiService] Auth check failure #$_consecutiveAuthCheckFailures/$_authCheckFailureThreshold',
+      );
+      if (_consecutiveAuthCheckFailures >= _authCheckFailureThreshold) {
+        debugPrint('[ApiService] Sustained auth check failure (401) - logout');
+        _consecutiveAuthCheckFailures = 0;
+        onUnauthorized?.call();
+      }
       throw UnauthorizedException(
         'Код доступа недействителен',
         statusCode: statusCode,
       );
+    }
+    if (_consecutiveAuthCheckFailures > 0) {
+      debugPrint('[ApiService] Auth check recovered, resetting failure counter');
+      _consecutiveAuthCheckFailures = 0;
     }
   }
 
