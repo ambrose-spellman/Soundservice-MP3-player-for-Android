@@ -182,11 +182,29 @@ class ScheduleService extends ChangeNotifier {
   Future<void> _reconcileQueue() async {
     _syncQueueSource();
     final paths = await _cacheService.getCachedTrackIdToPath();
-    _playbackQueue.reconcile(
+    final result = _playbackQueue.reconcile(
       getNowSynced(),
       paths.keys.toSet(),
       downloadedPaths: paths,
     );
+
+    // ВАЖНО: canAutoStart ("текущего трека нет, но в буфере есть что играть")
+    // был спроектирован именно для само-восстановления плеера, когда он
+    // остановился при отсутствии активного плейлиста, а теперь плейлист
+    // появился (см. доккомент QueueReconcile в playback_queue.dart) — но
+    // сигнал никогда никуда не был подключён с самой миграции на очередь.
+    // Без этого плеер молча оставался остановленным до ручного нажатия
+    // Play — а если в момент нажатия по расписанию тоже ничего не активно
+    // (узкое окно сразу после правки расписания в админке), кнопка тоже
+    // ничего не делает, и восстановления не происходит вообще до следующей
+    // ручной попытки. Не трогаем реальную паузу пользователя — тот же
+    // принцип, что и везде в этом файле (_switchToPlaylist и т.п.).
+    if (result.canAutoStart && !_audioService.isPausedByUser) {
+      debugPrint(
+        '[ScheduleService] Queue can auto-start (was stopped, active playlist now available) — resuming',
+      );
+      unawaited(_audioService.play());
+    }
   }
 
   /// Запрос следующего трека у очереди (миграционная ветка) — коммитит переход.

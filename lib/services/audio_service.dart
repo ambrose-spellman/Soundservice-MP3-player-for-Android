@@ -798,6 +798,23 @@ class AudioPlayerService {
         debugPrint('[AudioService] Error: $e');
         debugPrint('[AudioService] ========================');
 
+        // ВАЖНО: Реклама — всегда локальные файлы, никогда не стримится
+        // (resolveLocalCommercialSource), поэтому "сетевая ошибка" во время
+        // рекламы почти наверняка протухшее событие от НЕСВЯЗАННОЙ фоновой
+        // операции (докачка/стрим следующего музыкального трека), всплывшее
+        // не вовремя через общий playbackEventStream. Каждый другой
+        // авто-переход в этом файле проверяет _isPlayingCommercial — здесь
+        // этой проверки не было, и next() ниже безусловно рвал рекламный
+        // блок (next() сбрасывает _isPlayingCommercial и запускает музыку)
+        // прямо посреди рекламы — баг "второй ролик не запустился, вместо
+        // него началась музыка, третий ролик вообще не прозвучал".
+        if (_isPlayingCommercial) {
+          debugPrint(
+            '[AudioService] Ignoring playback error during commercial (likely a stale event from an unrelated stream)',
+          );
+          return;
+        }
+
         // Проверяем, это ошибка сети?
         final errorString = e.toString().toLowerCase();
         final isNetworkError =
@@ -816,8 +833,13 @@ class AudioPlayerService {
               '[AudioService] No internet, switching to next track (will try local files)',
             );
 
-            // Останавливаем текущее воспроизведение
-            await pause();
+            // Останавливаем текущее воспроизведение. ВАЖНО: это системная,
+            // не пользовательская пауза — isUserAction: false, иначе
+            // _isPausedByUser залипает в true и следующая активация
+            // плейлиста по расписанию молча не запускает автоплей (тот же
+            // класс бага, что уже чинили для 59/65 — здесь этот вызов
+            // пропустили).
+            await pause(isUserAction: false);
 
             // Переключаемся на следующий трек (который будет искать локальный файл)
             if (_currentShuffledTracks.length > 1) {
