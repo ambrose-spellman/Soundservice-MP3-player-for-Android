@@ -934,6 +934,27 @@ class CacheService {
     }
   }
 
+  /// true, если у [track] есть URL обложки, но локальной обложки ещё нет.
+  ///
+  /// ВАЖНО: isTrackCached() выше проверяет ТОЛЬКО аудио — это осознанно
+  /// (обложка не должна блокировать готовность трека к воспроизведению).
+  /// Но из-за этого циклы докачки (_preloadPlaylistFirstTracksForAll,
+  /// _preloadNextTrackForPlaylist, балансировка) видят isTrackCached()==true
+  /// сразу как только аудио готово и больше НИКОГДА не трогают этот трек —
+  /// а скачивание обложки внутри downloadAndCacheTrackWithCover() делается
+  /// один раз без ретраев: один сетевой сбой навсегда оставляет трек без
+  /// обложки, хотя аудио полностью скачано (баг 66 — "все скачано, обложки
+  /// часто не показывает"). Используется в циклах докачки, чтобы не
+  /// пропускать такие треки — downloadSingleTrack()/downloadAndCacheTrackWithCover()
+  /// сами корректно пропустят уже готовое аудио и попробуют докачать только
+  /// недостающую обложку.
+  Future<bool> needsCoverDownload(Track track) async {
+    if (track.coverUrl == null || track.coverUrl!.isEmpty) return false;
+    final cachedTrack = await loadCachedTrack(track.id);
+    if (cachedTrack == null) return false; // аудио ещё не скачано — обычный путь докачки сам всё сделает
+    return !(await cachedTrack.hasCover());
+  }
+
   // Проверка, скачивается ли трек в данный момент
   bool isTrackDownloading(int trackId) {
     return _downloadingTracks[trackId] ?? false;

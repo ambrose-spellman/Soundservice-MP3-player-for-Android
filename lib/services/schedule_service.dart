@@ -4134,7 +4134,7 @@ class ScheduleService extends ChangeNotifier {
       trackIndex++;
 
       final isCached = await _cacheService.isTrackCached(track.id);
-      if (isCached) continue;
+      if (isCached && !await _cacheService.needsCoverDownload(track)) continue;
 
       try {
         final cachedTrack = await _cacheService.downloadSingleTrack(track);
@@ -4229,9 +4229,9 @@ class ScheduleService extends ChangeNotifier {
       final track = shuffledTracks[trackIndex];
       trackIndex++;
 
-      // Проверяем, не скачан ли уже трек
+      // Проверяем, не скачан ли уже трек (и не нужно ли всё же добрать обложку)
       final isCached = await _cacheService.isTrackCached(track.id);
-      if (isCached) {
+      if (isCached && !await _cacheService.needsCoverDownload(track)) {
         continue;
       }
 
@@ -4513,9 +4513,9 @@ class ScheduleService extends ChangeNotifier {
     for (int i = 0; i < shuffledTracks.length; i++) {
       final track = shuffledTracks[i];
 
-      // Проверяем, не скачан ли уже трек
+      // Проверяем, не скачан ли уже трек (и не нужно ли всё же добрать обложку)
       final isCached = await _cacheService.isTrackCached(track.id);
-      if (isCached) {
+      if (isCached && !await _cacheService.needsCoverDownload(track)) {
         continue;
       }
 
