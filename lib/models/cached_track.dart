@@ -67,11 +67,26 @@ class CachedTrack {
     return await audioFile.exists();
   }
 
-  /// Проверяет, есть ли обложка
+  /// Проверяет, есть ли обложка (и что файл не пустой/битый).
+  ///
+  /// ВАЖНО: раньше проверялось только File.exists() — но до фикса в
+  /// downloadAndCacheTrackWithCover() (скачивание во временный файл +
+  /// валидация размера перед rename) при обрыве соединения на диске мог
+  /// остаться 0-байтный/битый cover.jpg, который exists() считает валидным
+  /// навсегда. У треков, скачанных ДО этого фикса, такой файл мог уже лежать
+  /// в кеше — и needsCoverDownload() (см. cache_service.dart) на основе
+  /// одного только exists() решал, что обложка не нужна, и никогда её не
+  /// перекачивал (баг 66, часть 2 — после фикса самого скачивания старые
+  /// битые файлы всё ещё не подхватывались).
   Future<bool> hasCover() async {
     if (coverPath == null) return false;
     final coverFile = File(coverPath!);
-    return await coverFile.exists();
+    if (!await coverFile.exists()) return false;
+    try {
+      return await coverFile.length() > 0;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// Проверяет, что аудио файл скачан полностью и не поврежден
