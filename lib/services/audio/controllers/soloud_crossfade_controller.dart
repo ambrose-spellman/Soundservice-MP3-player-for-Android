@@ -614,24 +614,33 @@ class SoLoudCrossfadeController implements IAudioPlayer {
     if (_currentHandle == null) return;
     try {
       _soloud.setPause(_currentHandle!, true);
+    } catch (e) {
+      debugPrint('[SoLoud] Error pausing: $e');
+    } finally {
+      // ВАЖНО: обновляем состояние даже если нативный setPause() кинул
+      // исключение. Раньше _isPlaying/_isPaused выставлялись ПОСЛЕ вызова
+      // и внутри общего try — при исключении они не трогались и _isPlaying
+      // оставался true навсегда (rethrow не восстанавливает состояние, а
+      // единственные места сброса — успешные pause()/stop()). Дальше
+      // AudioPlayerService.play() имеет ранний выход "if (_audioPlayer.playing)
+      // return" — с залипшим true ЛЮБОЙ будущий play() (хоть кнопка, хоть
+      // автостарт после расписания) молча ничего не делает навсегда —
+      // баг "Play не отвечает, плеер завис".
       _isPlaying = false;
       _isPaused = true;
       _updateState(PlayerState.paused, false);
-
-      // Освобождаем audio focus и разрешаем Windows засыпать
-      try {
-        final session = await AudioSession.instance;
-        await session.setActive(false);
-      } catch (e) {
-        debugPrint('[SoLoud] Error deactivating audio session: $e');
-      }
-      allowWindowsSleep();
-
-      debugPrint('[SoLoud] Paused');
-    } catch (e) {
-      debugPrint('[SoLoud] Error pausing: $e');
-      rethrow;
     }
+
+    // Освобождаем audio focus и разрешаем Windows засыпать
+    try {
+      final session = await AudioSession.instance;
+      await session.setActive(false);
+    } catch (e) {
+      debugPrint('[SoLoud] Error deactivating audio session: $e');
+    }
+    allowWindowsSleep();
+
+    debugPrint('[SoLoud] Paused');
   }
 
   @override
