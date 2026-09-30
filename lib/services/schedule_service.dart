@@ -989,72 +989,7 @@ class ScheduleService extends ChangeNotifier {
       _isOnline = !results.contains(ConnectivityResult.none);
 
       if (_isOnline && !wasOnline) {
-        // Интернет появился
-        debugPrint('[ScheduleService] Internet connection restored');
-        _notificationController.add('internet_restored');
-
-        // ВАЖНО: Сбрасываем флаг паузы скачивания при восстановлении интернета
-        _isDownloadPaused = false;
-
-        // ВАЖНО: Выполняем обновления в фоне, чтобы не блокировать воспроизведение
-        // Используем unawaited для асинхронных операций
-        Future.microtask(() async {
-          try {
-            // Время синхронизируется автоматически через заголовок Date на
-            // любом успешном HTTP-ответе (см. _onServerDateReceived — HTTPS,
-            // в отличие от NTP/UDP-123, почти никогда не блокируется сетью).
-            // Этот запрос — повод получить свежий Date сразу после восстановления
-            // связи (заодно обновляет и сами плейлисты). Если часы устройства
-            // были неверны, дельта изменится и _onServerDateReceived сам
-            // пересчитает расписание/разморозит плеер.
-            await _checkAndUpdatePlaylists();
-
-            // Рекламный сервис использует отдельный ApiService и не получает
-            // connectivity-событие напрямую. Сразу сбрасываем его fetch-guard,
-            // обновляем кэш рекламы и проверяем слот, не дожидаясь минуты.
-            await _commercialService?.handleNetworkRestored();
-
-            // Если была загрузка когда отключился интернет, возобновляем
-            if (_wasDownloadingWhenOffline) {
-              _wasDownloadingWhenOffline = false;
-              final now = getNowSynced();
-              final activePlaylist = _playlists
-                  .where((playlist) => playlist.isActiveAt(now))
-                  .firstOrNull;
-              if (activePlaylist != null &&
-                  !isPlaylistReadyToPlay(activePlaylist.id)) {
-                // Запускаем загрузку в фоне, не блокируя воспроизведение
-                startProgressiveDownload(activePlaylist).catchError((e) {
-                  debugPrint(
-                    '[ScheduleService] Error resuming download after internet restore: $e',
-                  );
-                });
-              }
-            }
-
-            // Не пересобираем мега-плейлист поверх работающего аудио сразу
-            // после восстановления сети: при смене серверного времени/списка
-            // этот reconcile может остановить текущий кешированный трек.
-            // Очередной плановый тик обновит его уже безопасно.
-            if (!(_audioService.playing || _audioService.currentTrack != null)) {
-              // Плеер не играет - можно безопасно обновить мега-плейлист
-              // ВАЖНО: После обновления мега-плейлиста синхронизируем текущий индекс трека
-              _updateMegaPlaylist()
-                  .then((_) {
-                    // Синхронизируем индекс трека после обновления мега-плейлиста
-                    // чтобы гарантировать корректное переключение на следующий трек
-                    _audioService.syncCurrentTrackWithPlayer();
-                  })
-                  .catchError((e) {
-                    debugPrint(
-                      '[ScheduleService] Error updating mega playlist after internet restore: $e',
-                    );
-                  });
-            }
-          } catch (e) {
-            debugPrint('[ScheduleService] Error handling internet restore: $e');
-          }
-        });
+        _handleInternetRestored();
       } else if (!_isOnline && wasOnline) {
         // Интернет пропал
         debugPrint('[ScheduleService] Internet connection lost');
@@ -1085,6 +1020,89 @@ class ScheduleService extends ChangeNotifier {
         _notificationController.add('internet_lost');
       }
       }); // end debounce timer
+    });
+  }
+
+  /// Восстанавливает состояние сервиса после возврата интернета: сбрасывает
+  /// паузу докачки, будит рекламу (у неё свой ApiService, поэтому она не
+  /// получает connectivity-событие напрямую) и досрочно обновляет
+  /// расписание, не дожидаясь планового тика.
+  ///
+  /// ВАЖНО: вызывается не только из onConnectivityChanged — этот поток на
+  /// части устройств (особенно Windows) иногда просто не эмитит событие
+  /// восстановления сети, и тогда _isOnline замирал false навсегда, пока
+  /// приложение не перезапустят вручную: кнопка чёрного списка (читает
+  /// именно этот флаг через getIsOnline, см. _throwIfOfflineForBlacklist)
+  /// и кнопка "обновить рекламу" (застрявший CommercialService так и не
+  /// получал handleNetworkRestored()) продолжали писать "нет интернета"
+  /// при реально работающей сети. _onServerDateReceived — который
+  /// срабатывает на КАЖДОМ успешном HTTPS-ответе независимо от
+  /// connectivity-стрима — тоже зовёт этот метод при обнаружении, что
+  /// _isOnline всё ещё false, и служит подстраховкой.
+  void _handleInternetRestored() {
+    debugPrint('[ScheduleService] Internet connection restored');
+    _notificationController.add('internet_restored');
+
+    // ВАЖНО: Сбрасываем флаг паузы скачивания при восстановлении интернета
+    _isDownloadPaused = false;
+
+    // ВАЖНО: Выполняем обновления в фоне, чтобы не блокировать воспроизведение
+    Future.microtask(() async {
+      try {
+        // Время синхронизируется автоматически через заголовок Date на
+        // любом успешном HTTP-ответе (см. _onServerDateReceived — HTTPS,
+        // в отличие от NTP/UDP-123, почти никогда не блокируется сетью).
+        // Этот запрос — повод получить свежий Date сразу после восстановления
+        // связи (заодно обновляет и сами плейлисты). Если часы устройства
+        // были неверны, дельта изменится и _onServerDateReceived сам
+        // пересчитает расписание/разморозит плеер.
+        await _checkAndUpdatePlaylists();
+
+        // Рекламный сервис использует отдельный ApiService и не получает
+        // connectivity-событие напрямую. Сразу сбрасываем его fetch-guard,
+        // обновляем кэш рекламы и проверяем слот, не дожидаясь минуты.
+        await _commercialService?.handleNetworkRestored();
+
+        // Если была загрузка когда отключился интернет, возобновляем
+        if (_wasDownloadingWhenOffline) {
+          _wasDownloadingWhenOffline = false;
+          final now = getNowSynced();
+          final activePlaylist = _playlists
+              .where((playlist) => playlist.isActiveAt(now))
+              .firstOrNull;
+          if (activePlaylist != null &&
+              !isPlaylistReadyToPlay(activePlaylist.id)) {
+            // Запускаем загрузку в фоне, не блокируя воспроизведение
+            startProgressiveDownload(activePlaylist).catchError((e) {
+              debugPrint(
+                '[ScheduleService] Error resuming download after internet restore: $e',
+              );
+            });
+          }
+        }
+
+        // Не пересобираем мега-плейлист поверх работающего аудио сразу
+        // после восстановления сети: при смене серверного времени/списка
+        // этот reconcile может остановить текущий кешированный трек.
+        // Очередной плановый тик обновит его уже безопасно.
+        if (!(_audioService.playing || _audioService.currentTrack != null)) {
+          // Плеер не играет - можно безопасно обновить мега-плейлист
+          // ВАЖНО: После обновления мега-плейлиста синхронизируем текущий индекс трека
+          _updateMegaPlaylist()
+              .then((_) {
+                // Синхронизируем индекс трека после обновления мега-плейлиста
+                // чтобы гарантировать корректное переключение на следующий трек
+                _audioService.syncCurrentTrackWithPlayer();
+              })
+              .catchError((e) {
+                debugPrint(
+                  '[ScheduleService] Error updating mega playlist after internet restore: $e',
+                );
+              });
+        }
+      } catch (e) {
+        debugPrint('[ScheduleService] Error handling internet restore: $e');
+      }
     });
   }
 
@@ -3814,6 +3832,13 @@ class ScheduleService extends ChangeNotifier {
 
   void _onServerDateReceived(DateTime serverUtc) {
     if (_isDisposed) return;
+    // Подстраховка: см. комментарий у _handleInternetRestored — успешный
+    // HTTPS-ответ сам по себе доказывает, что сеть есть, даже если
+    // onConnectivityChanged не сообщил об этом.
+    if (!_isOnline) {
+      _isOnline = true;
+      _handleInternetRestored();
+    }
     if (_clockSkewDetected) {
       _clockSkewDetected = false;
       notifyListeners();
