@@ -985,6 +985,20 @@ class CommercialService extends ChangeNotifier {
       _lastPlayTime.clear(); // Очищаем счетчик в памяти
       _authCode = null; // Очищаем код авторизации
 
+      // ВАЖНО: сбрасываем guard-флаги и очередь. Если logout случился прямо
+      // во время/сразу после рекламы (гонка с ScheduleService.logout(),
+      // который останавливает audioService параллельно), эти флаги могли
+      // остаться true навсегда — до этого фикса ничто их здесь не трогало.
+      // Застрявший _isPlayingCommercials означает, что
+      // _checkAndPlayCommercialsImpl() молча пропускает КАЖДУЮ проверку
+      // ("Already playing commercials, skipping") уже в новой сессии после
+      // повторного логина — реклама честно докачивается в кэш, но никогда
+      // не проигрывается (баг 5).
+      _isPlayingCommercials = false;
+      _isCheckingCommercials = false;
+      _isDownloadingCommercials = false;
+      _commercialQueue = [];
+
       // Останавливаем таймер
       _checkTimer?.cancel();
       _checkTimer = null;
