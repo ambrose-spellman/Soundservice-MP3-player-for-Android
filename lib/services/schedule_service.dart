@@ -977,6 +977,24 @@ class ScheduleService extends ChangeNotifier {
     _audioService.setApiService(_apiService);
     // AuthCode будет установлен позже в initialize()
 
+    _subscribeToConnectivity();
+  }
+
+  /// Подписывается на изменения сети. Вынесено из конструктора в отдельный
+  /// метод и вызывается ЕЩЁ РАЗ из initialize() — ScheduleService живёт как
+  /// синглтон (создаётся один раз в AppProvider) и конструктор с этой
+  /// подпиской выполняется ровно один раз за всё время жизни процесса, а
+  /// logout() отменял _connectivitySubscription, но ничто не пересоздавало
+  /// её при следующем входе. После ПЕРВОГО логаута за сессию приложения
+  /// живое отслеживание сети было мертво навсегда: кнопка чёрного списка и
+  /// "обновить рекламу" продолжали писать "нет интернета" даже при рабочей
+  /// сети (баги 4/5), пока помогало только самолечение в
+  /// _onServerDateReceived — а у CommercialService свой отдельный
+  /// ApiService, на который это самолечение не распространялось. cancel()
+  /// на уже отменённой/null подписке безопасен, так что повторный вызов
+  /// из initialize() просто пересоздаёт её.
+  void _subscribeToConnectivity() {
+    _connectivitySubscription?.cancel();
     _connectivitySubscription = Connectivity().onConnectivityChanged.listen((
       List<ConnectivityResult> results,
     ) {
@@ -1317,6 +1335,12 @@ class ScheduleService extends ChangeNotifier {
     _isDisposed = false;
     _authCode = authCode;
     _checkAuth = checkAuth;
+
+    // logout() отменяет connectivity-подписку, а конструктор (где она
+    // изначально создаётся) выполняется только один раз за жизнь синглтона —
+    // пересоздаём её на каждый вход, иначе после первого logout живое
+    // отслеживание сети мертво до перезапуска приложения (баги 4/5).
+    _subscribeToConnectivity();
 
     // ВАЖНО: Контроллеры не закрываются в logout, только в dispose()
     // Это позволяет использовать их после повторной инициализации
@@ -1844,6 +1868,22 @@ class ScheduleService extends ChangeNotifier {
 
     // Текущий плейлист стал неактивным
     if (previousActiveId != null && !currentActiveIds.contains(previousActiveId)) {
+      _currentActivePlaylist = null;
+      _megaPlaylistTracks.clear();
+      _audioService.updateActivePlaylists([]);
+
+      if (_audioService.isPlayingCommercial) {
+        // ВАЖНО: см. тот же guard в _updateMegaPlaylist() (баги 61/62/63) и
+        // в _updatePlaylistsFromServer (баги 6/7) — реклама может играть и
+        // полностью офлайн (из локального кеша), пока этот тик срабатывает
+        // каждую минуту. Не рвём её clearAllTracks()/stop().
+        debugPrint(
+          '[ScheduleService] (offline) Current playlist became inactive during commercial — deferring stop until commercial/track completes',
+        );
+        notifyListeners();
+        return;
+      }
+
       debugPrint('[ScheduleService] (offline) Current playlist became inactive, stopping');
       if (isPlaying) {
         try {
@@ -1853,9 +1893,6 @@ class ScheduleService extends ChangeNotifier {
           await _audioService.stop();
         }
       }
-      _currentActivePlaylist = null;
-      _megaPlaylistTracks.clear();
-      _audioService.updateActivePlaylists([]);
       _audioService.clearAllTracks();
       notifyListeners();
       return;
@@ -2013,25 +2050,44 @@ class ScheduleService extends ChangeNotifier {
           
           // Если текущий плейлист стал неактивным
           if (previousActiveId != null && !currentActiveIds.contains(previousActiveId)) {
-            debugPrint(
-              '[ScheduleService] Current playlist became inactive, stopping playback',
-            );
-            final isPlaying = _audioService.playing || _audioService.currentTrack != null;
-            if (isPlaying) {
-              try {
-                await _audioService.fadeOut(const Duration(milliseconds: 2000));
-                await _audioService.stop();
-              } catch (e) {
-                await _audioService.stop();
-              }
-            } else {
-              await _audioService.stop();
-            }
             _currentActivePlaylist = null;
             _megaPlaylistTracks.clear();
             _audioService.updateActivePlaylists([]);
-            _audioService.clearAllTracks();
-            notifyListeners();
+
+            if (_audioService.isPlayingCommercial) {
+              // ВАЖНО: тот же guard, что и в _updateMegaPlaylist() (баги
+              // 61/62/63) — реклама сейчас звучит, НЕ дёргаем
+              // stop()/clearAllTracks(). clearAllTracks() стирает
+              // _currentShuffledTracks, из которого CommercialPlaybackManager
+              // резолвит трек для возврата к музыке после рекламы — при
+              // пустом списке возврат молча не происходит. Этот путь
+              // (реконсайл БЕЗ изменений с сервера, только по расписанию)
+              // раньше не проверял isPlayingCommercial вообще и обрывал
+              // рекламу/зависал плеер (баги 6/7 — "реклама прервалась",
+              // "новый плейлист встал на паузу"). Даём треку доиграть,
+              // onTrackCompleted сам остановит воспроизведение.
+              debugPrint(
+                '[ScheduleService] Current playlist became inactive during commercial — deferring stop until commercial/track completes',
+              );
+              notifyListeners();
+            } else {
+              debugPrint(
+                '[ScheduleService] Current playlist became inactive, stopping playback',
+              );
+              final isPlaying = _audioService.playing || _audioService.currentTrack != null;
+              if (isPlaying) {
+                try {
+                  await _audioService.fadeOut(const Duration(milliseconds: 2000));
+                  await _audioService.stop();
+                } catch (e) {
+                  await _audioService.stop();
+                }
+              } else {
+                await _audioService.stop();
+              }
+              _audioService.clearAllTracks();
+              notifyListeners();
+            }
           }
           
           // Если появились активные плейлисты, а плеер остановлен
@@ -4815,22 +4871,37 @@ class ScheduleService extends ChangeNotifier {
 
 
         if (needToDownload > 0) {
-          for (int i = 0; i < needToDownload; i++) {
-            // ВАЖНО: Проверяем интернет перед каждой итерацией скачивания
-            if (!_isOnline) {
-              debugPrint(
-                '[ScheduleService] Internet connection lost during sequential download, stopping',
-              );
-              _isDownloadPaused = true;
-              _wasDownloadingWhenOffline = true;
-              break; // Прерываем скачивание, но продолжаем воспроизведение из кеша
-            }
+          // ВАЖНО: try/catch вокруг всего цикла — раньше необработанное
+          // исключение внутри _downloadFirstUndownloadedTrack() (например,
+          // из isTrackCached()/needsCoverDownload() ДО их собственного
+          // внутреннего try) вылетало прямо отсюда и пропускало сброс
+          // _isDownloading/_currentDownloadingPlaylist ниже. Залипший
+          // _isDownloading=true навсегда блокирует guard в начале этого
+          // метода (isCurrentlyDownloadingThisPlaylist) — каждый следующий
+          // onTrackStarted для этого плейлиста молча выходит, считая что
+          // скачивание "уже идёт" — баг "тупит обновление плейлистов".
+          try {
+            for (int i = 0; i < needToDownload; i++) {
+              // ВАЖНО: Проверяем интернет перед каждой итерацией скачивания
+              if (!_isOnline) {
+                debugPrint(
+                  '[ScheduleService] Internet connection lost during sequential download, stopping',
+                );
+                _isDownloadPaused = true;
+                _wasDownloadingWhenOffline = true;
+                break; // Прерываем скачивание, но продолжаем воспроизведение из кеша
+              }
 
+              debugPrint(
+                '[ScheduleService] Downloading track ${i + 1}/$needToDownload from ${playlistToDownloadFrom.name}',
+              );
+              // Всегда скачиваем первый нескачанный трек из выбранного плейлиста
+              await _downloadFirstUndownloadedTrack(playlistToDownloadFrom.id);
+            }
+          } catch (e) {
             debugPrint(
-              '[ScheduleService] Downloading track ${i + 1}/$needToDownload from ${playlistToDownloadFrom.name}',
+              '[ScheduleService] Error during sequential download from ${playlistToDownloadFrom.name}: $e',
             );
-            // Всегда скачиваем первый нескачанный трек из выбранного плейлиста
-            await _downloadFirstUndownloadedTrack(playlistToDownloadFrom.id);
           }
         } else {
           debugPrint(
