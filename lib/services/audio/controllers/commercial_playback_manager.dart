@@ -209,6 +209,20 @@ class CommercialPlaybackManager {
     } catch (e) {
       debugPrint('[AudioService] Error playing commercials: $e');
     } finally {
+      // ВАЖНО: сбрасываем БЕЗУСЛОВНО, до ветвления ниже. Раньше это стояло
+      // только в ветке "есть куда возвращаться" (currentShuffledTracks
+      // непустой и currentTrackIndex в диапазоне) — в ветке else (список
+      // треков опустел или индекс уехал за границу, пока играла реклама,
+      // например мега-плейлист успел пересобраться) флаг оставался true
+      // НАВСЕГДА. Дальше это тихо ломает две независимые вещи: (1)
+      // audio_service.dart — обработчик естественного завершения трека
+      // игнорирует ProcessingState.completed, пока isPlayingCommercial;
+      // (2) schedule_service.dart._updateMegaPlaylist() каждый раз
+      // откладывает плановую смену плейлиста "до конца рекламы", которая
+      // уже никогда не закончится — баг "реклама прозвучала, трек как будто
+      // начался и завис, время работы плейлиста не обновилось".
+      _state.isPlayingCommercial = false;
+
       // ===== CROSSFADE: Последний ролик → Музыка (2 сек) =====
       if (_state.currentShuffledTracks.isNotEmpty &&
           _state.currentTrackIndex < _state.currentShuffledTracks.length) {
@@ -220,7 +234,6 @@ class CommercialPlaybackManager {
 
         _state.isResumingAfterCommercial = true;
         _state.resumeStartTime = DateTime.now();
-        _state.isPlayingCommercial = false;
 
         _state.shouldNotifyTrackStarted = false;
         _state.pendingTrackId = null;
