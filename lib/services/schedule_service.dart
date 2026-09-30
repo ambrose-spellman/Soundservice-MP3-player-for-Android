@@ -972,6 +972,12 @@ class ScheduleService extends ChangeNotifier {
     // флапа интернета (баг 79).
     _audioService.getIsOnline = () => _isOnline;
 
+    // Защищает реально играющий трек от авто-эвикции по LRU, когда
+    // упираемся в пользовательский лимит кэша (см. CacheService.
+    // currentlyPlayingTrackIdProvider / downloadAndCacheTrackWithCover).
+    CacheService.currentlyPlayingTrackIdProvider =
+        () => _audioService.currentTrack?.id;
+
     // Передаем сервисы в AudioPlayerService
     _audioService.setCacheService(_cacheService);
     _audioService.setApiService(_apiService);

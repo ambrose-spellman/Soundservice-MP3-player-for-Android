@@ -1970,6 +1970,23 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
         : defaultCacheLimitGb;
     CacheService.cacheLimitBytes = _cacheLimitBytesFor(_cacheLimitGb);
     await _scheduleService.cacheService.ensureCacheSizeInitialized();
+
+    // ВАЖНО: лимит из прошлой сессии применяется на каждом старте, но раньше
+    // ничего не проверяло, не вырос ли кэш выше него, пока приложение не
+    // работало (например плейлисты на сервере поменялись). Эвикция раньше
+    // запускалась только из интерактивного тапа по 1/3/6 ГБ в setCacheLimitGb()
+    // — если лимит уже был превышен при старте, все новые закачки блокировались
+    // без единой попытки освободить место (см. также авто-эвикцию в
+    // CacheService.downloadAndCacheTrackWithCover — этот вызов страхует
+    // именно момент холодного старта, до первой попытки скачивания).
+    final limitBytes = CacheService.cacheLimitBytes;
+    if (limitBytes != null) {
+      await _scheduleService.cacheService.evictLruUntilUnderLimit(
+        limitBytes,
+        protectedTrackId: _scheduleService.audioService.currentTrack?.id,
+      );
+    }
+
     _hasSeenCacheLimitPrompt = prefs.getBool(_cacheLimitPromptSeenKey) ?? false;
     notifyListeners();
   }

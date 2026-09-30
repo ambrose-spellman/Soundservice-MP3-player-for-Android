@@ -105,6 +105,12 @@ class CacheService {
   /// байтах, выставляется из AppProvider.setCacheLimitGb().
   static int? cacheLimitBytes;
 
+  /// ID трека, который сейчас реально играет — если задан, автоматическая
+  /// LRU-эвикция ниже (см. isOverCacheLimit gate в downloadAndCacheTrackWithCover)
+  /// никогда не удалит именно его, даже если он самый "давний" по LRU.
+  /// Выставляется один раз из ScheduleService.
+  static int? Function()? currentlyPlayingTrackIdProvider;
+
   /// Текущий известный размер кэша в байтах — считается один раз через
   /// полный обход диска (ensureCacheSizeInitialized), затем обновляется
   /// инкрементально на каждой закачке/удалении, чтобы не гонять
@@ -535,13 +541,37 @@ class CacheService {
         // размер, места на диске не прибавляет).
         await ensureCacheSizeInitialized();
         if (isOverCacheLimit) {
+          // ВАЖНО: раньше это было тупиковым — лимит выставляется один раз
+          // из AppProvider._loadCacheLimitGb() при каждом старте приложения,
+          // но LRU-эвикция (evictLruUntilUnderLimit) запускалась ТОЛЬКО из
+          // интерактивного тапа по 1/3/6 ГБ в настройках. Как только кэш
+          // естественным образом достигал лимита в фоне (без участия
+          // пользователя), ВСЕ новые закачки блокировались навсегда — даже
+          // для плейлиста, который вот-вот станет активным по расписанию.
+          // Utром плейлист активировался, но у него не было ни одного
+          // скачанного трека и взяться им было неоткуда — плеер не мог
+          // ни автостартовать (canAutoStart ждёт хоть один играбельный
+          // трек), ни завестись по ручному Play. Теперь при упоре в лимит
+          // сначала пробуем вытеснить по LRU (не трогая трек, который
+          // играет прямо сейчас) и только если места всё равно не
+          // хватило — пропускаем закачку, как раньше.
           debugPrint(
             '[CacheService] Cache limit reached '
             '(${(_cachedTotalBytes / 1024 / 1024).toStringAsFixed(0)} MB / '
             '${(cacheLimitBytes! / 1024 / 1024).toStringAsFixed(0)} MB) — '
-            'skipping download of track $trackId',
+            'attempting LRU eviction to make room for track $trackId',
           );
-          return null;
+          await evictLruUntilUnderLimit(
+            cacheLimitBytes!,
+            protectedTrackId: currentlyPlayingTrackIdProvider?.call(),
+          );
+          if (isOverCacheLimit) {
+            debugPrint(
+              '[CacheService] Still over cache limit after LRU eviction — '
+              'skipping download of track $trackId',
+            );
+            return null;
+          }
         }
         _downloadingTracks[trackId] = true;
         _downloadStatusController.add(Map.from(_downloadingTracks));
