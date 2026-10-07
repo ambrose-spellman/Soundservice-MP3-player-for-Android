@@ -2267,6 +2267,38 @@ class AudioPlayerService {
       }
 
       await _audioPlayer.play();
+
+      // ВАЖНО: _audioPlayer.play() может тихо ничего не сделать, если
+      // нативный движок остался без загруженного источника — например из-за
+      // гонки двух параллельных вызовов setPlaylist()/play() на один и тот
+      // же плейлист (баги 59/65/72: плейлист активировался по расписанию,
+      // но не заиграл, и кнопка Play переставала на что-либо реагировать).
+      // Раньше код слепо верил, что play() отработал — выставлял
+      // _wasPlaying=true и логировал "Playback started", хотя из динамиков
+      // ничего не звучало и _audioPlayer.playing оставался false. Каждый
+      // следующий play() (хоть кнопка, хоть автостарт) повторял тот же
+      // молчаливый цикл навсегда, потому что ничто не замечало неудачу.
+      // Проверяем факт и один раз пробуем переустановить трек перед тем,
+      // как сдаться — тот же паттерн самолечения, что и выше для пустого
+      // зеркала очереди.
+      if (!_audioPlayer.playing) {
+        debugPrint(
+          '[AudioService] play() returned but engine is not actually playing — retrying once with a fresh source',
+        );
+        try {
+          await _setCurrentTrack(_currentTrackIndex, 0, false, true, false);
+          await _audioPlayer.play();
+        } catch (e) {
+          debugPrint('[AudioService] Retry after silent play() failure errored: $e');
+        }
+        if (!_audioPlayer.playing) {
+          debugPrint(
+            '[AudioService] play() still not actually playing after retry — giving up for this attempt',
+          );
+          return;
+        }
+      }
+
       _wasPlaying = true;
       _isPausedByUser =
           false; // Сбрасываем флаг паузы при явном запуске пользователем

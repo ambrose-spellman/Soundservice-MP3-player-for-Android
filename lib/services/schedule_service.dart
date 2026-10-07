@@ -3131,16 +3131,21 @@ class ScheduleService extends ChangeNotifier {
       );
 
       if (isReady && finalDownloadedCount >= 2) {
-        // Плейлист готов - устанавливаем и начинаем воспроизведение
+        // ВАЖНО: НЕ вызываем setPlaylist() повторно здесь. _checkPlaylistReadiness()
+        // выше уже вызвал его сам (мы выставили _currentActivePlaylist = playlist
+        // ещё в начале этого метода, так что её внутренняя проверка
+        // "_currentActivePlaylist?.id == playlist.id" всегда истинна, когда isReady
+        // стал true). Второй параллельный вызов setPlaylist() на тот же плейлист
+        // гонялся с ещё не завершившимся первым: forceReinit одного вызова рвал
+        // _currentSource другого прямо посреди установки — play() потом молча
+        // не находил источник (SoLoud-контроллер тихо не делал ничего, но
+        // AudioPlayerService.play() всё равно рапортовал "Playback started").
+        // Плеер застревал: воспроизведение считалось начавшимся, но из динамиков
+        // ничего не звучало, и кнопка Play переставала на что-либо реагировать
+        // (баги 59/65/72 — плейлист активировался по расписанию, но не заиграл).
         debugPrint(
-          '[ScheduleService] Playlist ready, setting in audio service',
+          '[ScheduleService] Playlist ready (setPlaylist already called by _checkPlaylistReadiness)',
         );
-        // ВАЖНО: Устанавливаем перемешанные треки перед setPlaylist
-        final shuffledTracks = _playlistShuffledTracks[playlist.id];
-        if (shuffledTracks != null && shuffledTracks.isNotEmpty) {
-          _audioService.setShuffledTracks(shuffledTracks);
-        }
-        await _audioService.setPlaylist(playlist, useExistingShuffle: true);
 
         // ВАЖНО: Ждем установки трека перед уведомлением UI
         // Это гарантирует, что currentTrack будет доступен в UI
