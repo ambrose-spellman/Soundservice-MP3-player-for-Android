@@ -26,7 +26,12 @@ class _SaveLogButtonState extends State<SaveLogButton> {
       await Future.delayed(const Duration(milliseconds: 300)); // дать flush осесть
       final files = await AppLogger.listLogFiles();
       if (files.isEmpty) {
-        _show('Лог-файл не найден');
+        final reason = AppLogger.lastInitError;
+        _show(
+          reason == null
+              ? 'Лог-файл не найден'
+              : 'Лог-файл не найден (логирование не запустилось: $reason)',
+        );
         return;
       }
       final src = files.first;

@@ -20,18 +20,46 @@ class AppLogger {
   static bool _initialized = false;
   static bool _fileSizeLimitReached = false;
 
+  /// Причина, по которой init() не смог завести логирование ни в одной из
+  /// директорий — null, если либо всё получилось, либо init() ещё не
+  /// вызывался. Раньше любая ошибка (в т.ч. недоступная для записи
+  /// %LOCALAPPDATA%\SoundService\logs — например на киоске с урезанными
+  /// правами профиля) тихо проглатывалась пустым catch(_){} — пользователь
+  /// находил ПУСТУЮ папку логов без единой подсказки почему, и жаловался
+  /// "папка с логами пустая" без возможности её диагностировать. Показывается
+  /// в SaveLogButton, когда файлов не нашлось.
+  static String? lastInitError;
+
   static Future<void> init() async {
     if (_initialized) return;
-    try {
-      final base = await _logsBaseDir();
-      final dir = Directory('${base.path}${Platform.pathSeparator}logs');
-      if (!await dir.exists()) await dir.create(recursive: true);
-      _logsDir = dir.path;
+    // ВАЖНО: пробуем несколько директорий по очереди вместо одной жёстко
+    // заданной. Если основная (AppData/внешнее хранилище) недоступна для
+    // записи — например ограниченный профиль пользователя в Task Scheduler-
+    // автозапуске — логирование раньше просто не работало весь сеанс.
+    final candidates = <Future<Directory> Function()>[
+      _logsBaseDir,
+      () async => getApplicationSupportDirectory(),
+      () async => Directory.systemTemp,
+    ];
 
-      await _openTodayFile();
-      _deleteOldLogs(); // в фоне, не ждём
-      _initialized = true;
-    } catch (_) {}
+    final errors = <String>[];
+    for (final getBase in candidates) {
+      try {
+        final base = await getBase();
+        final dir = Directory('${base.path}${Platform.pathSeparator}logs');
+        if (!await dir.exists()) await dir.create(recursive: true);
+        _logsDir = dir.path;
+
+        await _openTodayFile();
+        _deleteOldLogs(); // в фоне, не ждём
+        _initialized = true;
+        lastInitError = null;
+        return;
+      } catch (e) {
+        errors.add(e.toString());
+      }
+    }
+    lastInitError = errors.join(' | ');
   }
 
   /// Базовая директория для логов.

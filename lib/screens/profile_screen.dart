@@ -537,7 +537,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 children: [
                   Expanded(
                     child: Text(
-                      logsPath.isEmpty ? 'Логи не инициализированы' : logsPath,
+                      logsPath.isEmpty
+                          ? (AppLogger.lastInitError == null
+                              ? 'Логи не инициализированы'
+                              : 'Логи не инициализированы: ${AppLogger.lastInitError}')
+                          : logsPath,
                       style: const TextStyle(
                         color: AppColors.textSecondary,
                         fontSize: 12,
