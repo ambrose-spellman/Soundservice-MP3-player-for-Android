@@ -137,6 +137,22 @@ class ScheduleService extends ChangeNotifier {
   final Map<int, bool> _playlistReadyToPlay =
       {}; // playlistId -> ready (min 2 tracks)
 
+  // ВАЖНО: true во время AppProvider._selectAndSetupPlaylist() при старте
+  // приложения. Фоновый прелоад, запущенный (не дожидаясь) внутри
+  // initialize(), может докачать первые треки и вызвать _updateMegaPlaylist()
+  // → _reconcileQueue() → canAutoStart ПАРАЛЛЕЛЬНО с тем, как
+  // _selectAndSetupPlaylist() сама строит Mega Playlist и зовёт setPlaylist().
+  // Оба пути независимо вызывают "выставить текущий трек"/forceReinit()
+  // движка — если они переплетаются, движок физически играет трек из
+  // ОДНОГО вызова, пока UI (currentTrack) уже показывает трек из ДРУГОГО —
+  // "играет песня из одного плейлиста, показывается из другого", особенно
+  // заметно на первом запуске после перезагрузки ПК. AppProvider выставляет
+  // этот флаг на время своего единственного официального startup-пути —
+  // canAutoStart сам по себе остаётся рабочим для ВСЕХ случаев после
+  // старта (возврат из паузы по расписанию и т.п.), просто не лезет в
+  // узкое окно, где плеер и так уже настраивается явно.
+  bool suppressAutoStartOnInit = false;
+
   // Отслеживание состояния интернета
   bool _isOnline = true;
   bool _wasDownloadingWhenOffline = false;
@@ -199,11 +215,20 @@ class ScheduleService extends ChangeNotifier {
     // ничего не делает, и восстановления не происходит вообще до следующей
     // ручной попытки. Не трогаем реальную паузу пользователя — тот же
     // принцип, что и везде в этом файле (_switchToPlaylist и т.п.).
-    if (result.canAutoStart && !_audioService.isPausedByUser) {
+    if (result.canAutoStart &&
+        !_audioService.isPausedByUser &&
+        !suppressAutoStartOnInit &&
+        !_isSwitchingPlaylist) {
       debugPrint(
         '[ScheduleService] Queue can auto-start (was stopped, active playlist now available) — resuming',
       );
       unawaited(_audioService.play());
+    } else if (result.canAutoStart &&
+        (suppressAutoStartOnInit || _isSwitchingPlaylist)) {
+      debugPrint(
+        '[ScheduleService] Queue can auto-start, but suppressed — '
+        '${_isSwitchingPlaylist ? "_switchToPlaylist() already in flight" : "app startup is still setting up the player itself"}',
+      );
     }
   }
 
@@ -3041,7 +3066,27 @@ class ScheduleService extends ChangeNotifier {
   // Future<void> _refreshCombinedPlaylistIfNeeded() { ... } - УДАЛЕНО
 
   // Переключение на плейлист
+  // ВАЖНО: true пока эта функция выполняется. _reconcileQueue()'s canAutoStart
+  // проверяет этот флаг и не лезет с собственным play(), пока явный путь
+  // переключения плейлиста уже в процессе — иначе оба пути независимо дёргают
+  // forceReinit()/"Setting current track" и устраивают гонку, в которой движок
+  // физически играет трек из одного вызова, а UI показывает трек из другого
+  // (см. _reconcileQueue() ниже за полным объяснением; живой пример в логе —
+  // "Традиции Китая" активировался по расписанию, canAutoStart сработал
+  // ПАРАЛЛЕЛЬНО с уже идущим _switchToPlaylist(), оба трижды пересобирали
+  // источник звука подряд).
+  bool _isSwitchingPlaylist = false;
+
   Future<void> _switchToPlaylist(Playlist? playlist) async {
+    _isSwitchingPlaylist = true;
+    try {
+      await _switchToPlaylistImpl(playlist);
+    } finally {
+      _isSwitchingPlaylist = false;
+    }
+  }
+
+  Future<void> _switchToPlaylistImpl(Playlist? playlist) async {
     debugPrint(
       '[ScheduleService] _switchToPlaylist called for: ${playlist?.name}',
     );

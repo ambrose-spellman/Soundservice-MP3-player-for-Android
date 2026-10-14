@@ -1214,8 +1214,21 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     await Future.delayed(Duration.zero);
 
     // 1. Выбираем и настраиваем плейлист (мега-плейлист)
+    // ВАЖНО: suppressAutoStartOnInit гасит canAutoStart (см. ScheduleService.
+    // _reconcileQueue) на время этого вызова — фоновый прелоад, запущенный
+    // внутри ScheduleService.initialize(), может докачать треки и
+    // параллельно дёрнуть play()/forceReinit() ровно в момент, когда
+    // _selectAndSetupPlaylist() сама строит Mega Playlist и зовёт
+    // setPlaylist() — гонка двух независимых путей оставляла движок
+    // играющим трек из одного вызова, а UI — показывающим трек из другого
+    // (особенно на первом запуске после перезагрузки ПК/после сна).
     debugPrint('[AppProvider] SETUP A1: _selectAndSetupPlaylist() START');
-    await _selectAndSetupPlaylist();
+    _scheduleService.suppressAutoStartOnInit = true;
+    try {
+      await _selectAndSetupPlaylist();
+    } finally {
+      _scheduleService.suppressAutoStartOnInit = false;
+    }
     debugPrint('[AppProvider] SETUP A1: _selectAndSetupPlaylist() DONE, isLoadingFirstTracks=$_isLoadingFirstTracks, stage=$_currentLoadingStage, megaTracks=${_scheduleService.megaPlaylistTracks.length}');
 
     // Второй yield: _selectAndSetupPlaylist() САМА содержит основную тяжёлую
