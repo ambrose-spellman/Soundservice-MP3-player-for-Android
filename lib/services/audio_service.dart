@@ -3441,6 +3441,35 @@ class AudioPlayerService {
   Future<void> recoverAfterSystemResume({bool forceFullReinit = false}) async {
     debugPrint('[AudioService] recoverAfterSystemResume called (forceFullReinit=$forceFullReinit)');
 
+    // ВАЖНО: _isNavigating здесь раньше сбрасывался БЕЗУСЛОВНО и немедленно —
+    // рассчитано на случай, когда флаг застрял ИЗ-ЗА сна (finally-блок
+    // кроссфейда/навигации не успел выполниться). Но пробуждение системы и
+    // плановый тик расписания (ScheduleService) могут сработать практически
+    // одновременно — если именно в этот момент уже идёт ДРУГОЙ, живой и
+    // реально выполняющийся переход трека (next()/_switchToPlaylist() и т.п.,
+    // которые тоже держат _isNavigating), безусловный сброс здесь срывал его
+    // прямо на лету: эта функция сразу же дальше сама читает
+    // _currentShuffledTracks[_currentTrackIndex] и зовёт setSource()/play()
+    // на том же движке — гонка той же природы, что чинили в ba90299, только
+    // в обход его guard'ов (_isSwitchingPlaylist/suppressAutoStartOnInit),
+    // которые про recoverAfterSystemResume() ничего не знают. Отсюда
+    // "играет один трек — показывается другой" именно "после сна".
+    // Короткое ожидание (как в next()/previous()) даёт реальному переходу
+    // договорить и снять флаг самому; если за это время не снялся — он
+    // действительно "висит" из-за сна, и тогда форсируем сброс как раньше.
+    if (_isNavigating) {
+      debugPrint('[AudioService] Recovery: navigation in progress, waiting briefly before resetting');
+      int waitAttempts = 0;
+      const int maxWaitAttempts = 20; // 20 * 50мс = 1 секунда
+      while (_isNavigating && waitAttempts < maxWaitAttempts) {
+        await Future.delayed(const Duration(milliseconds: 50));
+        waitAttempts++;
+      }
+      if (!_isNavigating) {
+        debugPrint('[AudioService] Recovery: in-flight navigation completed on its own after ${waitAttempts * 50}ms');
+      }
+    }
+
     // Сбрасываем флаги которые могли застрять из-за прерывания сном.
     // (finally-блоки кроссфейда/навигации не успевают выполниться при sleep)
     _navigationWatchdogTimer?.cancel(); // отменяем watchdog ДО сброса _isNavigating
