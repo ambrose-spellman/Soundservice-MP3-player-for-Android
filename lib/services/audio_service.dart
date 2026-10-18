@@ -41,6 +41,23 @@ class AudioPlayerService {
     return !elapsed.isNegative && elapsed < window;
   }
 
+  /// true, если РЕАЛЬНАЯ (декодированная SoLoud) длительность заметно
+  /// короче заявленной сервером — признак обрезанного/битого файла, который
+  /// прошёл мимо проверки размера при скачивании (например потому что
+  /// сервер не прислал Content-Length — см. CacheService.minExpectedAudioBytes
+  /// и комментарий в downloadAndCacheTrackWithCover). 10% запаса — обычные
+  /// расхождения из-за VBR-кодирования или округления метаданных на
+  /// сервере не должны ложно считаться обрывом.
+  @visibleForTesting
+  static bool isDurationSuspiciouslyShort(
+    Duration actual,
+    int expectedSeconds,
+  ) {
+    if (expectedSeconds <= 0) return false;
+    final expected = Duration(seconds: expectedSeconds);
+    return actual < expected * 0.9;
+  }
+
   // ── Shared state (accessed by extracted controllers) ──
   late final AudioServiceState _state;
   late final VolumeFadeController _volumeFade;
@@ -2054,10 +2071,31 @@ class AudioPlayerService {
           .where((duration) => duration != null && duration > Duration.zero)
           .timeout(const Duration(seconds: 5))
           .first
-          .then((_) {
+          .then((resolvedDuration) {
             debugPrint(
               '[AudioService] Track metadata loaded successfully (duration: ${_audioPlayer.duration})',
             );
+            // ВАЖНО: ловит обрезанные скачивания, которые прошли мимо
+            // проверки размера при скачивании (сервер не прислал
+            // Content-Length — см. CacheService.minExpectedAudioBytes).
+            // Реальная декодированная длина заметно короче заявленной
+            // сервером — скорее всего файл обрублен на недокачанном
+            // MP3-фрейме (баг: "шум в длинных миксах" на медленном канале).
+            // Удаляем битый файл, чтобы естественные циклы докачки
+            // перекачали трек заново — саму уже начавшуюся заглючившую
+            // проигрышку это не чинит (поздно), но следующий заход будет
+            // нормальным.
+            if (resolvedDuration != null &&
+                isDurationSuspiciouslyShort(resolvedDuration, track.duration)) {
+              debugPrint(
+                '[AudioService] ⚠️ Decoded duration ($resolvedDuration) much shorter than '
+                'expected (${track.duration}s) for track ${track.id} "${track.title}" — '
+                'likely a truncated download. Deleting cached file for re-download.',
+              );
+              _cacheService?.deleteCorruptTrackFile(track.id).catchError((e) {
+                debugPrint('[AudioService] Error deleting suspected-corrupt file: $e');
+              });
+            }
           })
           .catchError((e) {
             debugPrint(

@@ -136,6 +136,22 @@ class CacheService {
   bool get isOverCacheLimit =>
       cacheLimitBytes != null && _cachedTotalBytes >= cacheLimitBytes!;
 
+  /// Консервативный нижний порог размера аудиофайла для его заявленной
+  /// длительности (в секундах) — ~64 Кбит/с (8000 байт/с), ниже которого
+  /// реальный MP3-микс практически никогда не бывает. Используется как
+  /// минимум при приёмке скачанного файла — особенно важно, когда сервер не
+  /// прислал Content-Length и единственная другая проверка размера (точное
+  /// совпадение с expectedSize) пропускается целиком. См. комментарий на
+  /// месте использования в downloadAndCacheTrackWithCover().
+  @foundation.visibleForTesting
+  static int minExpectedAudioBytes(int durationSeconds) {
+    const minBytesPerSecond = 8000; // ~64 Кбит/с
+    const flatFloor = 10240; // старый фиксированный минимум — защита от пустых/нулевых ответов
+    if (durationSeconds <= 0) return flatFloor;
+    final byDuration = durationSeconds * minBytesPerSecond;
+    return byDuration > flatFloor ? byDuration : flatFloor;
+  }
+
   /// Записывает момент, когда трек реально начал играть — источник данных
   /// для LRU-вытеснения (evictLruUntilUnderLimit). Fire-and-forget, тихо
   /// игнорирует отсутствие метаданных (трек мог не быть кеширован).
@@ -149,6 +165,33 @@ class CacheService {
       await updated.saveMetadata(metadataPath);
     } catch (e) {
       debugPrint('[CacheService] markTrackPlayed($trackId) error: $e');
+    }
+  }
+
+  /// Удаляет аудиофайл (и метаданные) трека из кеша, не трогая сам трек в
+  /// плейлисте — используется когда уже скачанный файл оказался битым
+  /// (например обрезан на медленном канале мимо проверки размера при
+  /// скачивании — см. minExpectedAudioBytes/AudioPlayerService.
+  /// isDurationSuspiciouslyShort). После удаления isTrackCached() для этого
+  /// трека снова вернёт false, и трек естественным образом попадёт в
+  /// следующий проход циклов докачки — отдельно форсировать передокачку
+  /// здесь не нужно. Папка трека (track_cache/<id>/) не удаляется целиком,
+  /// чтобы не трогать уже скачанную обложку, если она валидна.
+  Future<void> deleteCorruptTrackFile(int trackId, {Directory? cacheDir}) async {
+    try {
+      final dir = cacheDir ?? await getAppCacheDirectory();
+      final trackDir = join(dir.path, 'track_cache', '$trackId');
+      final audioFile = File(join(trackDir, 'audio.mp3'));
+      if (await audioFile.exists()) {
+        await audioFile.delete();
+        debugPrint('[CacheService] Deleted corrupt audio file for track $trackId');
+      }
+      final metadataFile = File(join(trackDir, 'metadata.json'));
+      if (await metadataFile.exists()) {
+        await metadataFile.delete();
+      }
+    } catch (e) {
+      debugPrint('[CacheService] deleteCorruptTrackFile($trackId) error: $e');
     }
   }
 
@@ -634,11 +677,31 @@ class CacheService {
               );
             }
 
-            if (fileSize < 10240) {
+            // ВАЖНО: раньше здесь был фиксированный порог 10 КБ — но он
+            // работает только как подстраховка ПОСЛЕ проверки expectedSize
+            // выше (628), а та проверка целиком пропускается, если сервер не
+            // прислал Content-Length (expectedSize остаётся null — total==-1
+            // в onReceiveProgress). В этом случае обрыв докачки на медленном
+            // канале (соединение не упало с ошибкой, просто сервер отдал
+            // меньше, чем нужно) проходил мимо ОБЕИХ проверок — файл в 10+ КБ
+            // от 38-минутного микса (ожидаемо ~90 МБ) тихо принимался как
+            // готовый и переименовывался из .tmp в финальный. Результат —
+            // обрезанный на недокачанном MP3-фрейме файл, который на
+            // воспроизведении даёт не чистую остановку, а шум/щелчок (баг:
+            // "шум в длинных миксах", слабый интернет при запуске нового
+            // расписания с несколькими параллельными докачками). Порог
+            // теперь считается от заявленной длительности трека (~64 Кбит/с
+            // — ниже этого реальный микс почти никогда не бывает), а не от
+            // фиксированных 10 КБ.
+            final minBytes = minExpectedAudioBytes(duration);
+            if (fileSize < minBytes) {
               debugPrint(
-                '[CacheService] ВНИМАНИЕ: Аудио файл слишком маленький ($fileSize байт)',
+                '[CacheService] ВНИМАНИЕ: Аудио файл слишком маленький для длительности ${duration}с '
+                '($fileSize байт, ожидался минимум $minBytes байт)',
               );
-              throw Exception('Аудио файл слишком маленький: $fileSize байт');
+              throw Exception(
+                'Аудио файл слишком маленький для длительности ${duration}с: $fileSize байт',
+              );
             }
 
             // Атомарно переименовываем temp → final
