@@ -3098,6 +3098,17 @@ class AudioPlayerService {
 
     await _throwIfOfflineForBlacklist();
 
+    // ВАЖНО: currentTrack — это чисто бухгалтерия (_currentShuffledTracks[
+    // _currentTrackIndex]), а не то, что реально звучит в движке. Если в
+    // момент тапа по ЧС всё ещё не разрешилась гонка индекса/движка (см.
+    // recoverAfterSystemResume()/_isNavigating fix) — названием в UI могло
+    // быть не то, что реально "в эфире", и бан улетал на невиновный трек,
+    // а настоящий виновник продолжал играть как ни в чём не бывало.
+    // syncCurrentTrackWithPlayer() — уже существующий self-healing путь
+    // (использует currentSourceUri движка, чтобы поправить индекс под
+    // реально играющий файл) — просто не вызывался именно здесь.
+    await syncCurrentTrackWithPlayer();
+
     // Сохраняем текущий трек ДО установки флага, чтобы избежать race condition
     final track = currentTrack;
     if (track == null) {
@@ -3243,6 +3254,12 @@ class AudioPlayerService {
   // чтобы сохранить её кроссфейд/переключение; для остальных треков просто
   // баним на сервере и убираем из мега-плейлиста, не трогая воспроизведение.
   Future<void> addTrackToBlacklist(int trackId) async {
+    // ВАЖНО: тот же self-heal, что и в addCurrentTrackToBlacklist() — эта
+    // проверка решает, по какому пути банить, и на устаревшем currentTrack
+    // могла и ошибочно решить, что кликнутый в списке трек сейчас играет
+    // (роутинг в кроссфейд-ветку), и наоборот. syncCurrentTrackWithPlayer()
+    // дёшев (no-op если нечего поправлять) и убирает этот edge case.
+    await syncCurrentTrackWithPlayer();
     if (currentTrack?.id == trackId) {
       return addCurrentTrackToBlacklist();
     }
