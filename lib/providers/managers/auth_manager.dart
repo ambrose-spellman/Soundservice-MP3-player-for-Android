@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../services/schedule_service.dart' hide debugPrint;
 import '../../services/commercial_service.dart';
+import '../../services/auth_backup_service.dart';
 import '../../models/playlist.dart';
 import 'loading_state_manager.dart';
 
@@ -77,6 +78,12 @@ class AuthManager {
       await prefs.remove('auth_token');
       await prefs.remove('point_name');
       await prefs.remove('org_address');
+      // ВАЖНО: AppProvider.initialize() восстанавливает код из
+      // AuthBackupService, если его нет в prefs (защита от битого
+      // shared_preferences.json) — без очистки backup здесь настоящий
+      // логаут "вход с другого устройства" на следующем запуске тихо
+      // откатился бы обратно на старый (уже отозванный) код.
+      await AuthBackupService.clear();
 
       // Очищаем токен из ApiService
       token = null;

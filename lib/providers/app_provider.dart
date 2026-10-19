@@ -9,6 +9,7 @@ import '../services/cache_service.dart' hide debugPrint;
 import '../services/commercial_service.dart';
 import '../services/update_service.dart';
 import '../services/audio/startup_autoplay.dart';
+import '../services/auth_backup_service.dart';
 import '../exceptions/api_exceptions.dart';
 import '../models/playlist.dart';
 import '../models/loading_stage.dart';
@@ -896,8 +897,28 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
         return;
       }
     }
-    final savedCode = prefs.getString('auth_code');
+    var savedCode = prefs.getString('auth_code');
     debugPrint('[AppProvider] savedCode=${savedCode != null ? "present" : "null"}');
+
+    // ВАЖНО: shared_preferences.json — один JSON-файл, перезаписываемый
+    // целиком при каждом prefs.setString(). Прерывание процесса ровно в
+    // момент записи (kill/перезагрузка) оставляет его битым — выше это уже
+    // ловится (FormatException → удаляем и пересоздаём пустым), но вместе с
+    // файлом теряется и код авторизации. Если prefs не знают код — пробуем
+    // резервную копию (см. AuthBackupService) прежде чем показывать экран
+    // входа: реальный кейс из лога клиента, который выглядел как "выкинуло
+    // код безопасности" на двух точках, хотя сервер ни разу не ответил 401.
+    if (savedCode == null) {
+      final backup = await AuthBackupService.load();
+      if (backup != null) {
+        debugPrint('[AppProvider] No code in prefs, but found auth backup — restoring');
+        savedCode = backup.code;
+        await prefs.setString('auth_code', backup.code);
+        if (backup.token != null) {
+          await prefs.setString('auth_token', backup.token!);
+        }
+      }
+    }
 
     // Загружаем сохранённые данные организации
     _pointName = prefs.getString('point_name');
@@ -932,6 +953,7 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
           final success = await _authManager.checkAuthorization(savedCode);
           if (success && _authManager.token != null) {
             await prefs.setString('auth_token', _authManager.token!);
+            await AuthBackupService.save(code: savedCode, token: _authManager.token);
             debugPrint('[AppProvider] New token obtained and saved');
           }
         } catch (e) {
@@ -1065,6 +1087,7 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
           await prefs.setString('auth_token', _authManager.token!);
           debugPrint('[AppProvider] INIT STEP 3: token saved to prefs');
         }
+        await AuthBackupService.save(code: code, token: _authManager.token);
       }
 
       _fetchAndSaveOrgInfo();
@@ -1142,6 +1165,7 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
           final prefs = await SharedPreferences.getInstance();
           await prefs.remove('auth_code');
           await prefs.remove('auth_token');
+          await AuthBackupService.clear();
           _setError('Код доступа недействителен, введите новый код');
         } else {
           _setError('Ошибка загрузки данных, проверьте интернет и попробуйте войти заново');
@@ -1911,6 +1935,7 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       await prefs.remove('auth_token');
       await prefs.remove('point_name');
       await prefs.remove('org_address');
+      await AuthBackupService.clear();
       _pointName = null;
       _orgAddress = null;
 
