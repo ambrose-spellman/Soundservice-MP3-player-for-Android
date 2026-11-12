@@ -2407,7 +2407,8 @@ class AudioPlayerService {
         _isPausedByUser = true; // Помечаем, что пользователь явно поставил на паузу
       }
       debugPrint(
-        '[AudioService] Playback paused (isUserAction=$isUserAction, all fade effects cancelled)',
+        '[AudioService] Playback paused (isUserAction=$isUserAction, all fade effects cancelled) caller: '
+        '${StackTrace.current.toString().split('\n').skip(1).take(3).join(' | ')}',
       );
     } catch (e) {
       debugPrint('[AudioService] Error pausing playback: $e');
@@ -2417,7 +2418,11 @@ class AudioPlayerService {
   // Остановка
   Future<void> stop() async {
     try {
-      debugPrint('[AudioService] ===== STOPPING PLAYBACK =====');
+      // Кто именно остановил — ключевой вопрос при разборе "плеер встал".
+      debugPrint(
+        '[AudioService] ===== STOPPING PLAYBACK ===== caller: '
+        '${StackTrace.current.toString().split('\n').skip(1).take(3).join(' | ')}',
+      );
 
       await _audioPlayer.stop();
       _wasPlaying = false;

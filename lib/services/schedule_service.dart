@@ -1686,6 +1686,7 @@ class ScheduleService extends ChangeNotifier {
     );
 
     _playlistCheckTimer = Timer.periodic(const Duration(minutes: 1), (timer) {
+      _logHeartbeat();
       _checkAndUpdatePlaylists();
     });
 
@@ -1693,6 +1694,34 @@ class ScheduleService extends ChangeNotifier {
     Timer(const Duration(seconds: 5), () {
       _checkAndUpdatePlaylists();
     });
+  }
+
+  /// Одна строка состояния плеера в минуту — "чёрный ящик" для редких
+  /// зависаний. Заменяет десяток ежеминутных строк-маркеров (они режутся
+  /// фильтром в AppLogger) и, в отличие от них, показывает именно то, что
+  /// нужно при разборе "встал на паузу": играет ли движок, двигается ли
+  /// позиция от минуты к минуте, какие флаги взведены (nav/ad/userPause),
+  /// есть ли сеть и когда последний раз реально ответил сервер. Зависание
+  /// видно как playing=true при неизменной pos, либо playing=false при
+  /// userPause=false и active>0.
+  void _logHeartbeat() {
+    try {
+      final a = _audioService;
+      final track = a.currentTrack;
+      final fetchAgo = _lastPlaylistsFetchedAt == null
+          ? 'never'
+          : '${DateTime.now().difference(_lastPlaylistsFetchedAt!).inSeconds}s';
+      debugPrint(
+        '[HB] playing=${a.playing} pos=${a.position.inSeconds}s '
+        'track=${track?.id} userPause=${a.isPausedByUser} '
+        'ad=${a.isPlayingCommercial} nav=${a.state.isNavigating} '
+        'online=$_isOnline netOk=$_connectionIsGoodEnough '
+        'active=${getAllActivePlaylists().length} mega=${_megaPlaylistTracks.length} '
+        'dl=$_isDownloading dlPaused=$_isDownloadPaused fetch=$fetchAgo',
+      );
+    } catch (e) {
+      debugPrint('[HB] error: $e');
+    }
   }
 
   void _startServerTimeSyncTimer() {

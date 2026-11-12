@@ -5,20 +5,115 @@ import 'package:path_provider/path_provider.dart';
 import '../utils/app_directories.dart';
 
 /// Пишет все debugPrint-сообщения в ежедневные лог-файлы.
-/// Файлы: <AppData>\SoundService\logs\log_YYYY-MM-DD.txt
-/// Хранит последние 2 дня. Лимит 5 МБ на файл. Flush каждые 500 мс.
+/// Файлы: `AppData\SoundService\logs\log_YYYY-MM-DD.txt`, при переполнении
+/// части — продолжение в `log_YYYY-MM-DD_p02.txt`, `_p03` и т.д.
+/// Flush каждые 500 мс.
+///
+/// ВАЖНО: раньше при достижении 5 МБ запись просто ПРЕКРАЩАЛАСЬ до
+/// следующего дня — сохранялось самое старое, терялось самое новое. На
+/// точке со слабым интернетом / свежей установкой (докачки, ретраи) лимит
+/// выбирался к ~11:00, а зависание в 13:00 в лог уже не попадало. Теперь
+/// запись не останавливается никогда: части ротируются, а при превышении
+/// общего бюджета удаляются САМЫЕ СТАРЫЕ файлы — последние часы всегда на
+/// диске. Плюс периодический шум режется фильтром (см. shouldWrite).
 class AppLogger {
   AppLogger._();
 
-  static const int _maxFileSizeBytes = 5 * 1024 * 1024; // 5 МБ
-  static const int _keepDays = 2;
+  static const int _maxPartBytes = 4 * 1024 * 1024; // 4 МБ на часть
+  static const int _maxTotalBytes = 40 * 1024 * 1024; // 40 МБ на все логи
+  static const int _keepDays = 3;
 
   static String _logsDir = '';
   static File? _file;
   static final StringBuffer _buf = StringBuffer();
   static Timer? _flushTimer;
   static bool _initialized = false;
-  static bool _fileSizeLimitReached = false;
+  static String _dayKey = '';
+  static int _part = 1;
+
+  // ── Фильтр шума ──────────────────────────────────────────────────────
+  // Замер по реальному логу клиента (2.5 МБ за 19.5 ч): ~70% объёма —
+  // одни и те же строки ежеминутных проверок. Их состояние теперь несёт
+  // одна строка [HB] в минуту (ScheduleService._logHeartbeat).
+
+  /// Не пишутся в файл вообще: чистые маркеры ежеминутного тика.
+  static const List<String> _dropPrefixes = [
+    '[ScheduleService] Updating playlists from server...',
+    '[ScheduleService] ===== PERIODIC PLAYLIST CHECK COMPLETED',
+    '[ScheduleService] song_is_random skipped',
+    '[ScheduleService] initializeCommercialsIfReady() called',
+    '[ScheduleService] Commercials already initialized, skip',
+    '[ApiService] GET /schedule/playlists',
+    '[CommercialService] ===== PERIODIC COMMERCIAL CHECK',
+    '[CommercialService] Check time:',
+    '[CommercialService] Synced time via',
+    '[CommercialService] Auth code:',
+    '[CommercialService] commercials fetch skipped',
+  ];
+
+  /// Пишутся только когда текст ИЗМЕНИЛСЯ относительно прошлого раза (или
+  /// раз в [_repeatEvery]) — статусные строки, которые повторяются каждую
+  /// минуту слово в слово. Сюда нельзя добавлять строки-события (старт
+  /// воспроизведения, пауза, auto-start и т.п.): их повтор сам по себе
+  /// диагностический сигнал.
+  static const List<String> _onChangePrefixes = [
+    '[ScheduleService] Server returned',
+    '[ScheduleService] No changes in playlists',
+    '[ScheduleService] Active playlists changed',
+    '[ScheduleService] Player is playing, updating shuffled tracks directly',
+    '[ScheduleService] Mega playlist updated after active playlists change',
+    '[ScheduleService] MEGA-DEBUG',
+    '[AudioService] Updated active playlists:',
+    '[AudioService] - Active:',
+    '[CommercialService] Total commercials in cache:',
+    '[CommercialService] No commercials to play at this time',
+    '[CommercialService] All commercial tracks local:',
+    '[CommercialService] Player is paused — commercial check skipped',
+  ];
+
+  static const Duration _repeatEvery = Duration(minutes: 30);
+  static final Map<String, String> _lastText = {};
+  static final Map<String, DateTime> _lastWritten = {};
+  static final RegExp _digits = RegExp(r'\d+');
+
+  /// Решает, писать ли строку в файл. Чистая логика (кроме собственной
+  /// памяти о прошлых строках) — вынесена для тестов.
+  static bool shouldWrite(String message, DateTime now) {
+    for (final p in _dropPrefixes) {
+      if (message.startsWith(p)) return false;
+    }
+    for (final p in _onChangePrefixes) {
+      if (!message.startsWith(p)) continue;
+      // Ключ — текст без цифр: у каждого плейлиста/счётчика свой слот.
+      final key = message.replaceAll(_digits, '#');
+      final last = _lastWritten[key];
+      if (_lastText[key] == message &&
+          last != null &&
+          !now.difference(last).isNegative &&
+          now.difference(last) < _repeatEvery) {
+        return false;
+      }
+      if (_lastText.length > 500) {
+        _lastText.clear();
+        _lastWritten.clear();
+      }
+      _lastText[key] = message;
+      _lastWritten[key] = now;
+      return true;
+    }
+    return true;
+  }
+
+  /// Сбрасывает память фильтра (для тестов).
+  static void resetFilter() {
+    _lastText.clear();
+    _lastWritten.clear();
+  }
+
+  /// Имя файла части: 1 → log_DATE.txt, 2+ → log_DATE_pNN.txt. Лексическая
+  /// сортировка имён совпадает с хронологией ('.' < '_').
+  static String partFileName(String dayKey, int part) =>
+      part <= 1 ? 'log_$dayKey.txt' : 'log_${dayKey}_p${_pad(part)}.txt';
 
   /// Причина, по которой init() не смог завести логирование ни в одной из
   /// директорий — null, если либо всё получилось, либо init() ещё не
@@ -76,10 +171,24 @@ class AppLogger {
     return getAppCacheDirectory();
   }
 
+  static String _dayKeyOf(DateTime d) =>
+      '${_pad(d.year, 4)}-${_pad(d.month)}-${_pad(d.day)}';
+
   static Future<void> _openTodayFile() async {
     final now = DateTime.now();
-    final name = 'log_${_pad(now.year, 4)}-${_pad(now.month)}-${_pad(now.day)}.txt';
-    _file = File('$_logsDir${Platform.pathSeparator}$name');
+    _dayKey = _dayKeyOf(now);
+    // Перезапуск в тот же день — продолжаем последнюю существующую часть.
+    _part = 1;
+    try {
+      while (File(
+        '$_logsDir${Platform.pathSeparator}${partFileName(_dayKey, _part + 1)}',
+      ).existsSync()) {
+        _part++;
+      }
+    } catch (_) {}
+    _file = File(
+      '$_logsDir${Platform.pathSeparator}${partFileName(_dayKey, _part)}',
+    );
     // Маркер новой сессии
     final sep = '=' * 60;
     await _file!.writeAsString(
@@ -91,18 +200,14 @@ class AppLogger {
   /// Вызывается из переопределённого debugPrint в main.dart.
   static void log(String message) {
     if (!_initialized || _file == null) return;
-    // Если наступила новая дата — открываем новый файл и сбрасываем лимит
     final today = DateTime.now();
-    final expectedName =
-        'log_${_pad(today.year, 4)}-${_pad(today.month)}-${_pad(today.day)}.txt';
-    if (!_file!.path.endsWith(expectedName)) {
+    // Если наступила новая дата — открываем новый файл
+    if (_dayKeyOf(today) != _dayKey) {
       flush();
-      _fileSizeLimitReached = false;
       _openTodayFile();
     }
 
-    // Не пишем если файл превысил лимит
-    if (_fileSizeLimitReached) return;
+    if (!shouldWrite(message, today)) return;
 
     final ts = '${_pad(today.hour)}:${_pad(today.minute)}:${_pad(today.second)}.${_pad(today.millisecond, 3)}';
     _buf.writeln('[$ts] $message');
@@ -119,20 +224,52 @@ class AppLogger {
     _buf.clear();
     try {
       _file!.writeAsStringSync(content, mode: FileMode.append);
-      // Проверяем размер после записи
-      final size = _file!.lengthSync();
-      if (size >= _maxFileSizeBytes && !_fileSizeLimitReached) {
-        _fileSizeLimitReached = true;
-        _file!.writeAsStringSync(
-          '\n[LOG SIZE LIMIT REACHED: ${size ~/ 1024} KB — logging stopped until next day]\n',
-          mode: FileMode.append,
-        );
+      // Часть заполнена — НЕ останавливаемся, а продолжаем в следующей.
+      if (_file!.lengthSync() >= _maxPartBytes) {
+        _rotatePart();
       }
     } catch (_) {
       _file!
           .writeAsString(content, mode: FileMode.append)
           .catchError((Object _) => _file!);
     }
+  }
+
+  static void _rotatePart() {
+    final next = _part + 1;
+    final nextName = partFileName(_dayKey, next);
+    _file!.writeAsStringSync(
+      '\n[log continues in $nextName]\n',
+      mode: FileMode.append,
+    );
+    _part = next;
+    _file = File('$_logsDir${Platform.pathSeparator}$nextName');
+    _file!.writeAsStringSync(
+      '[continued from ${partFileName(_dayKey, next - 1)}]\n',
+      mode: FileMode.append,
+    );
+    _enforceTotalBudget();
+  }
+
+  /// Удаляет самые старые лог-файлы, пока суммарный размер не впишется в
+  /// [_maxTotalBytes]. Текущий файл не трогает никогда.
+  static void _enforceTotalBudget() {
+    try {
+      final files = Directory(_logsDir)
+          .listSync()
+          .whereType<File>()
+          .where((f) => _fileDateRe.hasMatch(f.path))
+          .toList()
+        ..sort((a, b) => a.path.compareTo(b.path)); // старые первыми
+      var total = files.fold<int>(0, (s, f) => s + f.lengthSync());
+      for (final f in files) {
+        if (total <= _maxTotalBytes) break;
+        if (f.path == _file?.path) continue;
+        final size = f.lengthSync();
+        f.deleteSync();
+        total -= size;
+      }
+    } catch (_) {}
   }
 
   /// Путь к папке логов — показываем в UI.
@@ -158,7 +295,8 @@ class AppLogger {
   /// Строки внутри файла хранят только время (без даты, см. log()), поэтому
   /// дата берётся из имени файла — session-разделители/маркеры без временной
   /// метки в начале строки оставляем как есть (это контекст, не шум).
-  static final RegExp _fileDateRe = RegExp(r'log_(\d{4})-(\d{2})-(\d{2})\.txt$');
+  static final RegExp _fileDateRe =
+      RegExp(r'log_(\d{4})-(\d{2})-(\d{2})(?:_p\d+)?\.txt$');
 
   static Future<String> exportLastHours(int hours) async {
     flush(); // подтягиваем то, что ещё сидит в буфере и не долетело до диска

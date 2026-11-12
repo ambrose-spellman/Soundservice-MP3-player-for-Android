@@ -21,6 +21,7 @@ class SoLoudCrossfadeController implements IAudioPlayer {
   AudioSource? _currentSource;
   SoundHandle? _currentHandle;
   String? _currentSourceUri;
+  double? _lastLoggedVolume;
 
   // Следующий трек (для crossfade)
   AudioSource? _nextSource;
@@ -696,9 +697,21 @@ class SoLoudCrossfadeController implements IAudioPlayer {
   Future<void> setVolume(double volume) async {
     _volume = volume;
     _normalVolume = volume; // всегда обновляем — иначе кроссфейд восстанавливает старую громкость
-    debugPrint(
-      '[SoLoud] setVolume($volume) crossfading=$_isCrossfading currentHandle=$_currentHandle nextHandle=$_nextHandle',
-    );
+    // Fade — это 60 вызовов setVolume за пару секунд; раньше каждый шаг
+    // давал 2 строки лога (~120 строк на один fade). Логируем только
+    // крайние точки и заметные скачки, промежуточные шаги fade не несут
+    // диагностики.
+    final last = _lastLoggedVolume;
+    final logThis = last == null ||
+        volume == 0.0 ||
+        (volume - last).abs() >= 0.25 ||
+        (last == 0.0 && volume > 0.0);
+    if (logThis) {
+      _lastLoggedVolume = volume;
+      debugPrint(
+        '[SoLoud] setVolume($volume) crossfading=$_isCrossfading currentHandle=$_currentHandle nextHandle=$_nextHandle',
+      );
+    }
     if (_isCrossfading) {
       // Кроссфейд уже запустил fadeVolume на оба хэндла.
       // Переопределяем фейд нового трека с Duration.zero — мгновенно выставляет громкость.
@@ -721,10 +734,14 @@ class SoLoudCrossfadeController implements IAudioPlayer {
           // завис второй (не остановленный) хэндл, который продолжает
           // звучать своей громкостью и маскирует буст текущего.
           final activeVoices = _soloud.getActiveVoiceCount();
-          debugPrint(
-            '[SoLoud] setVolume readback: requested=$volume actual=$readBack '
-            'activeVoices=$activeVoices',
-          );
+          // Пишем только аномалию — движок не принял громкость или
+          // звучит лишний голос. Норма (совпало, 1 голос) — это шум.
+          if ((readBack - volume).abs() > 0.02 || activeVoices > 1) {
+            debugPrint(
+              '[SoLoud] setVolume readback MISMATCH: requested=$volume actual=$readBack '
+              'activeVoices=$activeVoices',
+            );
+          }
         } catch (e) {
           debugPrint('[SoLoud] setVolume failed: $e');
         }
