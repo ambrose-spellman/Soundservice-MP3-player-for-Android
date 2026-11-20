@@ -144,6 +144,7 @@ class _PlayPauseMiniButtonState extends State<_PlayPauseMiniButton> {
           color: RColors.accent,
           borderRadius: RRadius.mdBr,
           child: InkWell(
+            focusColor: RColors.accentPressed,
             borderRadius: RRadius.mdBr,
             onTap: isPlaying
                 ? () => widget.audioService.pause()
@@ -200,7 +201,9 @@ class _BlacklistMiniButtonState extends State<_BlacklistMiniButton> {
     if (_isProcessing) return;
     setState(() => _isProcessing = true);
     try {
-      final success = await widget.provider.addTrackToBlacklist(widget.track.id);
+      final success = await widget.provider.addTrackToBlacklist(
+        widget.track.id,
+      );
       if (!success && widget.provider.blacklistError != null) {
         if (context.mounted) {
           BlacklistToast.show(context, widget.provider.blacklistError!);
@@ -220,6 +223,7 @@ class _BlacklistMiniButtonState extends State<_BlacklistMiniButton> {
       color: RColors.border,
       borderRadius: RRadius.mdBr,
       child: InkWell(
+        focusColor: RColors.focusOverlay,
         borderRadius: RRadius.mdBr,
         onTap: canTap ? () => _handleTap(context) : null,
         child: SizedBox(

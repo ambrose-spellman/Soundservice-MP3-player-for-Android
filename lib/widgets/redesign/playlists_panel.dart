@@ -90,30 +90,32 @@ class _PlaylistsPanelState extends State<PlaylistsPanel> {
                               context,
                             ).copyWith(scrollbars: false),
                             child: ListView.separated(
-                            controller: _scrollController,
-                            padding: const EdgeInsets.only(right: RSpacing.md),
-                            itemCount: playlists.length,
-                            separatorBuilder: (context, index) =>
-                                const SizedBox(height: RSpacing.xs),
-                            itemBuilder: (context, index) {
-                              final playlist = playlists[index];
-                              final now =
-                                  provider.scheduleService.getNowSynced();
-                              final isActive = playlist.isActiveAt(now);
-                              final downloaded = provider.scheduleService
-                                  .getPlaylistDownloadedCount(playlist.id);
-                              final total = provider.scheduleService
-                                  .getPlaylistTotalCount(playlist.id);
+                              controller: _scrollController,
+                              padding: const EdgeInsets.only(
+                                right: RSpacing.md,
+                              ),
+                              itemCount: playlists.length,
+                              separatorBuilder: (context, index) =>
+                                  const SizedBox(height: RSpacing.xs),
+                              itemBuilder: (context, index) {
+                                final playlist = playlists[index];
+                                final now = provider.scheduleService
+                                    .getNowSynced();
+                                final isActive = playlist.isActiveAt(now);
+                                final downloaded = provider.scheduleService
+                                    .getPlaylistDownloadedCount(playlist.id);
+                                final total = provider.scheduleService
+                                    .getPlaylistTotalCount(playlist.id);
 
-                              return _PlaylistRow(
-                                title: playlist.name,
-                                subtitle:
-                                    '${playlist.startTime} - ${playlist.endTime}'
-                                    ' · Скачано: $downloaded из $total',
-                                isActive: isActive,
-                                onTap: () => _openPlaylistTracks(playlist),
-                              );
-                            },
+                                return _PlaylistRow(
+                                  title: playlist.name,
+                                  subtitle:
+                                      '${playlist.startTime} - ${playlist.endTime}'
+                                      ' · Скачано: $downloaded из $total',
+                                  isActive: isActive,
+                                  onTap: () => _openPlaylistTracks(playlist),
+                                );
+                              },
                             ),
                           ),
                         ),
@@ -157,6 +159,7 @@ class _PlaylistRow extends StatelessWidget {
         child: Material(
           color: Colors.transparent,
           child: InkWell(
+            focusColor: RColors.focusOverlay,
             hoverColor: RColors.rowHoverBg,
             onTap: onTap,
             child: Padding(

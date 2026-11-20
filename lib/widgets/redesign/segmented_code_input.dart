@@ -77,32 +77,37 @@ class _SegmentedCodeInputState extends State<SegmentedCodeInput> {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: List.generate(widget.length, (index) {
-        final children = <Widget>[
-          _CodeBox(
-            controller: _controllers[index],
-            focusNode: _focusNodes[index],
-            autofocus: index == 0,
-            borderColor: _borderColorFor(index),
-            onChanged: (v) => _handleChanged(index, v),
-            onBackspace: () => _handleBackspace(index),
-          ),
-        ];
-        // Разделитель после первой половины символов (XXX-XXX).
-        if (index == (widget.length ~/ 2) - 1 && index != widget.length - 1) {
-          children.add(
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: RSpacing.lg),
-              child: Text('-', style: RText.codeSeparator),
+    // 6 клеток по 48 + разделитель ≈ 340px — на узких телефонах (320–360dp
+    // с полями 16) не влезает. scaleDown уменьшает только при нехватке места.
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: List.generate(widget.length, (index) {
+          final children = <Widget>[
+            _CodeBox(
+              controller: _controllers[index],
+              focusNode: _focusNodes[index],
+              autofocus: index == 0,
+              borderColor: _borderColorFor(index),
+              onChanged: (v) => _handleChanged(index, v),
+              onBackspace: () => _handleBackspace(index),
             ),
-          );
-        } else if (index != widget.length - 1) {
-          children.add(const SizedBox(width: RSpacing.xs));
-        }
-        return Row(mainAxisSize: MainAxisSize.min, children: children);
-      }),
+          ];
+          // Разделитель после первой половины символов (XXX-XXX).
+          if (index == (widget.length ~/ 2) - 1 && index != widget.length - 1) {
+            children.add(
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: RSpacing.lg),
+                child: Text('-', style: RText.codeSeparator),
+              ),
+            );
+          } else if (index != widget.length - 1) {
+            children.add(const SizedBox(width: RSpacing.xs));
+          }
+          return Row(mainAxisSize: MainAxisSize.min, children: children);
+        }),
+      ),
     );
   }
 }
@@ -158,9 +163,8 @@ class _CodeBox extends StatelessWidget {
           inputFormatters: [
             FilteringTextInputFormatter.allow(RegExp(r'[a-zA-Z0-9]')),
             TextInputFormatter.withFunction(
-              (oldValue, newValue) => newValue.copyWith(
-                text: newValue.text.toUpperCase(),
-              ),
+              (oldValue, newValue) =>
+                  newValue.copyWith(text: newValue.text.toUpperCase()),
             ),
           ],
           decoration: const InputDecoration(

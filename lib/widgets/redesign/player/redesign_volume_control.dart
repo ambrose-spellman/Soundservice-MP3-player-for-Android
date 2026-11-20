@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import '../../../theme/breakpoints.dart';
 import '../../../theme/redesign_tokens.dart';
 
 /// Кнопка громкости панели "Сейчас в эфире" (Figma node 1:1605/1:1852,
@@ -10,6 +11,11 @@ import '../../../theme/redesign_tokens.dart';
 /// setVolume) повторяет приватный `_VolumeButton` из player_screen.dart —
 /// тот виджет привязан к старому визуалу и живёт только в mobile-раскладке,
 /// которую пока не трогаем.
+///
+/// Без мыши (телефон, ТВ-приставка) hover не бывает — там тап / OK на
+/// пульте открывает слайдер (с фокусом на нём, стрелки меняют громкость),
+/// тап вне попапа или уход фокуса — закрывает. Mute на таких устройствах —
+/// перетаскиванием слайдера в ноль.
 class RedesignVolumeControl extends StatefulWidget {
   const RedesignVolumeControl({super.key, required this.audioService});
 
@@ -30,6 +36,36 @@ class _RedesignVolumeControlState extends State<RedesignVolumeControl> {
   final LayerLink _layerLink = LayerLink();
 
   bool get _popupVisible => _hoveringButton || _hoveringPopup;
+
+  final bool _hasHover = RBreakpoints.hasHover;
+  final Object _tapRegionGroup = Object();
+  final FocusNode _sliderFocus = FocusNode(debugLabel: 'volumeSlider');
+
+  @override
+  void dispose() {
+    _sliderFocus.dispose();
+    super.dispose();
+  }
+
+  void _openTouchPopup() {
+    if (_portal.isShowing) {
+      _portal.hide();
+      setState(() {});
+      return;
+    }
+    _portal.show();
+    setState(() {});
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _portal.isShowing) _sliderFocus.requestFocus();
+    });
+  }
+
+  void _closeTouchPopup() {
+    if (_portal.isShowing) {
+      _portal.hide();
+      setState(() {});
+    }
+  }
 
   @override
   void initState() {
@@ -87,49 +123,72 @@ class _RedesignVolumeControlState extends State<RedesignVolumeControl> {
             followerAnchor: Alignment.bottomCenter,
             offset: const Offset(0, -8),
             showWhenUnlinked: false,
-            child: MouseRegion(
-              onEnter: (_) => setState(() {
-                _hoveringPopup = true;
-                _syncPopup();
-              }),
-              onExit: (_) => setState(() {
-                _hoveringPopup = false;
-                Future.delayed(const Duration(milliseconds: 80), _syncPopup);
-              }),
-              child: _buildPopup(),
-            ),
-          ),
-        ),
-        child: MouseRegion(
-          onEnter: (_) => setState(() {
-            _hoveringButton = true;
-            _syncPopup();
-          }),
-          onExit: (_) => setState(() {
-            _hoveringButton = false;
-            Future.delayed(const Duration(milliseconds: 80), _syncPopup);
-          }),
-          child: Material(
-            color: RColors.playerButtonBg,
-            borderRadius: RRadius.mdBr,
-            child: InkWell(
-              borderRadius: RRadius.mdBr,
-              onTap: _toggleMute,
-              child: SizedBox(
-                width: 48,
-                height: 48,
-                child: Center(
-                  child: SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: SvgPicture.asset(
-                      _iconAsset,
-                      colorFilter: const ColorFilter.mode(
-                        RColors.textSecondary,
-                        BlendMode.srcIn,
-                      ),
+            child: _hasHover
+                ? MouseRegion(
+                    onEnter: (_) => setState(() {
+                      _hoveringPopup = true;
+                      _syncPopup();
+                    }),
+                    onExit: (_) => setState(() {
+                      _hoveringPopup = false;
+                      Future.delayed(
+                        const Duration(milliseconds: 80),
+                        _syncPopup,
+                      );
+                    }),
+                    child: _buildPopup(),
+                  )
+                : TapRegion(
+                    groupId: _tapRegionGroup,
+                    onTapOutside: (_) => _closeTouchPopup(),
+                    child: Focus(
+                      // Пульт увёл фокус со слайдера (вниз/в сторону) —
+                      // попап больше не нужен.
+                      onFocusChange: (has) {
+                        if (!has) _closeTouchPopup();
+                      },
+                      child: _buildPopup(),
                     ),
                   ),
+          ),
+        ),
+        child: _hasHover
+            ? MouseRegion(
+                onEnter: (_) => setState(() {
+                  _hoveringButton = true;
+                  _syncPopup();
+                }),
+                onExit: (_) => setState(() {
+                  _hoveringButton = false;
+                  Future.delayed(const Duration(milliseconds: 80), _syncPopup);
+                }),
+                child: _buildButton(),
+              )
+            : TapRegion(groupId: _tapRegionGroup, child: _buildButton()),
+      ),
+    );
+  }
+
+  Widget _buildButton() {
+    return Material(
+      color: RColors.playerButtonBg,
+      borderRadius: RRadius.mdBr,
+      child: InkWell(
+        borderRadius: RRadius.mdBr,
+        focusColor: RColors.focusOverlay,
+        onTap: _hasHover ? _toggleMute : _openTouchPopup,
+        child: SizedBox(
+          width: 48,
+          height: 48,
+          child: Center(
+            child: SizedBox(
+              width: 16,
+              height: 16,
+              child: SvgPicture.asset(
+                _iconAsset,
+                colorFilter: const ColorFilter.mode(
+                  RColors.textSecondary,
+                  BlendMode.srcIn,
                 ),
               ),
             ),
@@ -147,7 +206,10 @@ class _RedesignVolumeControlState extends State<RedesignVolumeControl> {
         color: RColors.textPrimary,
         borderRadius: RRadius.mdBr,
         boxShadow: [
-          BoxShadow(color: Colors.black.withValues(alpha: 0.35), blurRadius: 12),
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.35),
+            blurRadius: 12,
+          ),
         ],
       ),
       padding: const EdgeInsets.symmetric(vertical: RSpacing.lg),
@@ -163,7 +225,13 @@ class _RedesignVolumeControlState extends State<RedesignVolumeControl> {
             thumbColor: RColors.accent,
             overlayColor: RColors.accent.withValues(alpha: 0.15),
           ),
-          child: Slider(value: _volume, min: 0.0, max: 1.0, onChanged: _setVolume),
+          child: Slider(
+            focusNode: _sliderFocus,
+            value: _volume,
+            min: 0.0,
+            max: 1.0,
+            onChanged: _setVolume,
+          ),
         ),
       ),
     );

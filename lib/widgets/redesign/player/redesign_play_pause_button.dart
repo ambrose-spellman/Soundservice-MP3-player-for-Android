@@ -56,7 +56,8 @@ class _RedesignPlayPauseButtonState extends State<RedesignPlayPauseButton> {
           initialData: widget.audioService.playerState as ja.PlayerState?,
           builder: (context, snapshot) {
             final playerState =
-                snapshot.data ?? (widget.audioService.playerState as ja.PlayerState);
+                snapshot.data ??
+                (widget.audioService.playerState as ja.PlayerState);
             final isPlaying = playerState.playing;
 
             final currentPlaylist = provider.currentPlaylist;
@@ -72,6 +73,7 @@ class _RedesignPlayPauseButtonState extends State<RedesignPlayPauseButton> {
               color: isButtonEnabled ? RColors.accent : RColors.playerButtonBg,
               borderRadius: RRadius.mdBr,
               child: InkWell(
+                focusColor: RColors.accentPressed,
                 borderRadius: RRadius.mdBr,
                 onTap: isButtonEnabled
                     ? (isPlaying ? widget.onPause : widget.onPlay)

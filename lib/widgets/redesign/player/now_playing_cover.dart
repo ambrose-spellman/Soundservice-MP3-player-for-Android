@@ -18,11 +18,20 @@ class NowPlayingCover extends StatefulWidget {
     required this.track,
     this.playlistName,
     this.isSwitching = false,
+    this.size = defaultSize,
   });
+
+  // 180 вместо 220 из Figma — компенсирует высоту стандартного Material
+  // Slider (~48px под touch-таргет) и реальную высоту строк текста (шрифт
+  // Manrope выше, чем закладывалось на глаз) в бюджете десктоп-панели,
+  // чтобы всё помещалось без скролла. На телефоне места по вертикали
+  // больше — NowPlayingCard передаёт размер побольше.
+  static const double defaultSize = 180;
 
   final Track? track;
   final String? playlistName;
   final bool isSwitching;
+  final double size;
 
   @override
   State<NowPlayingCover> createState() => _NowPlayingCoverState();
@@ -31,12 +40,6 @@ class NowPlayingCover extends StatefulWidget {
 class _NowPlayingCoverState extends State<NowPlayingCover> {
   CachedTrack? _cachedTrack;
   bool _isLoading = true;
-
-  // 180 вместо 220 из Figma — компенсирует высоту стандартного Material
-  // Slider (~48px под touch-таргет) и реальную высоту строк текста (шрифт
-  // Manrope выше, чем закладывалось на глаз) в бюджете панели, чтобы всё
-  // помещалось без скролла.
-  static const double _size = 180;
 
   @override
   void initState() {
@@ -138,8 +141,8 @@ class _NowPlayingCoverState extends State<NowPlayingCover> {
 
   Widget _coverShell(Widget child) {
     return Container(
-      width: _size,
-      height: _size,
+      width: widget.size,
+      height: widget.size,
       decoration: BoxDecoration(
         color: RColors.border,
         borderRadius: RRadius.xlBr,

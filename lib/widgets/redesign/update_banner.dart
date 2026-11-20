@@ -35,19 +35,22 @@ class RedesignUpdateBanner extends StatelessWidget {
             borderRadius: RRadius.smBr,
           ),
           child: isUpdating
-              ? _Downloading(progress: progress, onDismiss: provider.dismissUpdate)
+              ? _Downloading(
+                  progress: progress,
+                  onDismiss: provider.dismissUpdate,
+                )
               : error != null
-                  ? _ErrorState(
-                      error: error,
-                      version: update.version,
-                      onRetry: provider.startUpdate,
-                      onDismiss: provider.dismissUpdate,
-                    )
-                  : _Available(
-                      version: update.version,
-                      onUpdate: provider.startUpdate,
-                      onDismiss: provider.dismissUpdate,
-                    ),
+              ? _ErrorState(
+                  error: error,
+                  version: update.version,
+                  onRetry: provider.startUpdate,
+                  onDismiss: provider.dismissUpdate,
+                )
+              : _Available(
+                  version: update.version,
+                  onUpdate: provider.startUpdate,
+                  onDismiss: provider.dismissUpdate,
+                ),
         );
       },
     );
@@ -64,15 +67,12 @@ class _CloseButton extends StatelessWidget {
     return Material(
       color: Colors.transparent,
       child: InkWell(
+        focusColor: RColors.focusOverlay,
         borderRadius: RRadius.smBr,
         onTap: onTap,
         child: const Padding(
           padding: EdgeInsets.all(RSpacing.xs),
-          child: SizedBox(
-            width: 12,
-            height: 12,
-            child: _CloseIcon(),
-          ),
+          child: SizedBox(width: 12, height: 12, child: _CloseIcon()),
         ),
       ),
     );
@@ -86,10 +86,7 @@ class _CloseIcon extends StatelessWidget {
   Widget build(BuildContext context) {
     return SvgPicture.asset(
       'assets/icon/close.svg',
-      colorFilter: const ColorFilter.mode(
-        RColors.accent,
-        BlendMode.srcIn,
-      ),
+      colorFilter: const ColorFilter.mode(RColors.accent, BlendMode.srcIn),
     );
   }
 }
@@ -105,6 +102,7 @@ class _ActionText extends StatelessWidget {
     return Material(
       color: Colors.transparent,
       child: InkWell(
+        focusColor: RColors.focusOverlay,
         borderRadius: RRadius.smBr,
         onTap: onTap,
         child: Padding(
@@ -197,10 +195,7 @@ class _ErrorState extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                'Ошибка загрузки v$version',
-                style: RText.toastText,
-              ),
+              Text('Ошибка загрузки v$version', style: RText.toastText),
               const SizedBox(height: 2),
               Text(
                 error,
@@ -256,7 +251,9 @@ class _Downloading extends StatelessWidget {
                   child: LinearProgressIndicator(
                     value: progress,
                     backgroundColor: RColors.border,
-                    valueColor: const AlwaysStoppedAnimation<Color>(RColors.accent),
+                    valueColor: const AlwaysStoppedAnimation<Color>(
+                      RColors.accent,
+                    ),
                     minHeight: 3,
                   ),
                 ),

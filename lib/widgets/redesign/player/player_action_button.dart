@@ -27,6 +27,7 @@ class PlayerActionButton extends StatelessWidget {
       color: backgroundColor,
       borderRadius: RRadius.mdBr,
       child: InkWell(
+        focusColor: RColors.focusOverlay,
         borderRadius: RRadius.mdBr,
         onTap: onTap,
         hoverColor: hoverColor,

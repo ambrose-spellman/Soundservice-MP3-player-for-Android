@@ -1,56 +1,25 @@
-import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
 import '../../../models/playlist.dart';
 import '../../../providers/app_provider.dart';
 import '../../../theme/redesign_tokens.dart';
+import '../r_modal.dart';
 import '../shimmer_progress_bar.dart';
 import 'song_item_row.dart';
 
 enum _PopupTab { songs, details }
 
 /// Открывает попап плейлиста (Figma node 1:428 "Песни" / 1:747 "Детали") —
-/// центрированная карточка с блюром фона, а не bottom sheet (как было раньше).
+/// центрированная карточка с блюром фона на широком экране, лист снизу на
+/// телефоне (см. showRModal).
 Future<void> showPlaylistDetailsPopup(
   BuildContext context, {
   required Playlist playlist,
 }) {
-  return showGeneralDialog(
-    context: context,
-    barrierDismissible: true,
-    barrierLabel: 'Закрыть',
-    barrierColor: Colors.transparent,
-    transitionDuration: const Duration(milliseconds: 200),
-    pageBuilder: (context, animation, secondaryAnimation) =>
-        const SizedBox.shrink(),
-    transitionBuilder: (context, animation, secondaryAnimation, child) {
-      final opacity = animation.value.clamp(0.0, 1.0);
-      return BackdropFilter(
-        filter: ImageFilter.blur(
-          sigmaX: 8 * opacity,
-          sigmaY: 8 * opacity,
-        ),
-        child: GestureDetector(
-          // Наш блюр-контейнер закрывает весь экран и перехватывал бы тапы
-          // до barrierDismissible-барьера под ним — закрываем явно сами.
-          onTap: () => Navigator.of(context).pop(),
-          child: Container(
-            color: const Color(0x7A09080F), // Main black @ 48%
-            child: FadeTransition(
-              opacity: animation,
-              child: Center(
-                // Тап по самой карточке не должен закрывать попап.
-                child: GestureDetector(
-                  onTap: () {},
-                  child: _PlaylistDetailsCard(playlist: playlist),
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-    },
+  return showRModal<void>(
+    context,
+    builder: (context) => _PlaylistDetailsCard(playlist: playlist),
   );
 }
 
@@ -73,72 +42,59 @@ class _PlaylistDetailsCardState extends State<_PlaylistDetailsCard> {
         final now = provider.scheduleService.getNowSynced();
         final isActive = widget.playlist.isActiveAt(now);
 
-        return SizedBox(
-          width: 636,
+        return RModalCard(
           height: 476,
-          child: ClipRRect(
-            borderRadius: RRadius.lgBr,
-            child: Stack(
-              children: [
-                // Figma node 1:505/1:824 "colored bg" — у попапа своё
-                // цветное блюр-свечение (не общий фон плеера), экспортировано
-                // уже готовым 1:1 под размер попапа (636x476 @2x).
-                Container(color: RColors.navBackground),
-                Positioned.fill(
-                  child: Image.asset(
-                    'assets/images/popup_bg_glow.png',
-                    fit: BoxFit.cover,
-                  ),
+          padding: const EdgeInsets.symmetric(
+            horizontal: RSpacing.lg,
+            vertical: RSpacing.xl,
+          ),
+          compactPadding: const EdgeInsets.fromLTRB(
+            RSpacing.sm,
+            RSpacing.lg,
+            RSpacing.sm,
+            RSpacing.sm,
+          ),
+          // Figma node 1:505/1:824 "colored bg" — у попапа своё цветное
+          // блюр-свечение (не общий фон плеера), экспортировано под размер
+          // попапа (636x476 @2x); на телефоне растягивается cover-ом.
+          background: Image.asset(
+            'assets/images/popup_bg_glow.png',
+            fit: BoxFit.cover,
+          ),
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: RSpacing.sm),
+                child: Column(
+                  children: [
+                    _Header(name: widget.playlist.name, isActive: isActive),
+                    const SizedBox(height: RSpacing.sm),
+                    _TabControl(
+                      selected: _tab,
+                      onSelected: (tab) => setState(() => _tab = tab),
+                    ),
+                  ],
                 ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: RSpacing.lg,
-                    vertical: RSpacing.xl,
-                  ),
-                  child: Column(
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: RSpacing.sm,
-                        ),
-                        child: Column(
-                          children: [
-                            _Header(
-                              name: widget.playlist.name,
-                              isActive: isActive,
-                            ),
-                            const SizedBox(height: RSpacing.sm),
-                            _TabControl(
-                              selected: _tab,
-                              onSelected: (tab) =>
-                                  setState(() => _tab = tab),
-                            ),
-                          ],
-                        ),
+              ),
+              // Figma: gap между табами и контентом разный —
+              // 16 у "Песни" (node 1:504, top-level gap-16), 36 у
+              // "Детали" (node 1:823, gap-[36px] у 1:829).
+              SizedBox(
+                height: _tab == _PopupTab.songs
+                    ? RSpacing.lg
+                    : RSpacing.xl + RSpacing.md,
+              ),
+              Expanded(
+                child: _tab == _PopupTab.songs
+                    ? _SongsTab(playlist: widget.playlist)
+                    : _DetailsTab(
+                        playlist: widget.playlist,
+                        provider: provider,
+                        now: now,
+                        isActive: isActive,
                       ),
-                      // Figma: gap между табами и контентом разный —
-                      // 16 у "Песни" (node 1:504, top-level gap-16), 36 у
-                      // "Детали" (node 1:823, gap-[36px] у 1:829).
-                      SizedBox(
-                        height: _tab == _PopupTab.songs
-                            ? RSpacing.lg
-                            : RSpacing.xl + RSpacing.md,
-                      ),
-                      Expanded(
-                        child: _tab == _PopupTab.songs
-                            ? _SongsTab(playlist: widget.playlist)
-                            : _DetailsTab(
-                                playlist: widget.playlist,
-                                provider: provider,
-                                now: now,
-                                isActive: isActive,
-                              ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
         );
       },
@@ -158,45 +114,51 @@ class _Header extends StatelessWidget {
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
         const SizedBox(width: 48, height: 48),
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          // Figma node 1:515/1:835 "active" — точка стоит у верхнего края
-          // названия (top-right), а не по центру его высоты.
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(name, style: RText.playlistTitle),
-            if (isActive) ...[
-              const SizedBox(width: RSpacing.xs),
-              const Padding(
-                padding: EdgeInsets.only(top: 4),
-                child: SizedBox(
-                  width: 6,
-                  height: 6,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: RColors.accent,
-                      shape: BoxShape.circle,
+        Expanded(
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            // Figma node 1:515/1:835 "active" — точка стоит у верхнего края
+            // названия (top-right), а не по центру его высоты.
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Flexible(
+                child: Text(
+                  name,
+                  style: RText.playlistTitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              if (isActive) ...[
+                const SizedBox(width: RSpacing.xs),
+                const Padding(
+                  padding: EdgeInsets.only(top: 4),
+                  child: SizedBox(
+                    width: 6,
+                    height: 6,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: RColors.accent,
+                        shape: BoxShape.circle,
+                      ),
                     ),
                   ),
                 ),
-              ),
+              ],
             ],
-          ],
+          ),
         ),
         Material(
           color: Colors.transparent,
           child: InkWell(
             borderRadius: RRadius.mdBr,
+            focusColor: RColors.focusOverlay,
             onTap: () => Navigator.of(context).pop(),
             child: const SizedBox(
               width: 48,
               height: 48,
               child: Center(
-                child: SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: _CloseIcon(),
-                ),
+                child: SizedBox(width: 16, height: 16, child: _CloseIcon()),
               ),
             ),
           ),
@@ -213,10 +175,7 @@ class _CloseIcon extends StatelessWidget {
   Widget build(BuildContext context) {
     return SvgPicture.asset(
       'assets/icon/close.svg',
-      colorFilter: const ColorFilter.mode(
-        RColors.textPrimary,
-        BlendMode.srcIn,
-      ),
+      colorFilter: const ColorFilter.mode(RColors.textPrimary, BlendMode.srcIn),
     );
   }
 }
@@ -254,6 +213,7 @@ class _TabControl extends StatelessWidget {
         borderRadius: RRadius.smBr,
         child: InkWell(
           borderRadius: RRadius.smBr,
+          focusColor: RColors.focusOverlay,
           onTap: () => onSelected(tab),
           child: SizedBox(
             height: double.infinity,
@@ -395,15 +355,19 @@ class _DetailsTab extends StatelessWidget {
                     ShimmerProgressBar(downloaded: downloaded, total: total),
                   ],
                 ),
-                Center(
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
+                // Wrap, а не Row: на узком телефоне две подписи
+                // переносятся на вторую строку вместо overflow.
+                Padding(
+                  padding: const EdgeInsets.only(top: RSpacing.lg),
+                  child: Wrap(
+                    alignment: WrapAlignment.center,
+                    spacing: RSpacing.xl,
+                    runSpacing: RSpacing.xs,
                     children: [
                       Text(
                         'Сейчас (сервер) · ${now.hour}:${now.minute.toString().padLeft(2, '0')}',
                         style: RText.timeLabel,
                       ),
-                      const SizedBox(width: RSpacing.xl),
                       Text(
                         'День недели · ${_dayNames[weekdayApi]}',
                         style: RText.timeLabel,
@@ -435,4 +399,3 @@ class _DetailsTab extends StatelessWidget {
     );
   }
 }
-

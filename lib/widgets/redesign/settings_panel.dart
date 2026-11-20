@@ -32,32 +32,32 @@ class SettingsPanel extends StatelessWidget {
             padding: const EdgeInsets.all(RSpacing.lg),
             child: Column(
               children: [
-              const SizedBox(
-                height: 48,
-                child: Center(
-                  child: Text('Настройки', style: RText.sectionLabel),
-                ),
-              ),
-              const SizedBox(height: RSpacing.md),
-              Expanded(
-                child: SingleChildScrollView(
-                  child: Column(
-                    children: [
-                      _OrgCard(provider: provider),
-                      const SizedBox(height: 2),
-                      _CommercialsRow(provider: provider),
-                      const SizedBox(height: 2),
-                      _AdVolumeRow(provider: provider),
-                      const SizedBox(height: 2),
-                      _CacheLimitRow(provider: provider),
-                      const SizedBox(height: 2),
-                      _VersionRow(provider: provider),
-                      const SizedBox(height: 2),
-                      const _LogoutRow(),
-                    ],
+                const SizedBox(
+                  height: 48,
+                  child: Center(
+                    child: Text('Настройки', style: RText.sectionLabel),
                   ),
                 ),
-              ),
+                const SizedBox(height: RSpacing.md),
+                Expanded(
+                  child: SingleChildScrollView(
+                    child: Column(
+                      children: [
+                        _OrgCard(provider: provider),
+                        const SizedBox(height: 2),
+                        _CommercialsRow(provider: provider),
+                        const SizedBox(height: 2),
+                        _AdVolumeRow(provider: provider),
+                        const SizedBox(height: 2),
+                        _CacheLimitRow(provider: provider),
+                        const SizedBox(height: 2),
+                        _VersionRow(provider: provider),
+                        const SizedBox(height: 2),
+                        const _LogoutRow(),
+                      ],
+                    ),
+                  ),
+                ),
               ],
             ),
           ),
@@ -211,13 +211,17 @@ class _CommercialsRowState extends State<_CommercialsRow> {
               children: [
                 const Text('Рекламные ролики', style: RText.navItem),
                 const SizedBox(height: 2),
-                Text('$downloaded из $total треков', style: RText.trackSubtitle),
+                Text(
+                  '$downloaded из $total треков',
+                  style: RText.trackSubtitle,
+                ),
               ],
             ),
           ),
           Material(
             color: Colors.transparent,
             child: InkWell(
+              focusColor: RColors.focusOverlay,
               borderRadius: RRadius.smBr,
               onTap: _refresh,
               child: Padding(
@@ -323,11 +327,12 @@ class _CacheLimitRow extends StatelessWidget {
         top: RSpacing.xs,
         bottom: RSpacing.xs,
       ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          const Text('Объем кэширования', style: RText.navItem),
-          Container(
+      // Подпись + 4 кнопки в одну строку требуют ~400px — на телефоне не
+      // влезают. Узко: подпись сверху, сегменты на всю ширину под ней.
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final stacked = constraints.maxWidth < 400;
+          final options = Container(
             height: 48,
             padding: const EdgeInsets.all(RSpacing.xs),
             decoration: BoxDecoration(
@@ -335,20 +340,48 @@ class _CacheLimitRow extends StatelessWidget {
               borderRadius: RRadius.mdBr,
             ),
             child: Row(
+              mainAxisSize: stacked ? MainAxisSize.max : MainAxisSize.min,
               children: [
                 for (final gb in AppProvider.cacheLimitGbOptions)
-                  _gbOption(
-                    '$gb ГБ',
-                    selected: gb == selectedGb,
-                    onTap: () => provider.setCacheLimitGb(gb),
+                  _wrapOption(
+                    stacked,
+                    _gbOption(
+                      '$gb ГБ',
+                      selected: gb == selectedGb,
+                      onTap: () => provider.setCacheLimitGb(gb),
+                    ),
                   ),
               ],
             ),
-          ),
-        ],
+          );
+          const label = Text('Объем кэширования', style: RText.navItem);
+
+          if (!stacked) {
+            return Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [label, options],
+            );
+          }
+          return Padding(
+            padding: const EdgeInsets.only(right: RSpacing.md - RSpacing.xs),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: RSpacing.sm),
+                  child: label,
+                ),
+                options,
+              ],
+            ),
+          );
+        },
       ),
     );
   }
+
+  Widget _wrapOption(bool expand, Widget child) =>
+      expand ? Expanded(child: child) : child;
 
   Widget _gbOption(
     String label, {
@@ -359,6 +392,7 @@ class _CacheLimitRow extends StatelessWidget {
       color: selected ? RColors.border : Colors.transparent,
       borderRadius: RRadius.smBr,
       child: InkWell(
+        focusColor: RColors.focusOverlay,
         borderRadius: RRadius.smBr,
         onTap: onTap,
         child: Padding(
@@ -467,6 +501,7 @@ class _SettingsRow extends StatelessWidget {
     return Material(
       color: Colors.transparent,
       child: InkWell(
+        focusColor: RColors.focusOverlay,
         borderRadius: RRadius.mdBr,
         onTap: onTap,
         child: content,

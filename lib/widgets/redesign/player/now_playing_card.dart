@@ -3,6 +3,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
 import '../../../providers/app_provider.dart';
 import '../../../screens/player/streaming_player_progress_bar.dart';
+import '../../../theme/breakpoints.dart';
 import '../../../theme/redesign_tokens.dart';
 import 'now_playing_cover.dart';
 import 'player_action_button.dart';
@@ -67,6 +68,14 @@ class _NowPlayingCardState extends State<NowPlayingCard> {
         final isPlaylistSwitching = provider.isPlaylistSwitching;
         final currentTrack = audioService.currentTrack;
 
+        // Телефон: обложка ~70% ширины экрана (180..320), десктоп — 180.
+        final coverSize = context.isCompact
+            ? (MediaQuery.sizeOf(context).width * 0.7).clamp(
+                NowPlayingCover.defaultSize,
+                320.0,
+              )
+            : NowPlayingCover.defaultSize;
+
         final topGroup = Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -85,6 +94,7 @@ class _NowPlayingCardState extends State<NowPlayingCard> {
                     )
                   : null,
               isSwitching: isPlaylistSwitching,
+              size: coverSize,
             ),
           ],
         );
@@ -120,7 +130,9 @@ class _NowPlayingCardState extends State<NowPlayingCard> {
                   ? const Padding(
                       padding: EdgeInsets.symmetric(vertical: RSpacing.lg),
                       child: CircularProgressIndicator(
-                        valueColor: AlwaysStoppedAnimation<Color>(RColors.accent),
+                        valueColor: AlwaysStoppedAnimation<Color>(
+                          RColors.accent,
+                        ),
                       ),
                     )
                   : const Padding(

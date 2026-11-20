@@ -52,6 +52,10 @@ class RColors {
   static const Color playerButtonBg = Color(0x14FFFFFF); // white @ 8%
   static const Color playerButtonBgHover = Color(0x14FAC114); // yellow @ 8%
   static const Color toastSurface = Color(0x29FAC114); // yellow @ 16%
+
+  // Фокус с клавиатуры / пульта ТВ (D-pad). Flutter показывает focusColor
+  // только в режиме навигации клавишами — на тач и мышь не влияет.
+  static const Color focusOverlay = Color(0x3DFAC114); // yellow @ 24%
 }
 
 /// Растягивает круглый [RadialGradient] в эллипс относительно центра

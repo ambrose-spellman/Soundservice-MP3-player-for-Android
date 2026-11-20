@@ -15,8 +15,16 @@ class _NavSectionData {
 }
 
 const _kSections = [
-  _NavSectionData(NavSection.nowPlaying, 'Сейчас в эфире', 'assets/icon/music.svg'),
-  _NavSectionData(NavSection.playlists, 'Плейлисты', 'assets/icon/playlist.svg'),
+  _NavSectionData(
+    NavSection.nowPlaying,
+    'Сейчас в эфире',
+    'assets/icon/music.svg',
+  ),
+  _NavSectionData(
+    NavSection.playlists,
+    'Плейлисты',
+    'assets/icon/playlist.svg',
+  ),
   // Пункт "История" временно скрыт — экран/логика ещё не подключены.
   // _NavSectionData(NavSection.history, 'История', 'assets/icon/history.svg'),
   _NavSectionData(NavSection.settings, 'Настройки', 'assets/icon/settings.svg'),
@@ -73,10 +81,8 @@ class NavSidebar extends StatelessWidget {
             ],
           ),
           const Spacer(),
-          if (venueName != null || address != null) _AddressBlock(
-            venueName: venueName,
-            address: address,
-          ),
+          if (venueName != null || address != null)
+            _AddressBlock(venueName: venueName, address: address),
         ],
       ),
     );
@@ -107,6 +113,7 @@ class _NavItem extends StatelessWidget {
         child: Material(
           color: Colors.transparent,
           child: InkWell(
+            focusColor: RColors.focusOverlay,
             borderRadius: RRadius.mdBr,
             onTap: onTap,
             child: Padding(
@@ -170,8 +177,7 @@ class _AddressBlock extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
-          if (venueName != null && address != null)
-            const SizedBox(height: 2),
+          if (venueName != null && address != null) const SizedBox(height: 2),
           if (address != null)
             Text(
               address!,
