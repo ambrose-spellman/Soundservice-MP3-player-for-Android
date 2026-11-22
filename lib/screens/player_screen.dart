@@ -1,23 +1,17 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../constants/colors.dart';
 import '../providers/app_provider.dart';
-import '../screens/player/play_pause_button.dart';
-import '../screens/player/streaming_player_progress_bar.dart';
-import '../screens/player/current_track_info.dart';
 import '../screens/player/logout_dialog.dart';
 import '../screens/player/empty_playlists_widget.dart';
 import '../screens/player/no_active_playlists_widget.dart';
 import '../screens/player/offline_no_tracks_widget.dart';
 import '../screens/player/playlist_downloading_widget.dart';
 import '../screens/playlists_screen.dart';
-import '../widgets/update_banner.dart';
 import '../widgets/redesign/player/now_playing_card.dart';
 
 class PlayerScreen extends StatelessWidget {
-  final VoidCallback? onOpenMenu;
-  const PlayerScreen({super.key, this.onOpenMenu});
+  const PlayerScreen({super.key});
 
   /// hasNoActivePlaylists — шумный флаг, мигающий true на каждую фоновую
   /// пересборку расписания даже когда трек уже играет из мега-плейлиста.
@@ -35,7 +29,6 @@ class PlayerScreen extends StatelessWidget {
     return Consumer<AppProvider>(
       builder: (context, provider, child) {
         final audioService = provider.scheduleService.audioService;
-        final isPlaylistSwitching = provider.isPlaylistSwitching;
 
         // Показываем виджет пустых плейлистов, если нет плейлистов
         if (provider.hasEmptyPlaylists) {
@@ -161,70 +154,12 @@ class PlayerScreen extends StatelessWidget {
           );
         }
 
-        // Обычный интерфейс плеера
-        final isDesktop = Platform.isWindows;
-        // Десктоп: карточка "Сейчас в эфире" рисуется на прозрачном фоне
-        // (просвечивает GlowBackground из NavigationPanel), без своего AppBar —
-        // история/плейлисты уже есть в новом сайдбаре, выход из аккаунта
-        // теперь только в Настройках (ProfileScreen уже умеет выходить).
-        final scaffold = Scaffold(
-          backgroundColor: isDesktop
-              ? Colors.transparent
-              : AppColors.primaryBackground,
-          appBar: isDesktop
-              ? null
-              : AppBar(
-                  backgroundColor: AppColors.primaryBackground,
-                  elevation: 0,
-                  leading: onOpenMenu != null
-                      ? IconButton(
-                          icon: const Icon(
-                            Icons.menu,
-                            color: AppColors.textPrimary,
-                          ),
-                          onPressed: onOpenMenu,
-                          tooltip: 'Меню',
-                        )
-                      : Padding(
-                          padding: const EdgeInsets.all(8.0),
-                          child: Image.asset(
-                            'assets/icon/app_icon.png',
-                            width: 32,
-                            height: 32,
-                          ),
-                        ),
-                  title: const Text(
-                    'Music Player',
-                    style: TextStyle(
-                      color: AppColors.textPrimary,
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  actions: _buildAppBarActions(context, provider),
-                ),
-          body: isDesktop
-              ? _buildDesktopBody()
-              : _buildMobileBody(
-                  context,
-                  provider,
-                  audioService,
-                  isPlaylistSwitching,
-                ),
-        );
-
-        // Floating update banner внизу экрана поверх плеера
-        if (!provider.hasUpdate) return scaffold;
-        return Stack(
-          children: [
-            scaffold,
-            const Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: UpdateBanner(),
-            ),
-          ],
+        // Обычный интерфейс плеера. Всегда рисуется внутри NavigationPanel
+        // (сайдбар или нижняя навигация) на прозрачном фоне — просвечивает
+        // GlowBackground; уведомления/плашка обновления тоже там.
+        return const Scaffold(
+          backgroundColor: Colors.transparent,
+          body: NowPlayingCard(),
         );
       },
     );
@@ -487,109 +422,6 @@ class PlayerScreen extends StatelessWidget {
     );
   }
 
-  // ── Desktop layout: fixed controls at bottom, cover fills remaining space ──
-
-  Widget _buildDesktopBody() => const NowPlayingCard();
-
-  // ── Mobile layout: scrollable ─────────────────────────────────────────────
-
-  Widget _buildMobileBody(
-    BuildContext context,
-    AppProvider provider,
-    dynamic audioService,
-    bool isPlaylistSwitching,
-  ) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        return SingleChildScrollView(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(minHeight: constraints.maxHeight),
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const CurrentTrackInfo(),
-                  const SizedBox(height: 24),
-                  Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (!isPlaylistSwitching) ...[
-                        StreamingPlayerProgressBar(
-                          positionStream: audioService.positionStream,
-                          durationStream: audioService.durationStream,
-                          onSeek: (position) => audioService.seek(position),
-                          onSeekStart: () => audioService.startSeeking(),
-                          onSeekEnd: () => audioService.endSeeking(),
-                        ),
-                        const SizedBox(height: 24),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                          children: [
-                            IconButton(
-                              onPressed: () => audioService.previous(),
-                              icon: const Icon(Icons.skip_previous),
-                              iconSize: 32,
-                              color: AppColors.textPrimary,
-                              tooltip: 'Предыдущий трек',
-                            ),
-                            PlayPauseButton(
-                              audioService: audioService,
-                              onPlay: () => audioService.play(),
-                              onPause: () => audioService.pause(),
-                              processingState:
-                                  audioService.playerState.processingState,
-                            ),
-                            _buildBlacklistButton(context, provider),
-                          ],
-                        ),
-                      ] else ...[
-                        const SizedBox(height: 32),
-                        const CircularProgressIndicator(
-                          valueColor: AlwaysStoppedAnimation<Color>(
-                            AppColors.accent,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
-      },
-    );
-  }
-
-  // ── Shared blacklist button ───────────────────────────────────────────────
-
-  Widget _buildBlacklistButton(BuildContext context, AppProvider provider) {
-    final canAdd = provider.canAddToBlacklist && !provider.isAddingToBlacklist;
-    return IconButton(
-      onPressed: canAdd ? () => _addToBlacklist(context) : null,
-      icon: provider.isAddingToBlacklist
-          ? const SizedBox(
-              width: 20,
-              height: 20,
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                valueColor: AlwaysStoppedAnimation<Color>(AppColors.accent),
-              ),
-            )
-          : const Icon(Icons.block),
-      iconSize: 32,
-      color: provider.isAddingToBlacklist
-          ? AppColors.accent
-          : canAdd
-          ? AppColors.textPrimary
-          : AppColors.textSecondary.withValues(alpha: 0.5),
-      tooltip: provider.isAddingToBlacklist
-          ? 'Добавление в черный список...'
-          : provider.blacklistLimitTooltip,
-    );
-  }
-
   List<Widget> _buildAppBarActions(BuildContext context, AppProvider provider) {
     return [
       IconButton(
@@ -776,63 +608,6 @@ class PlayerScreen extends StatelessWidget {
     );
   }
 
-  Future<void> _addToBlacklist(BuildContext context) async {
-    final provider = Provider.of<AppProvider>(context, listen: false);
-
-    // ВАЖНО: Проверяем офлайн режим - в офлайне нельзя добавлять в черный список
-    // Connectivity-плагин может запаздывать после восстановления сети.
-    // Реальный запрос ниже — единственный источник истины.
-    final isOffline = false;
-
-    if (isOffline) {
-      // Показываем уведомление о том, что в офлайн режиме невозможно добавить в черный список
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'В офлайн режиме невозможно добавить трек в черный список. Пожалуйста, подключитесь к интернету.',
-          ),
-          backgroundColor: Colors.orange,
-          duration: Duration(seconds: 4),
-        ),
-      );
-      return;
-    }
-
-    // Добавляем трек в черный список (это автоматически переключит на следующий трек)
-    final success = await provider.addCurrentTrackToBlacklist();
-
-    if (!context.mounted) return;
-
-    if (success) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Трек добавлен в черный список'),
-          backgroundColor: AppColors.accent,
-          duration: Duration(seconds: 2),
-        ),
-      );
-    } else if (provider.blacklistError != null) {
-      // Показываем сообщение об ошибке (лимит превышен)
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(provider.blacklistError!),
-          backgroundColor: Colors.orange,
-          duration: const Duration(seconds: 4),
-        ),
-      );
-      provider.clearBlacklistError();
-    } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Не удалось добавить трек в черный список'),
-          backgroundColor: Colors.red,
-          duration: Duration(seconds: 2),
-        ),
-      );
-    }
-  }
-
   void _showLogoutDialog(BuildContext context) {
     showDialog(
       context: context,
@@ -841,168 +616,6 @@ class PlayerScreen extends StatelessWidget {
           final provider = Provider.of<AppProvider>(context, listen: false);
           provider.logout();
         },
-      ),
-    );
-  }
-}
-
-// ── Виджет слайдера громкости ──────────────────────────────────────────────
-
-// ── Кнопка громкости: иконка + вертикальный слайдер по hover ─────────────
-
-class _VolumeButton extends StatefulWidget {
-  final dynamic audioService;
-  const _VolumeButton({required this.audioService});
-
-  @override
-  State<_VolumeButton> createState() => _VolumeButtonState();
-}
-
-class _VolumeButtonState extends State<_VolumeButton> {
-  late double _volume;
-  double _volumeBeforeMute = 1.0;
-  bool _muted = false;
-  bool _hoveringButton = false;
-  bool _hoveringPopup = false;
-  bool _sliderHovered = false;
-
-  final OverlayPortalController _portal = OverlayPortalController();
-  final LayerLink _layerLink = LayerLink();
-
-  bool get _popupVisible => _hoveringButton || _hoveringPopup;
-
-  @override
-  void initState() {
-    super.initState();
-    _volume = (widget.audioService.volume as double).clamp(0.0, 1.0);
-    _volumeBeforeMute = _volume > 0 ? _volume : 1.0;
-  }
-
-  void _toggleMute() {
-    setState(() {
-      if (_muted || _volume == 0) {
-        _muted = false;
-        _volume = _volumeBeforeMute;
-      } else {
-        _volumeBeforeMute = _volume;
-        _muted = true;
-        _volume = 0.0;
-      }
-    });
-    widget.audioService.setVolume(_volume);
-  }
-
-  void _setVolume(double v) {
-    setState(() {
-      _volume = v;
-      if (v > 0) _muted = false;
-    });
-    widget.audioService.setVolume(v);
-  }
-
-  void _syncPopup() {
-    if (_popupVisible) {
-      if (!_portal.isShowing) _portal.show();
-    } else {
-      if (_portal.isShowing) _portal.hide();
-    }
-  }
-
-  IconData get _icon {
-    if (_muted || _volume == 0) return Icons.volume_off;
-    if (_volume < 0.5) return Icons.volume_down;
-    return Icons.volume_up;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return CompositedTransformTarget(
-      link: _layerLink,
-      child: OverlayPortal(
-        controller: _portal,
-        overlayChildBuilder: (ctx) => Align(
-          alignment: Alignment.topLeft,
-          child: CompositedTransformFollower(
-            link: _layerLink,
-            targetAnchor: Alignment.topCenter,
-            followerAnchor: Alignment.bottomCenter,
-            offset: const Offset(0, -8),
-            showWhenUnlinked: false,
-            child: MouseRegion(
-              onEnter: (_) => setState(() {
-                _hoveringPopup = true;
-                _syncPopup();
-              }),
-              onExit: (_) => setState(() {
-                _hoveringPopup = false;
-                Future.delayed(const Duration(milliseconds: 80), _syncPopup);
-              }),
-              child: _buildPopup(),
-            ),
-          ),
-        ),
-        child: MouseRegion(
-          onEnter: (_) => setState(() {
-            _hoveringButton = true;
-            _syncPopup();
-          }),
-          onExit: (_) => setState(() {
-            _hoveringButton = false;
-            Future.delayed(const Duration(milliseconds: 80), _syncPopup);
-          }),
-          child: GestureDetector(
-            onTap: _toggleMute,
-            child: Padding(
-              padding: const EdgeInsets.all(10),
-              child: Icon(_icon, color: AppColors.textSecondary, size: 22),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildPopup() {
-    return Container(
-      width: 44,
-      height: 160,
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(22),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.35),
-            blurRadius: 12,
-          ),
-        ],
-      ),
-      child: MouseRegion(
-        onEnter: (_) => setState(() => _sliderHovered = true),
-        onExit: (_) => setState(() => _sliderHovered = false),
-        child: RotatedBox(
-          quarterTurns: -1,
-          child: SliderTheme(
-            data: SliderTheme.of(context).copyWith(
-              trackHeight: 3,
-              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
-              overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
-              activeTrackColor: _sliderHovered
-                  ? AppColors.accent
-                  : Colors.grey.shade600,
-              inactiveTrackColor: Colors.grey.shade700,
-              thumbColor: _sliderHovered
-                  ? AppColors.accent
-                  : Colors.grey.shade400,
-              overlayColor: AppColors.accent.withValues(alpha: 0.15),
-            ),
-            child: Slider(
-              value: _volume,
-              min: 0.0,
-              max: 1.0,
-              onChanged: _setVolume,
-            ),
-          ),
-        ),
       ),
     );
   }

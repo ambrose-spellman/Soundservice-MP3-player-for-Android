@@ -76,15 +76,13 @@ class _CacheLimitPromptCard extends StatelessWidget {
               ],
             ),
           ] else
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                unlimited,
-                for (final b in gbButtons) ...[
-                  const SizedBox(width: RSpacing.sm),
-                  b,
-                ],
-              ],
+            // Wrap: на узком окне / при крупном системном шрифте кнопки
+            // переносятся на вторую строку, а не вылезают за карточку.
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: RSpacing.sm,
+              runSpacing: RSpacing.sm,
+              children: [unlimited, ...gbButtons],
             ),
         ],
       ),

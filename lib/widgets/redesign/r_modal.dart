@@ -150,7 +150,10 @@ class RModalCard extends StatelessWidget {
     return Material(
       type: MaterialType.transparency,
       child: SizedBox(
-        width: isSheet ? screen.width : width,
+        // Окно уже макетной карточки (600–670px) — сжимаем, а не обрезаем.
+        width: isSheet
+            ? screen.width
+            : width.clamp(0.0, screen.width - RSpacing.lg * 2),
         height: effectiveHeight,
         child: ClipRRect(
           borderRadius: radius,

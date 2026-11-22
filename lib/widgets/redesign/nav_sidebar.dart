@@ -6,28 +6,35 @@ import 'sound_service_logo.dart';
 /// Разделы бокового меню (Figma node 1:1504, "Navigation bar").
 enum NavSection { nowPlaying, playlists, history, settings }
 
-class _NavSectionData {
-  const _NavSectionData(this.section, this.label, this.iconAsset);
+/// Пункт навигации — общий для сайдбара (широкий экран) и нижней панели
+/// (телефон, см. RBottomNav).
+class NavSectionData {
+  const NavSectionData(
+    this.section,
+    this.label,
+    this.iconAsset, {
+    String? shortLabel,
+  }) : shortLabel = shortLabel ?? label;
 
   final NavSection section;
   final String label;
   final String iconAsset;
+
+  /// Подпись для нижней панели — там ширина пункта ~1/3 телефона.
+  final String shortLabel;
 }
 
-const _kSections = [
-  _NavSectionData(
+const kNavSections = [
+  NavSectionData(
     NavSection.nowPlaying,
     'Сейчас в эфире',
     'assets/icon/music.svg',
+    shortLabel: 'Эфир',
   ),
-  _NavSectionData(
-    NavSection.playlists,
-    'Плейлисты',
-    'assets/icon/playlist.svg',
-  ),
+  NavSectionData(NavSection.playlists, 'Плейлисты', 'assets/icon/playlist.svg'),
   // Пункт "История" временно скрыт — экран/логика ещё не подключены.
-  // _NavSectionData(NavSection.history, 'История', 'assets/icon/history.svg'),
-  _NavSectionData(NavSection.settings, 'Настройки', 'assets/icon/settings.svg'),
+  // NavSectionData(NavSection.history, 'История', 'assets/icon/history.svg'),
+  NavSectionData(NavSection.settings, 'Настройки', 'assets/icon/settings.svg'),
 ];
 
 /// Боковое меню редизайна: лого, 4 пункта навигации, блок с адресом точки.
@@ -38,7 +45,11 @@ class NavSidebar extends StatelessWidget {
     required this.onSelected,
     this.venueName,
     this.address,
+    this.autofocusSelected = false,
   });
+
+  /// ТВ: стартовый фокус пульта на активном пункте меню.
+  final bool autofocusSelected;
 
   final NavSection selected;
   final ValueChanged<NavSection> onSelected;
@@ -69,12 +80,13 @@ class NavSidebar extends StatelessWidget {
           const SizedBox(height: RSpacing.xl),
           Column(
             children: [
-              for (final item in _kSections)
+              for (final item in kNavSections)
                 Padding(
                   padding: const EdgeInsets.only(bottom: RSpacing.xs),
                   child: _NavItem(
                     data: item,
                     selected: selected == item.section,
+                    autofocus: autofocusSelected && selected == item.section,
                     onTap: () => onSelected(item.section),
                   ),
                 ),
@@ -94,11 +106,13 @@ class _NavItem extends StatelessWidget {
     required this.data,
     required this.selected,
     required this.onTap,
+    this.autofocus = false,
   });
 
-  final _NavSectionData data;
+  final NavSectionData data;
   final bool selected;
   final VoidCallback onTap;
+  final bool autofocus;
 
   @override
   Widget build(BuildContext context) {
@@ -114,6 +128,7 @@ class _NavItem extends StatelessWidget {
           color: Colors.transparent,
           child: InkWell(
             focusColor: RColors.focusOverlay,
+            autofocus: autofocus,
             borderRadius: RRadius.mdBr,
             onTap: onTap,
             child: Padding(

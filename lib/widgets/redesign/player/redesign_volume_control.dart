@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import '../../../theme/breakpoints.dart';
 import '../../../theme/redesign_tokens.dart';
+import '../back_dismiss.dart';
 
 /// Кнопка громкости панели "Сейчас в эфире" (Figma node 1:1605/1:1852,
 /// "volume" + "volume settings") — 48x48, rounded 12, при hover раскрывает
@@ -43,17 +44,19 @@ class _RedesignVolumeControlState extends State<RedesignVolumeControl> {
 
   @override
   void dispose() {
+    RBackDismiss.remove(_closeTouchPopup);
     _sliderFocus.dispose();
     super.dispose();
   }
 
   void _openTouchPopup() {
     if (_portal.isShowing) {
-      _portal.hide();
-      setState(() {});
+      _closeTouchPopup();
       return;
     }
     _portal.show();
+    // «Назад» на пульте/телефоне сначала закрывает слайдер.
+    RBackDismiss.push(_closeTouchPopup);
     setState(() {});
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _portal.isShowing) _sliderFocus.requestFocus();
@@ -61,6 +64,7 @@ class _RedesignVolumeControlState extends State<RedesignVolumeControl> {
   }
 
   void _closeTouchPopup() {
+    RBackDismiss.remove(_closeTouchPopup);
     if (_portal.isShowing) {
       _portal.hide();
       setState(() {});

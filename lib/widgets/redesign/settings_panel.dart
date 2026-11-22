@@ -1,6 +1,8 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 import '../../providers/app_provider.dart';
 import '../../services/log_service.dart';
@@ -8,8 +10,10 @@ import '../../theme/redesign_tokens.dart';
 import 'logout_confirm_dialog.dart';
 
 /// Панель "Настройки" (Figma node 1:36) — панель контента внутри сайдбара
-/// (десктоп), заменяет собой старый полноэкранный `ProfileScreen` только
-/// здесь; `ProfileScreen` остаётся как есть для мобильной раскладки.
+/// на широком экране, отдельная вкладка нижней навигации на телефоне.
+/// Заменяет старый `ProfileScreen` на всех платформах: Android-only строки
+/// (автозапуск для ТВ-приставок, сохранение лога в «Загрузки») перенесены
+/// оттуда.
 ///
 /// "Громкость рекламы" и "Объём кэширования" — реальные настройки (см.
 /// AppProvider.adVolumeBoostLevel/setAdVolumeBoostLevel и
@@ -51,6 +55,12 @@ class SettingsPanel extends StatelessWidget {
                         const SizedBox(height: 2),
                         _CacheLimitRow(provider: provider),
                         const SizedBox(height: 2),
+                        if (Platform.isAndroid) ...[
+                          _AndroidAutostartRow(provider: provider),
+                          const SizedBox(height: 2),
+                          const _AndroidSaveLogRow(),
+                          const SizedBox(height: 2),
+                        ],
                         _VersionRow(provider: provider),
                         const SizedBox(height: 2),
                         const _LogoutRow(),
@@ -472,6 +482,156 @@ class _LogoutRow extends StatelessWidget {
       context,
       onConfirm: () =>
           Provider.of<AppProvider>(context, listen: false).logout(),
+    );
+  }
+}
+
+/// Автозапуск при включении устройства — нужен на ТВ-приставках, которые
+/// включают вместе с заведением (перенесено из ProfileScreen).
+class _AndroidAutostartRow extends StatelessWidget {
+  const _AndroidAutostartRow({required this.provider});
+
+  final AppProvider provider;
+
+  Future<void> _set(bool value) async {
+    if (value) {
+      await provider.enableAndroidAutostart();
+    } else {
+      await provider.disableAndroidAutostart();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = provider.androidAutostartEnabled;
+    return _SettingsRow(
+      onTap: () => _set(!enabled),
+      padding: const EdgeInsets.symmetric(
+        horizontal: RSpacing.lg,
+        vertical: RSpacing.xs,
+      ),
+      child: Row(
+        children: [
+          const Expanded(
+            child: Text(
+              'Автозапуск при включении устройства',
+              style: RText.navItem,
+            ),
+          ),
+          const SizedBox(width: RSpacing.sm),
+          // Фокус/OK обрабатывает вся строка (_SettingsRow) — сам свитч
+          // из обхода пультом исключаем, иначе на него нужен второй шаг.
+          ExcludeFocus(
+            child: Switch(
+              value: enabled,
+              onChanged: _set,
+              activeThumbColor: RColors.textOnAccent,
+              activeTrackColor: RColors.accent,
+              inactiveThumbColor: RColors.textSecondary,
+              inactiveTrackColor: RColors.border,
+              trackOutlineColor: const WidgetStatePropertyAll(
+                Colors.transparent,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// «Сохранить лог в Загрузки» — оператор пересылает файл в поддержку
+/// (перенесено из ProfileScreen; на Windows логи пишутся в известную папку,
+/// там строка не нужна).
+class _AndroidSaveLogRow extends StatefulWidget {
+  const _AndroidSaveLogRow();
+
+  @override
+  State<_AndroidSaveLogRow> createState() => _AndroidSaveLogRowState();
+}
+
+class _AndroidSaveLogRowState extends State<_AndroidSaveLogRow> {
+  static const MethodChannel _nativeChannel = MethodChannel(
+    'com.example.music_player_v3/audio',
+  );
+  bool _saving = false;
+
+  Future<void> _save() async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    try {
+      AppLogger.flush();
+      await Future.delayed(const Duration(milliseconds: 300));
+      final files = await AppLogger.listLogFiles();
+      if (files.isEmpty) {
+        _toast('Лог-файл не найден');
+        return;
+      }
+      final src = files.first;
+      // Android <=9: запись в публичные «Загрузки» требует разрешения;
+      // на 10+ MediaStore работает без него.
+      if (await Permission.storage.isDenied) {
+        await Permission.storage.request();
+      }
+      final saved = await _nativeChannel.invokeMethod<String>(
+        'saveToDownloads',
+        {'name': src.uri.pathSegments.last, 'path': src.path},
+      );
+      _toast('Сохранено в Загрузки: ${saved ?? src.uri.pathSegments.last}');
+    } catch (e) {
+      _toast('Ошибка сохранения: $e');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  void _toast(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(msg), duration: const Duration(seconds: 4)),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _SettingsRow(
+      onTap: _saving ? null : _save,
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  _saving ? 'Сохранение лога...' : 'Сохранить лог в Загрузки',
+                  style: RText.navItem,
+                ),
+                const SizedBox(height: 2),
+                const Text(
+                  'Для поддержки, если плеер ведёт себя странно',
+                  style: RText.trackSubtitle,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: RSpacing.sm),
+          SizedBox(
+            width: 16,
+            height: 16,
+            child: _saving
+                ? const CircularProgressIndicator(
+                    strokeWidth: 2,
+                    valueColor: AlwaysStoppedAnimation<Color>(RColors.accent),
+                  )
+                : const Icon(
+                    Icons.download_rounded,
+                    size: 16,
+                    color: RColors.textSecondary,
+                  ),
+          ),
+        ],
+      ),
     );
   }
 }

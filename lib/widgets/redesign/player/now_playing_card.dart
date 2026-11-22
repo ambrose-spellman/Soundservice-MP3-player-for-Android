@@ -61,20 +61,43 @@ class _NowPlayingCardState extends State<NowPlayingCard> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      LayoutBuilder(builder: _buildForConstraints);
+
+  // Всё, что в карточке кроме обложки (заголовок 48+24, отступ 24, название/
+  // автор ~56, прогресс ~52, кнопки 12+48, поля 32) — ~300px. Обложка
+  // получает остаток, чтобы карточка влезала без скролла и на ТВ 960x540,
+  // и на телефоне в ландшафте.
+  static const double _nonCoverHeight = 300;
+  static const double _minCoverSize = 96;
+  static const double _maxCoverSize = 320;
+
+  double _coverSizeFor(BuildContext context, BoxConstraints constraints) {
+    final isCompact = context.isCompact;
+    // Телефон: ~70% ширины, десктоп — макетные 180.
+    final preferred = isCompact
+        ? constraints.maxWidth * 0.75
+        : NowPlayingCover.defaultSize;
+    final byHeight = constraints.maxHeight.isFinite
+        ? constraints.maxHeight - _nonCoverHeight
+        : preferred;
+    return (preferred < byHeight ? preferred : byHeight).clamp(
+      _minCoverSize,
+      isCompact ? _maxCoverSize : NowPlayingCover.defaultSize,
+    );
+  }
+
+  Widget _buildForConstraints(
+    BuildContext context,
+    BoxConstraints constraints,
+  ) {
+    final coverSize = _coverSizeFor(context, constraints);
+    final isCompact = context.isCompact;
     return Consumer<AppProvider>(
       builder: (context, provider, child) {
         final audioService = provider.scheduleService.audioService;
         final isPlaylistSwitching = provider.isPlaylistSwitching;
         final currentTrack = audioService.currentTrack;
-
-        // Телефон: обложка ~70% ширины экрана (180..320), десктоп — 180.
-        final coverSize = context.isCompact
-            ? (MediaQuery.sizeOf(context).width * 0.7).clamp(
-                NowPlayingCover.defaultSize,
-                320.0,
-              )
-            : NowPlayingCover.defaultSize;
 
         final topGroup = Column(
           mainAxisSize: MainAxisSize.min,
@@ -199,12 +222,12 @@ class _NowPlayingCardState extends State<NowPlayingCard> {
           ],
         );
 
-        return Padding(
+        final card = Padding(
           padding: const EdgeInsets.all(RSpacing.lg),
           child: Stack(
             children: [
               Column(
-                mainAxisAlignment: MainAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   topGroup,
                   const SizedBox(height: RSpacing.xl),
@@ -218,6 +241,23 @@ class _NowPlayingCardState extends State<NowPlayingCard> {
                   child: _BlacklistToast(message: _toastMessage!),
                 ),
             ],
+          ),
+        );
+
+        // Страховка от overflow на совсем низких окнах (обложка уже на
+        // минимуме) — прокрутка вместо жёлтой полосы. На телефоне карточка
+        // по центру по вертикали, на широком — прижата кверху, как в макете.
+        return SingleChildScrollView(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: constraints.maxHeight.isFinite
+                  ? constraints.maxHeight
+                  : 0,
+            ),
+            child: Align(
+              alignment: isCompact ? Alignment.center : Alignment.topCenter,
+              child: card,
+            ),
           ),
         );
       },
