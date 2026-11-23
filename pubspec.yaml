@@ -88,7 +88,6 @@ flutter:
   uses-material-design: true
   assets:
     - assets/icon/app_icon.png
-    - assets/icon/main_logo.png
     - assets/icon/logo_sign.svg
     - assets/icon/logo_wordmark.svg
     - assets/icon/music.svg
@@ -97,9 +96,7 @@ flutter:
     - assets/icon/player_pause.svg
     - assets/icon/player_previous.svg
     - assets/icon/player_volume.svg
-    - assets/icon/player_volume_filled.svg
     - assets/icon/player_volume_off.svg
-    - assets/icon/player_volume_off_filled.svg
     - assets/icon/player_blacklist.svg
     - assets/icon/no_playlists.svg
     - assets/icon/info.svg
@@ -112,7 +109,6 @@ flutter:
     - assets/icon/restart.svg
     - assets/icon/log_out.svg
     - assets/icon/voice_circle.svg
-    - assets/images/advert.jpg
     - assets/images/player_bg_glow.png
     - assets/images/popup_bg_glow.png
 
