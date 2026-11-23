@@ -57,11 +57,6 @@ class _NavigationPanelState extends State<NavigationPanel> {
   // }
 
   void _handleSectionSelected(NavSection section) {
-    if (section == NavSection.history) {
-      // Пункт "История" пока не подключён к экрану — сейчас это отдельный
-      // bottom sheet внутри PlayerScreen (_showHistorySheet).
-      return;
-    }
     setState(() => _currentSection = section);
   }
 
@@ -251,7 +246,6 @@ class _NavigationPanelState extends State<NavigationPanel> {
       case NavSection.settings:
         return const SettingsPanel();
       case NavSection.nowPlaying:
-      case NavSection.history:
         return const PlayerScreen();
     }
   }

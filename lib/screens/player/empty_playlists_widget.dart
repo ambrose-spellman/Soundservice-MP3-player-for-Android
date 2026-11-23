@@ -1,71 +1,114 @@
 import 'package:flutter/material.dart';
-import '../../constants/colors.dart';
+import 'package:flutter_svg/flutter_svg.dart';
+import '../../theme/redesign_tokens.dart';
 
+/// «Нет плейлистов» — на аккаунте вообще нет плейлистов. В отличие от
+/// «Нет активных плейлистов» (полноэкранный, Figma node 1:1348) рисуется
+/// внутри NavigationPanel: оператору нужны Настройки (выход, код точки),
+/// пока плейлисты не добавлены. Визуал — тот же, что у NoActivePlaylists.
+///
+/// Раньше текст отсылал к кнопке «Обновить», которой нигде нет; на деле
+/// расписание перепроверяется раз в минуту (ScheduleService
+/// _playlistCheckTimer) и экран сам сменится плеером.
 class EmptyPlaylistsWidget extends StatelessWidget {
   const EmptyPlaylistsWidget({super.key});
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24.0),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Icon(
-              Icons.queue_music_outlined,
-              size: 80,
-              color: AppColors.textSecondary,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        return SingleChildScrollView(
+          padding: const EdgeInsets.all(RSpacing.lg),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: constraints.maxHeight.isFinite
+                  ? constraints.maxHeight - RSpacing.lg * 2
+                  : 0,
             ),
-            const SizedBox(height: 24),
-            const Text(
-              'Нет плейлистов',
-              style: TextStyle(
-                color: AppColors.textPrimary,
-                fontSize: 24,
-                fontWeight: FontWeight.bold,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 16),
-            const Text(
-              'На вашем аккаунте пока нет плейлистов.\nДобавьте их в личном кабинете.',
-              style: TextStyle(
-                color: AppColors.textSecondary,
-                fontSize: 16,
-                height: 1.5,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 32),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-              decoration: BoxDecoration(
-                color: AppColors.accent.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: AppColors.accent.withValues(alpha: 0.3),
-                  width: 1,
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 416),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 64,
+                      height: 64,
+                      decoration: BoxDecoration(
+                        color: RColors.border,
+                        borderRadius: RRadius.mdBr,
+                      ),
+                      child: Center(
+                        child: SizedBox(
+                          width: 28,
+                          height: 28,
+                          child: SvgPicture.asset(
+                            'assets/icon/no_playlists.svg',
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: RSpacing.xl),
+                    const Text(
+                      'Нет плейлистов',
+                      style: RText.screenTitle,
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: RSpacing.md),
+                    const Text(
+                      'На вашем аккаунте пока нет плейлистов. Добавьте их '
+                      'в личном кабинете.',
+                      style: RText.body,
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: RSpacing.xl),
+                    const _InfoToast(),
+                  ],
                 ),
               ),
-              child: const Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.info_outline, color: AppColors.accent, size: 20),
-                  SizedBox(width: 8),
-                  Text(
-                    'После добавления нажмите "Обновить"',
-                    style: TextStyle(
-                      color: AppColors.accent,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ],
-              ),
             ),
-          ],
-        ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _InfoToast extends StatelessWidget {
+  const _InfoToast();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 320),
+      padding: const EdgeInsets.symmetric(
+        horizontal: RSpacing.lg,
+        vertical: RSpacing.md,
+      ),
+      decoration: BoxDecoration(
+        color: RColors.toastSurface,
+        borderRadius: RRadius.smBr,
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: SizedBox(
+              width: 16,
+              height: 16,
+              child: SvgPicture.asset('assets/icon/info.svg'),
+            ),
+          ),
+          const SizedBox(width: RSpacing.sm),
+          const Flexible(
+            child: Text(
+              'После добавления плейлисты появятся здесь автоматически',
+              style: RText.toastText,
+            ),
+          ),
+        ],
       ),
     );
   }

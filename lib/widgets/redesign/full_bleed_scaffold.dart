@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../theme/breakpoints.dart';
 import 'glow_background.dart';
 
 /// Общий каркас для полноэкранных состояний без сайдбара (сплэш, загрузка,
@@ -15,10 +16,21 @@ class FullBleedScaffold extends StatelessWidget {
     super.key,
     required this.child,
     this.padding = const EdgeInsets.all(36),
+    this.compactPadding = kCompactScreenPadding,
   });
+
+  /// Поля полноэкранного состояния на телефоне — макетные 36px на экране
+  /// 360dp съедают пятую часть ширины.
+  static const EdgeInsets kCompactScreenPadding = EdgeInsets.fromLTRB(
+    16,
+    24,
+    16,
+    24,
+  );
 
   final Widget child;
   final EdgeInsetsGeometry padding;
+  final EdgeInsetsGeometry compactPadding;
 
   @override
   Widget build(BuildContext context) {
@@ -34,7 +46,10 @@ class FullBleedScaffold extends StatelessWidget {
                     minWidth: constraints.maxWidth,
                     minHeight: constraints.maxHeight,
                   ),
-                  child: Padding(padding: padding, child: child),
+                  child: Padding(
+                    padding: context.isCompact ? compactPadding : padding,
+                    child: child,
+                  ),
                 ),
               );
             },

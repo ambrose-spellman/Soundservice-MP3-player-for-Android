@@ -4,7 +4,12 @@
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sound_service/screens/player/empty_playlists_widget.dart';
+import 'package:sound_service/screens/player/no_active_playlists_widget.dart';
+import 'package:sound_service/screens/player/offline_no_tracks_widget.dart';
+import 'package:sound_service/screens/player/playlist_downloading_widget.dart';
 import 'package:sound_service/widgets/redesign/bottom_nav_bar.dart';
+import 'package:sound_service/widgets/redesign/segmented_code_input.dart';
 import 'package:sound_service/widgets/redesign/cache_limit_prompt_dialog.dart';
 import 'package:sound_service/widgets/redesign/logout_confirm_dialog.dart';
 import 'package:sound_service/widgets/redesign/nav_sidebar.dart';
@@ -55,5 +60,74 @@ void main() {
       expect(find.text('Без ограничений'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
+
+    // Экраны-состояния без зависимости от AppProvider. 960x540 — ТВ 1080p
+    // (density 2.0): самый «низкий» целевой экран.
+    testWidgets('state screens ok at $size', (tester) async {
+      addTearDown(tester.view.reset);
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      final screens = <String, Widget>{
+        'Нет плейлистов': const Scaffold(body: EmptyPlaylistsWidget()),
+        'Подготовка плейлиста': const Scaffold(
+          body: PlaylistDownloadingWidget(
+            downloadedCount: 3,
+            requiredCount: 10,
+          ),
+        ),
+        'Нет подключения к интернету': OfflineNoTracksWidget(
+          isRetrying: false,
+          onRetry: () {},
+        ),
+        'Нет активных плейлистов': const NoActivePlaylistsWidget(),
+      };
+      for (final entry in screens.entries) {
+        await tester.pumpWidget(MaterialApp(home: entry.value));
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(find.text(entry.key), findsOneWidget, reason: entry.key);
+        expect(tester.takeException(), isNull, reason: entry.key);
+      }
+    });
   }
+
+  testWidgets('state screens ok on TV 960x540', (tester) async {
+    addTearDown(tester.view.reset);
+    tester.view.physicalSize = const Size(960, 540);
+    tester.view.devicePixelRatio = 1;
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: PlaylistDownloadingWidget(downloadedCount: 1, requiredCount: 4),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('SegmentedCodeInput reports completion once all cells filled', (
+    tester,
+  ) async {
+    final completed = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SegmentedCodeInput(
+            onChanged: (_) {},
+            onCompleted: completed.add,
+          ),
+        ),
+      ),
+    );
+    final fields = find.byType(TextField);
+    expect(fields, findsNWidgets(6));
+    for (var i = 0; i < 5; i++) {
+      await tester.enterText(fields.at(i), 'a');
+      await tester.pump();
+    }
+    expect(completed, isEmpty);
+    await tester.enterText(fields.at(5), '7');
+    await tester.pump();
+    expect(completed, ['AAAAA7']);
+  });
 }

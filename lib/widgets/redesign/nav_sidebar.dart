@@ -4,7 +4,7 @@ import '../../theme/redesign_tokens.dart';
 import 'sound_service_logo.dart';
 
 /// Разделы бокового меню (Figma node 1:1504, "Navigation bar").
-enum NavSection { nowPlaying, playlists, history, settings }
+enum NavSection { nowPlaying, playlists, settings }
 
 /// Пункт навигации — общий для сайдбара (широкий экран) и нижней панели
 /// (телефон, см. RBottomNav).
@@ -32,12 +32,10 @@ const kNavSections = [
     shortLabel: 'Эфир',
   ),
   NavSectionData(NavSection.playlists, 'Плейлисты', 'assets/icon/playlist.svg'),
-  // Пункт "История" временно скрыт — экран/логика ещё не подключены.
-  // NavSectionData(NavSection.history, 'История', 'assets/icon/history.svg'),
   NavSectionData(NavSection.settings, 'Настройки', 'assets/icon/settings.svg'),
 ];
 
-/// Боковое меню редизайна: лого, 4 пункта навигации, блок с адресом точки.
+/// Боковое меню редизайна: лого, пункты навигации, блок с адресом точки.
 class NavSidebar extends StatelessWidget {
   const NavSidebar({
     super.key,

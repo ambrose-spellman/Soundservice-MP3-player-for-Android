@@ -13,11 +13,13 @@ class PrimaryButton extends StatelessWidget {
     required this.label,
     required this.onPressed,
     this.isLoading = false,
+    this.focusNode,
   });
 
   final String label;
   final VoidCallback? onPressed;
   final bool isLoading;
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) {
@@ -29,10 +31,18 @@ class PrimaryButton extends StatelessWidget {
       height: 48,
       child: ElevatedButton(
         onPressed: effectiveOnPressed,
+        focusNode: focusNode,
         style: ButtonStyle(
           elevation: const WidgetStatePropertyAll(0),
           padding: const WidgetStatePropertyAll(
             EdgeInsets.symmetric(horizontal: RSpacing.xxl),
+          ),
+          // Фокус с пульта ТВ: на жёлтом фоне стандартный focus-overlay
+          // почти не виден — явная белая рамка.
+          side: WidgetStateProperty.resolveWith(
+            (states) => states.contains(WidgetState.focused)
+                ? const BorderSide(color: RColors.textPrimary, width: 2)
+                : null,
           ),
           shape: WidgetStatePropertyAll(
             RoundedRectangleBorder(borderRadius: RRadius.mdBr),

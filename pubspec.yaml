@@ -93,7 +93,6 @@ flutter:
     - assets/icon/logo_wordmark.svg
     - assets/icon/music.svg
     - assets/icon/playlist.svg
-    - assets/icon/history.svg
     - assets/icon/settings.svg
     - assets/icon/player_pause.svg
     - assets/icon/player_previous.svg

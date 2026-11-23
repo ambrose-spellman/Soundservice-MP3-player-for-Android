@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import '../../theme/breakpoints.dart';
 import '../../theme/redesign_tokens.dart';
 import '../../widgets/redesign/full_bleed_scaffold.dart';
 import '../../widgets/redesign/primary_button.dart';
@@ -32,7 +33,7 @@ class OfflineNoTracksWidget extends StatelessWidget {
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           const SoundServiceLogo(),
-          const SizedBox(height: 90),
+          SizedBox(height: context.isCompact ? 48 : 90),
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 416),
             child: Column(
@@ -60,7 +61,7 @@ class OfflineNoTracksWidget extends StatelessWidget {
                   clockSkewDetected
                       ? 'Проверьте системные часы и нажмите "Повторить"'
                       : 'Треки еще не загружены. Подключитесь к '
-                          'интернету и нажмите "Повторить"',
+                            'интернету и нажмите "Повторить"',
                   style: RText.body,
                   textAlign: TextAlign.center,
                 ),

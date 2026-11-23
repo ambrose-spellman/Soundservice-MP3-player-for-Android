@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import '../../theme/breakpoints.dart';
 import '../../theme/redesign_tokens.dart';
 import '../../widgets/redesign/shimmer_progress_bar.dart';
 
@@ -39,9 +40,33 @@ class PlaylistDownloadingWidget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Скролл — страховка для низких окон (ТВ 960x540, телефон в ландшафте);
+    // на телефоне блок по центру по вертикали, на широком — сверху, как в
+    // макете.
+    return LayoutBuilder(
+      builder: (context, constraints) => SingleChildScrollView(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            minHeight: constraints.maxHeight.isFinite
+                ? constraints.maxHeight
+                : 0,
+          ),
+          child: Align(
+            alignment: context.isCompact
+                ? Alignment.center
+                : Alignment.topCenter,
+            child: _buildContent(),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildContent() {
     return Padding(
       padding: const EdgeInsets.all(RSpacing.lg),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
           const SizedBox(
             height: 40,

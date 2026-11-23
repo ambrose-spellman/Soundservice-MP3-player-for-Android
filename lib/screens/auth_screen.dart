@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../providers/app_provider.dart';
+import '../theme/breakpoints.dart';
 import '../theme/redesign_tokens.dart';
 import '../widgets/redesign/glow_background.dart';
 import '../widgets/redesign/sound_service_logo.dart';
@@ -23,6 +24,7 @@ class _AuthScreenState extends State<AuthScreen> {
   String _code = '';
 
   late final TapGestureRecognizer _siteLinkRecognizer;
+  final FocusNode _submitFocus = FocusNode(debugLabel: 'authSubmit');
 
   @override
   void initState() {
@@ -33,6 +35,7 @@ class _AuthScreenState extends State<AuthScreen> {
   @override
   void dispose() {
     _siteLinkRecognizer.dispose();
+    _submitFocus.dispose();
     super.dispose();
   }
 
@@ -40,6 +43,15 @@ class _AuthScreenState extends State<AuthScreen> {
 
   void _handleCodeChanged(String code) {
     setState(() => _code = code);
+  }
+
+  void _handleCodeCompleted(String code) {
+    setState(() => _code = code);
+    // После кадра: кнопка должна успеть стать enabled (на disabled-кнопку
+    // фокус не встаёт).
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _submitFocus.requestFocus();
+    });
   }
 
   void _authenticate() async {
@@ -55,6 +67,7 @@ class _AuthScreenState extends State<AuthScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final isCompact = context.isCompact;
     return Consumer<AppProvider>(
       builder: (context, provider, child) {
         return GlowBackground(
@@ -79,7 +92,10 @@ class _AuthScreenState extends State<AuthScreen> {
                           child: Padding(
                             // Отступы формы по макету: 36 px от верхнего края
                             // (и от боковых краёв) до логотипа.
-                            padding: const EdgeInsets.fromLTRB(36, 36, 36, 36),
+                            // На телефоне — компактные поля.
+                            padding: isCompact
+                                ? const EdgeInsets.fromLTRB(16, 24, 16, 24)
+                                : const EdgeInsets.fromLTRB(36, 36, 36, 36),
                             child: provider.isLoading
                                 ? _buildCheckingContent()
                                 : _buildFormContent(provider),
@@ -92,14 +108,20 @@ class _AuthScreenState extends State<AuthScreen> {
                 // Тост — только для "вход с другого устройства" и прочих
                 // не-кодовых ошибок (сеть/сервер). Неверный код показывает
                 // только инлайн-текст под SegmentedCodeInput, без тоста.
+                // Телефон: на всю ширину под статус-баром (213px в углу
+                // наезжали бы на логотип), широкий экран — угол, как в Figma.
                 if (provider.errorMessage != null)
                   Positioned(
-                    top: 20,
-                    right: 20,
+                    top: isCompact
+                        ? MediaQuery.paddingOf(context).top + RSpacing.md
+                        : 20,
+                    right: isCompact ? RSpacing.lg : 20,
+                    left: isCompact ? RSpacing.lg : null,
                     child: _ErrorToast(
                       title: provider.errorTitle,
                       message: provider.errorMessage!,
                       onDismiss: provider.clearError,
+                      fullWidth: isCompact,
                     ),
                   ),
               ],
@@ -120,8 +142,9 @@ class _AuthScreenState extends State<AuthScreen> {
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         const SoundServiceLogo(),
-        // Между логотипом и заголовком — 90 px.
-        const SizedBox(height: 90),
+        // Между логотипом и заголовком — 90 px (на телефоне меньше: иначе
+        // при открытой клавиатуре кнопка уезжает за экран).
+        SizedBox(height: context.isCompact ? 48 : 90),
         const Text(
           'Введите код безопасности\nдля запуска плеера',
           style: RText.screenTitle,
@@ -131,6 +154,7 @@ class _AuthScreenState extends State<AuthScreen> {
         const SizedBox(height: 24),
         SegmentedCodeInput(
           onChanged: _handleCodeChanged,
+          onCompleted: _handleCodeCompleted,
         ),
         // Инлайн-текст под кодом — только для реально неверного кода (Figma
         // node 74:934). "Вход с другого устройства" и прочие ошибки — только
@@ -142,9 +166,14 @@ class _AuthScreenState extends State<AuthScreen> {
             TextSpan(
               style: RText.body,
               children: [
-                const TextSpan(
-                  text: 'Код безопасности вы можете найти в вашем личном\n'
-                      'кабинете объекта по адресу ',
+                // Ручной перенос строки — только под ширину макета; на
+                // телефоне текст переносится сам, \n давал рваную строку.
+                TextSpan(
+                  text: context.isCompact
+                      ? 'Код безопасности вы можете найти в вашем личном '
+                            'кабинете объекта по адресу '
+                      : 'Код безопасности вы можете найти в вашем личном\n'
+                            'кабинете объекта по адресу ',
                 ),
                 TextSpan(
                   text: 'soundservice.me',
@@ -164,6 +193,7 @@ class _AuthScreenState extends State<AuthScreen> {
         const SizedBox(height: 36),
         PrimaryButton(
           label: 'Запустить плеер',
+          focusNode: _submitFocus,
           onPressed: _isButtonEnabled ? _authenticate : null,
         ),
       ],
@@ -215,17 +245,22 @@ class _ErrorToast extends StatelessWidget {
     required this.title,
     required this.message,
     required this.onDismiss,
+    this.fullWidth = false,
   });
 
   final String title;
   final String message;
   final VoidCallback onDismiss;
+  final bool fullWidth;
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      width: 213,
-      height: 90,
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        minWidth: fullWidth ? double.infinity : 213,
+        maxWidth: fullWidth ? double.infinity : 213,
+        minHeight: 90,
+      ),
       child: Container(
         decoration: BoxDecoration(
           color: RColors.errorSurface,
@@ -244,7 +279,7 @@ class _ErrorToast extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
-                mainAxisSize: MainAxisSize.max,
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
                     title,
@@ -280,9 +315,11 @@ class _ErrorToast extends StatelessWidget {
               right: 4,
               child: InkWell(
                 onTap: onDismiss,
+                focusColor: RColors.focusOverlay,
                 borderRadius: RRadius.smBr,
+                // Тап-зона ~34px вместо 22 — пальцем попасть по крестику.
                 child: const Padding(
-                  padding: EdgeInsets.all(2),
+                  padding: EdgeInsets.all(8),
                   child: Icon(
                     Icons.close,
                     size: 18,

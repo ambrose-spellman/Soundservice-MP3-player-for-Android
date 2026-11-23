@@ -10,9 +10,15 @@ class SegmentedCodeInput extends StatefulWidget {
     required this.onChanged,
     this.hasError = false,
     this.length = 6,
+    this.onCompleted,
   });
 
   final ValueChanged<String> onChanged;
+
+  /// Все клетки заполнены (вызывается на каждое изменение, после которого
+  /// код полный). Экран входа переводит фокус на кнопку — на телефоне это
+  /// прячет клавиатуру, на ТВ кнопка сразу под OK пульта.
+  final ValueChanged<String>? onCompleted;
   final bool hasError;
   final int length;
 
@@ -59,7 +65,9 @@ class _SegmentedCodeInputState extends State<SegmentedCodeInput> {
     if (value.isNotEmpty && index < widget.length - 1) {
       _focusNodes[index + 1].requestFocus();
     }
-    widget.onChanged(_combinedCode);
+    final code = _combinedCode;
+    widget.onChanged(code);
+    if (code.length == widget.length) widget.onCompleted?.call(code);
   }
 
   void _handleBackspace(int index) {
