@@ -5,10 +5,10 @@ import '../../providers/app_provider.dart';
 import '../../theme/redesign_tokens.dart';
 import 'playlist/playlist_details_popup.dart';
 
-/// Панель "Плейлисты" (Figma node 1:347) — список плейлистов внутри
-/// сайдбара, не отдельный полноэкранный push (как раньше). Бизнес-логика
-/// (активность по расписанию, статус кеша, открытие треков) — из старого
-/// `PlaylistsScreen`, который остаётся как есть для мобильной версии.
+/// Панель "Плейлисты" (Figma node 1:347) — раздел навигации (сайдбар на
+/// широком экране, вкладка нижней панели на телефоне), не отдельный
+/// полноэкранный push. Бизнес-логика (активность по расписанию, статус
+/// кеша, открытие треков) перенесена из удалённого старого `PlaylistsScreen`.
 class PlaylistsPanel extends StatefulWidget {
   const PlaylistsPanel({super.key});
 

@@ -8,10 +8,8 @@ import '../back_dismiss.dart';
 /// "volume" + "volume settings") — 48x48, rounded 12, при hover раскрывает
 /// вертикальный слайдер в белой панели над кнопкой.
 ///
-/// Логика (hover-показ через OverlayPortal, mute toggle, audioService.volume/
-/// setVolume) повторяет приватный `_VolumeButton` из player_screen.dart —
-/// тот виджет привязан к старому визуалу и живёт только в mobile-раскладке,
-/// которую пока не трогаем.
+/// С мышью: hover-показ через OverlayPortal, тап по кнопке — mute toggle
+/// (audioService.volume/setVolume).
 ///
 /// Без мыши (телефон, ТВ-приставка) hover не бывает — там тап / OK на
 /// пульте открывает слайдер (с фокусом на нём, стрелки меняют громкость),

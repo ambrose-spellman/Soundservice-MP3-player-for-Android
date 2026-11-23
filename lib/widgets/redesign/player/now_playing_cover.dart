@@ -8,10 +8,9 @@ import '../../../theme/redesign_tokens.dart';
 
 /// Обложка + название/автор трека (Figma node 1:1565 "cover+name").
 ///
-/// Логика приоритета обложки (кеш -> localCoverPath -> coverUrl -> заглушка)
-/// повторяет `TrackInfo` (lib/screens/player/track_info.dart), т.к. тот виджет
-/// завязан на старый визуал (тень, radius 20, contain-фит) и используется
-/// мобильным layout-ом — трогать его не стали, чтобы не задеть мобильную версию.
+/// Приоритет обложки: кеш -> localCoverPath -> coverUrl -> заглушка
+/// (перенесено из удалённого старого `TrackInfo`). Один виджет на все
+/// платформы; размер задаёт NowPlayingCard.
 class NowPlayingCover extends StatefulWidget {
   const NowPlayingCover({
     super.key,
