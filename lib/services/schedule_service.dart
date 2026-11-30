@@ -1282,6 +1282,17 @@ class ScheduleService extends ChangeNotifier {
 
   // Геттеры
   List<Playlist> get playlists => _playlists;
+
+  /// Есть сеть и сервер отвечает (то же, что online/netOk в [HB]).
+  bool get isNetworkAvailable => _isOnline && _connectionIsGoodEnough;
+
+  /// Активные сейчас по расписанию плейлисты есть, но ни в одном нет треков
+  /// (пустые на сервере или все треки ушли в чёрный список). Это НЕ офлайн:
+  /// интернет есть, просто играть нечего, пока в кабинете не добавят треки.
+  bool get activePlaylistsHaveNoTracks {
+    final active = getAllActivePlaylists();
+    return active.isNotEmpty && active.every((p) => p.tracks.isEmpty);
+  }
   Playlist? get currentActivePlaylist => _currentActivePlaylist;
   AudioPlayerService get audioService => _audioService;
   CacheService get cacheService => _cacheService;

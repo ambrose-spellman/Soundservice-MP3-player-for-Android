@@ -65,6 +65,9 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
   bool _isMegaPlaylistRefreshing = false;
   bool _isAddingToBlacklist = false;
   bool _isOfflineNoTracks = false;
+  // Активный плейлист есть, но треков в нём ноль — отдельный экран, не
+  // «нет интернета» (раньше любой «треков нет и качать нечего» = офлайн).
+  bool _hasEmptyActivePlaylists = false;
   bool _isRetryingSetup = false;
 
   // ── Обновление приложения ──
@@ -416,6 +419,19 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     // Обновляем плейлисты при изменении в ScheduleService
     _playlists = _scheduleService.playlists;
 
+    // Экран «в плейлисте нет треков»: как только сервер вернул треки
+    // (добавили в кабинете / сменили расписание) — сами перезапускаем
+    // настройку плеера, без кнопки «Повторить».
+    if (_hasEmptyActivePlaylists &&
+        !_isRetryingSetup &&
+        !_scheduleService.activePlaylistsHaveNoTracks) {
+      debugPrint(
+        '[AppProvider] Active playlists got tracks — leaving empty-playlist screen',
+      );
+      _hasEmptyActivePlaylists = false;
+      unawaited(retryPlayerSetup());
+    }
+
     // Обновляем текущий плейлист из ScheduleService
     final newActivePlaylist = _scheduleService.currentActivePlaylist;
 
@@ -548,8 +564,8 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
         // Нужное количество треков готово
         tc.complete();
       } else if (!_scheduleService.isPreloading && !_scheduleService.isDownloading) {
-        // Предзагрузка завершилась, но треков нет → офлайн или нет активных плейлистов
-        _isOfflineNoTracks = megaPlaylistTracks.isEmpty;
+        // Предзагрузка завершилась, но треков нет → выясняем почему
+        _resolveNoTracksReason();
         tc.complete();
       }
     }
@@ -778,6 +794,41 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
   bool get hasEmptyPlaylists => _hasEmptyPlaylists;
   bool get hasNoActivePlaylists => _hasNoActivePlaylists;
   bool get isOfflineNoTracks => _isOfflineNoTracks;
+  bool get hasEmptyActivePlaylists => _hasEmptyActivePlaylists;
+
+  /// Закачка остановилась, а мега-плейлист пуст. Раньше это всегда считалось
+  /// офлайном — и при живом интернете показывался экран «Нет подключения»,
+  /// хотя на деле в активном плейлисте просто не было треков (все в ЧС).
+  /// Разводим причины по фактическому состоянию.
+  void _resolveNoTracksReason() {
+    if (_scheduleService.megaPlaylistTracks.isNotEmpty) {
+      _isOfflineNoTracks = false;
+      _hasEmptyActivePlaylists = false;
+      return;
+    }
+    if (_scheduleService.activePlaylistsHaveNoTracks) {
+      _hasEmptyActivePlaylists = true;
+      _isOfflineNoTracks = false;
+      debugPrint(
+        '[AppProvider] No tracks: active playlists are empty on server '
+        '(online=${_scheduleService.isNetworkAvailable}) → empty-playlist screen',
+      );
+      return;
+    }
+    if (_scheduleService.getAllActivePlaylists().isEmpty &&
+        _scheduleService.playlists.isNotEmpty) {
+      _hasNoActivePlaylists = true;
+      _isOfflineNoTracks = false;
+      debugPrint('[AppProvider] No tracks: nothing active by schedule');
+      return;
+    }
+    _hasEmptyActivePlaylists = false;
+    _isOfflineNoTracks = true;
+    debugPrint(
+      '[AppProvider] No tracks: download stalled '
+      '(online=${_scheduleService.isNetworkAvailable}) → offline screen',
+    );
+  }
   bool get isRetryingSetup => _isRetryingSetup;
   bool get isLoadingFirstTracks => _isLoadingFirstTracks;
   int get firstTracksDownloaded => _firstTracksDownloaded;
@@ -1341,6 +1392,7 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     debugPrint('[AppProvider] retryPlayerSetup() started');
 
     _isOfflineNoTracks = false;
+    _hasEmptyActivePlaylists = false;
     _isRetryingSetup = true;
     _isLoadingFirstTracks = true;
     // Ручной повтор после "нет кэша вообще" — показываем прогресс так же,
@@ -1420,7 +1472,7 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     )) {
       return;
     }
-    _isOfflineNoTracks = true;
+    _resolveNoTracksReason();
   }
 
   /// Экран "Подготовка плейлиста" (прогресс докачки) должен показываться
@@ -1490,10 +1542,11 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
         isPreloading: _scheduleService.isPreloading,
         isDownloading: _scheduleService.isDownloading,
       )) {
-        // Активности нет, треков не хватает — офлайн или нет активных плейлистов
-        _isOfflineNoTracks = _scheduleService.megaPlaylistTracks.isEmpty;
+        // Активности нет, треков не хватает — офлайн, пустой активный
+        // плейлист или нет активных по расписанию.
+        _resolveNoTracksReason();
         debugPrint(
-          '[AppProvider] WAIT-TRACKS: активности нет ($_firstTracksDownloaded/$target) → offline=$_isOfflineNoTracks',
+          '[AppProvider] WAIT-TRACKS: активности нет ($_firstTracksDownloaded/$target) → offline=$_isOfflineNoTracks, emptyActive=$_hasEmptyActivePlaylists',
         );
         return;
       }

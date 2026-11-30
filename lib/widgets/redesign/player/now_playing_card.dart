@@ -197,7 +197,9 @@ class _NowPlayingCardState extends State<NowPlayingCard> {
                   : const Padding(
                       padding: EdgeInsets.symmetric(vertical: RSpacing.lg),
                       child: Text(
-                        'Нет доступных треков',
+                        'В активном плейлисте не осталось треков.\n'
+                        'Добавьте треки в личном кабинете — плеер '
+                        'продолжит автоматически',
                         style: RText.trackSubtitle,
                         textAlign: TextAlign.center,
                       ),

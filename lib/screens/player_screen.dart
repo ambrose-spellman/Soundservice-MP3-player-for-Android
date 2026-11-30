@@ -47,6 +47,12 @@ class PlayerScreen extends StatelessWidget {
           );
         }
 
+        // Активный плейлист есть, но треков в нём нет — это не офлайн.
+        if (provider.hasEmptyActivePlaylists &&
+            audioService.currentTrack == null) {
+          return const NoActivePlaylistsWidget.emptyTracks();
+        }
+
         // Нет интернета при старте и нет кешированных треков
         if (provider.isOfflineNoTracks) {
           return OfflineNoTracksWidget(

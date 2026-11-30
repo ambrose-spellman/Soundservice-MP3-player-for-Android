@@ -103,7 +103,9 @@ class _NavigationPanelState extends State<NavigationPanel> {
           final showFullScreenState =
               _currentSection == NavSection.nowPlaying &&
               (provider.isOfflineNoTracks ||
-                  (provider.hasNoActivePlaylists && !hasCurrentTrack));
+                  ((provider.hasNoActivePlaylists ||
+                          provider.hasEmptyActivePlaylists) &&
+                      !hasCurrentTrack));
 
           if (showFullScreenState) {
             return const PlayerScreen();
