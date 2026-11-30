@@ -8,20 +8,23 @@ import '../../../theme/redesign_tokens.dart';
 
 /// Кнопка play/pause панели "Сейчас в эфире" (Figma node 1:1596 "pause") —
 /// 48x48, rounded 12, жёлтая когда доступна. Логика готовности (плейлист
-/// загружен и есть текущий трек) повторяет `PlayPauseButton`
-/// (lib/screens/player/play_pause_button.dart), который остаётся как есть
-/// для мобильного layout-а.
+/// загружен и есть текущий трек) перенесена из удалённого старого
+/// `PlayPauseButton`. Размер задаёт NowPlayingCard (на телефоне крупнее).
 class RedesignPlayPauseButton extends StatefulWidget {
   const RedesignPlayPauseButton({
     super.key,
     required this.audioService,
     required this.onPlay,
     required this.onPause,
+    this.size = 48,
+    this.iconSize = 16,
   });
 
   final AudioPlayerService audioService;
   final VoidCallback onPlay;
   final VoidCallback onPause;
+  final double size;
+  final double iconSize;
 
   @override
   State<RedesignPlayPauseButton> createState() =>
@@ -79,8 +82,8 @@ class _RedesignPlayPauseButtonState extends State<RedesignPlayPauseButton> {
                     ? (isPlaying ? widget.onPause : widget.onPlay)
                     : null,
                 child: SizedBox(
-                  width: 48,
-                  height: 48,
+                  width: widget.size,
+                  height: widget.size,
                   child: Tooltip(
                     message: isButtonEnabled
                         ? (isPlaying ? 'Пауза' : 'Воспроизведение')
@@ -88,8 +91,8 @@ class _RedesignPlayPauseButtonState extends State<RedesignPlayPauseButton> {
                     child: Center(
                       child: isPlaying
                           ? SizedBox(
-                              width: 16,
-                              height: 16,
+                              width: widget.iconSize,
+                              height: widget.iconSize,
                               child: SvgPicture.asset(
                                 'assets/icon/player_pause.svg',
                                 colorFilter: ColorFilter.mode(
@@ -101,8 +104,8 @@ class _RedesignPlayPauseButtonState extends State<RedesignPlayPauseButton> {
                               ),
                             )
                           : SizedBox(
-                              width: 16,
-                              height: 16,
+                              width: widget.iconSize,
+                              height: widget.iconSize,
                               child: SvgPicture.asset(
                                 'assets/icon/play.svg',
                                 colorFilter: ColorFilter.mode(

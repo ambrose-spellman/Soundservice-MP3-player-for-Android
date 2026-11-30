@@ -3,6 +3,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
 import '../../../models/playlist.dart';
 import '../../../providers/app_provider.dart';
+import '../../../theme/breakpoints.dart';
 import '../../../theme/redesign_tokens.dart';
 import '../r_modal.dart';
 import '../shimmer_progress_bar.dart';
@@ -110,6 +111,7 @@ class _Header extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final compact = context.isCompact;
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
@@ -148,17 +150,24 @@ class _Header extends StatelessWidget {
             ],
           ),
         ),
+        // На телефоне крестик 16px без фона был мелкой целью для пальца —
+        // там кнопка с фоном и иконкой 22; на широком экране — как в макете.
         Material(
-          color: Colors.transparent,
+          color: compact ? RColors.playerButtonBg : Colors.transparent,
+          borderRadius: RRadius.mdBr,
           child: InkWell(
             borderRadius: RRadius.mdBr,
             focusColor: RColors.focusOverlay,
             onTap: () => Navigator.of(context).pop(),
-            child: const SizedBox(
+            child: SizedBox(
               width: 48,
               height: 48,
               child: Center(
-                child: SizedBox(width: 16, height: 16, child: _CloseIcon()),
+                child: SizedBox(
+                  width: compact ? 22 : 16,
+                  height: compact ? 22 : 16,
+                  child: const _CloseIcon(),
+                ),
               ),
             ),
           ),
@@ -387,7 +396,10 @@ class _DetailsTab extends StatelessWidget {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        SizedBox(width: 64, child: Text(label, style: RText.body)),
+        SizedBox(
+          width: 76,
+          child: Text(label, style: RText.body, maxLines: 1, softWrap: false),
+        ),
         const SizedBox(width: RSpacing.sm),
         Expanded(
           child: Text(

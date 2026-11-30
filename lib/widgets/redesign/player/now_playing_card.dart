@@ -72,14 +72,38 @@ class _NowPlayingCardState extends State<NowPlayingCard> {
   static const double _minCoverSize = 96;
   static const double _maxCoverSize = 320;
 
+  // Кнопки управления: 48 по макету (десктоп, ТВ). На телефоне — крупнее,
+  // под палец: ряд из 5 слотов (спейсер, prev, play, ЧС, громкость) делит
+  // ширину карточки, но не больше 64 и не меньше 48.
+  static const double _controlsGap = RSpacing.sm;
+  static const double _desktopControl = 48;
+  static const double _maxCompactControl = 64;
+
+  double _controlSizeFor(BuildContext context, double contentWidth) {
+    if (!context.isCompact) return _desktopControl;
+    final bySpace = (contentWidth - 2 * _controlsGap - 2 * RSpacing.md) / 5;
+    return bySpace.clamp(_desktopControl, _maxCompactControl).floorToDouble();
+  }
+
+  static double _iconSizeFor(double controlSize) =>
+      controlSize <= _desktopControl
+      ? 16
+      : (controlSize * 0.375).roundToDouble();
+
   double _coverSizeFor(BuildContext context, BoxConstraints constraints) {
     final isCompact = context.isCompact;
     // Телефон: ~70% ширины, десктоп — макетные 180.
     final preferred = isCompact
         ? constraints.maxWidth * 0.75
         : NowPlayingCover.defaultSize;
+    final controlSize = _controlSizeFor(
+      context,
+      constraints.maxWidth - 2 * _cardPaddingH(context),
+    );
     final byHeight = constraints.maxHeight.isFinite
-        ? constraints.maxHeight - _nonCoverHeight
+        ? constraints.maxHeight -
+              _nonCoverHeight -
+              (controlSize - _desktopControl)
         : preferred;
     return (preferred < byHeight ? preferred : byHeight).clamp(
       _minCoverSize,
@@ -87,12 +111,24 @@ class _NowPlayingCardState extends State<NowPlayingCard> {
     );
   }
 
+  // На телефоне экран уже даёт поля 16 — у карточки по горизонтали свои
+  // не нужны, ширина уходит на обложку и крупные кнопки.
+  static double _cardPaddingH(BuildContext context) =>
+      context.isCompact ? 0 : RSpacing.lg;
+
   Widget _buildForConstraints(
     BuildContext context,
     BoxConstraints constraints,
   ) {
     final coverSize = _coverSizeFor(context, constraints);
     final isCompact = context.isCompact;
+    final cardPaddingH = _cardPaddingH(context);
+    final controlSize = _controlSizeFor(
+      context,
+      constraints.maxWidth - 2 * cardPaddingH,
+    );
+    final iconSize = _iconSizeFor(controlSize);
+    final controlsGap = isCompact ? _controlsGap : RSpacing.xs;
     return Consumer<AppProvider>(
       builder: (context, provider, child) {
         final audioService = provider.scheduleService.audioService;
@@ -187,15 +223,16 @@ class _NowPlayingCardState extends State<NowPlayingCard> {
                   // Невидимый спейсер для симметрии с кнопкой громкости
                   // справа (как "plug" в Figma) — держит группу
                   // prev/play/blacklist по центру.
-                  const SizedBox(width: 48, height: 48),
+                  SizedBox(width: controlSize, height: controlSize),
                   Row(
                     children: [
                       PlayerActionButton(
                         tooltip: 'Предыдущий трек',
+                        size: controlSize,
                         onTap: () => audioService.previous(),
                         child: SizedBox(
-                          width: 16,
-                          height: 16,
+                          width: iconSize,
+                          height: iconSize,
                           child: SvgPicture.asset(
                             'assets/icon/player_previous.svg',
                             colorFilter: const ColorFilter.mode(
@@ -205,17 +242,23 @@ class _NowPlayingCardState extends State<NowPlayingCard> {
                           ),
                         ),
                       ),
-                      const SizedBox(width: RSpacing.xs),
+                      SizedBox(width: controlsGap),
                       RedesignPlayPauseButton(
                         audioService: audioService,
                         onPlay: () => audioService.play(),
                         onPause: () => audioService.pause(),
+                        size: controlSize,
+                        iconSize: iconSize,
                       ),
-                      const SizedBox(width: RSpacing.xs),
-                      _buildBlacklistButton(provider),
+                      SizedBox(width: controlsGap),
+                      _buildBlacklistButton(provider, controlSize, iconSize),
                     ],
                   ),
-                  RedesignVolumeControl(audioService: audioService),
+                  RedesignVolumeControl(
+                    audioService: audioService,
+                    size: controlSize,
+                    iconSize: iconSize,
+                  ),
                 ],
               ),
             ],
@@ -223,7 +266,10 @@ class _NowPlayingCardState extends State<NowPlayingCard> {
         );
 
         final card = Padding(
-          padding: const EdgeInsets.all(RSpacing.lg),
+          padding: EdgeInsets.symmetric(
+            horizontal: cardPaddingH,
+            vertical: RSpacing.lg,
+          ),
           child: Stack(
             children: [
               Column(
@@ -235,11 +281,27 @@ class _NowPlayingCardState extends State<NowPlayingCard> {
                 ],
               ),
               if (_toastMessage != null)
-                Positioned(
-                  top: 0,
-                  right: 0,
-                  child: _BlacklistToast(message: _toastMessage!),
-                ),
+                // Телефон: по центру поверх строки «Сейчас в эфире», во всю
+                // ширину (в узкие 213px текст переносился и наезжал на
+                // заголовок). Широкий экран — справа сверху, как в макете.
+                isCompact
+                    ? Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        height: 48,
+                        child: Center(
+                          child: _BlacklistToast(
+                            message: _toastMessage!,
+                            maxWidth: double.infinity,
+                          ),
+                        ),
+                      )
+                    : Positioned(
+                        top: 0,
+                        right: 0,
+                        child: _BlacklistToast(message: _toastMessage!),
+                      ),
             ],
           ),
         );
@@ -264,10 +326,15 @@ class _NowPlayingCardState extends State<NowPlayingCard> {
     );
   }
 
-  Widget _buildBlacklistButton(AppProvider provider) {
+  Widget _buildBlacklistButton(
+    AppProvider provider,
+    double size,
+    double iconSize,
+  ) {
     final isBusy = provider.isAddingToBlacklist || _isBlacklisting;
     final canAdd = provider.canAddToBlacklist && !isBusy;
     return PlayerActionButton(
+      size: size,
       hoverColor: canAdd ? RColors.playerButtonBgHover : null,
       tooltip: isBusy
           ? 'Добавление в черный список...'
@@ -285,8 +352,8 @@ class _NowPlayingCardState extends State<NowPlayingCard> {
               ),
             )
           : SizedBox(
-              width: 16,
-              height: 16,
+              width: iconSize,
+              height: iconSize,
               child: SvgPicture.asset(
                 'assets/icon/player_blacklist.svg',
                 colorFilter: ColorFilter.mode(
@@ -300,17 +367,20 @@ class _NowPlayingCardState extends State<NowPlayingCard> {
 }
 
 class _BlacklistToast extends StatelessWidget {
-  const _BlacklistToast({required this.message});
+  const _BlacklistToast({required this.message, this.maxWidth = 213});
 
   final String message;
+  final double maxWidth;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      constraints: const BoxConstraints(maxWidth: 213),
+      constraints: BoxConstraints(maxWidth: maxWidth),
       padding: const EdgeInsets.symmetric(horizontal: RSpacing.lg, vertical: 8),
       decoration: BoxDecoration(
-        color: RColors.toastSurface,
+        // Непрозрачный: жёлтые 16% поверх фона плеера — иначе сквозь тост
+        // просвечивает заголовок «Сейчас в эфире».
+        color: Color.alphaBlend(RColors.toastSurface, RColors.background),
         borderRadius: RRadius.smBr,
       ),
       child: Row(

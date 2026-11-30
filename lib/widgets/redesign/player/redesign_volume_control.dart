@@ -16,9 +16,16 @@ import '../back_dismiss.dart';
 /// тап вне попапа или уход фокуса — закрывает. Mute на таких устройствах —
 /// перетаскиванием слайдера в ноль.
 class RedesignVolumeControl extends StatefulWidget {
-  const RedesignVolumeControl({super.key, required this.audioService});
+  const RedesignVolumeControl({
+    super.key,
+    required this.audioService,
+    this.size = 48,
+    this.iconSize = 16,
+  });
 
   final dynamic audioService;
+  final double size;
+  final double iconSize;
 
   @override
   State<RedesignVolumeControl> createState() => _RedesignVolumeControlState();
@@ -180,12 +187,12 @@ class _RedesignVolumeControlState extends State<RedesignVolumeControl> {
         focusColor: RColors.focusOverlay,
         onTap: _hasHover ? _toggleMute : _openTouchPopup,
         child: SizedBox(
-          width: 48,
-          height: 48,
+          width: widget.size,
+          height: widget.size,
           child: Center(
             child: SizedBox(
-              width: 16,
-              height: 16,
+              width: widget.iconSize,
+              height: widget.iconSize,
               child: SvgPicture.asset(
                 _iconAsset,
                 colorFilter: const ColorFilter.mode(
@@ -202,8 +209,10 @@ class _RedesignVolumeControlState extends State<RedesignVolumeControl> {
 
   Widget _buildPopup() {
     return Container(
-      width: 48,
-      height: 152,
+      width: widget.size,
+      // Палец на телефоне — слайдер чуть выше, чтобы громкость было проще
+      // попадать (152 — макет).
+      height: widget.size > 48 ? 184 : 152,
       decoration: BoxDecoration(
         color: RColors.textPrimary,
         borderRadius: RRadius.mdBr,

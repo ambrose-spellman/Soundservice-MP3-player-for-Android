@@ -13,6 +13,7 @@ class PlayerActionButton extends StatelessWidget {
     this.backgroundColor = RColors.playerButtonBg,
     this.hoverColor,
     this.tooltip,
+    this.size = 48,
   });
 
   final Widget child;
@@ -20,6 +21,10 @@ class PlayerActionButton extends StatelessWidget {
   final Color backgroundColor;
   final Color? hoverColor;
   final String? tooltip;
+
+  /// Сторона кнопки: 48 по макету; на телефоне NowPlayingCard передаёт
+  /// больше (до 64), чтобы в кнопку было удобно попадать пальцем.
+  final double size;
 
   @override
   Widget build(BuildContext context) {
@@ -31,7 +36,11 @@ class PlayerActionButton extends StatelessWidget {
         borderRadius: RRadius.mdBr,
         onTap: onTap,
         hoverColor: hoverColor,
-        child: SizedBox(width: 48, height: 48, child: Center(child: child)),
+        child: SizedBox(
+          width: size,
+          height: size,
+          child: Center(child: child),
+        ),
       ),
     );
 
