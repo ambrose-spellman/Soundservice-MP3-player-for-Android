@@ -3242,8 +3242,12 @@ class AudioPlayerService {
           _wasPlaying = true;
         }
       } else {
-        // Не играл — просто устанавливаем трек без воспроизведения
+        // Не играл (стоял на паузе). ЧС для пользователя — это «убери трек
+        // и играй дальше»: после бана на паузе плеер раньше молча оставался
+        // на следующем треке без звука (наблюдалось на телефоне). play() —
+        // тот же путь, что и кнопка Play (снимает пользовательскую паузу).
         await _setCurrentTrackQuick(_currentTrackIndex);
+        await play();
       }
     } catch (e) {
       debugPrint('[AudioService] Error adding to blacklist: $e');

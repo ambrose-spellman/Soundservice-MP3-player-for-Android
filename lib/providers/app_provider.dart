@@ -1046,6 +1046,15 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
 
       _isFreshLogin = !isSavedCode;
 
+      // ВАЖНО: canAutoStart очереди гасим на всё время входа, а не только на
+      // _selectAndSetupPlaylist(). Фоновый прелоад внутри initialize() докачивает
+      // первые треки и дёргает _reconcileQueue() ещё ДО STEP 5 (пока сохраняем
+      // токен в prefs) — на реальном телефоне это давало два play() подряд
+      // (каждый вытаскивал из очереди свой трек), а следом setPlaylist() ставил
+      // третий: в UI один трек, в динамике — другой. Снимаем после STEP 5 (или
+      // в finally при любой ошибке/раннем выходе).
+      _scheduleService.suppressAutoStartOnInit = true;
+
       // STEP 2: инициализация ScheduleService
       debugPrint('[AppProvider] INIT STEP 2: ScheduleService.initialize() START');
       final success = await _scheduleService.initialize(
@@ -1106,6 +1115,7 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       // STEP 5: настройка плеера (мега-плейлист, скачивание, ожидание треков)
       debugPrint('[AppProvider] INIT STEP 5: _setupPlayerAfterAuth() START');
       await _setupPlayerAfterAuth();
+      _scheduleService.suppressAutoStartOnInit = false;
       debugPrint('[AppProvider] INIT STEP 5: _setupPlayerAfterAuth() DONE, isLoadingFirstTracks=$_isLoadingFirstTracks, stage=$_currentLoadingStage');
 
       // STEP 6: переходим на плеер (оба пути: saved и new code)
@@ -1180,6 +1190,8 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       _setLoading(false);
       notifyListeners();
       return false;
+    } finally {
+      _scheduleService.suppressAutoStartOnInit = false;
     }
   }
 
@@ -1247,11 +1259,12 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     // играющим трек из одного вызова, а UI — показывающим трек из другого
     // (особенно на первом запуске после перезагрузки ПК/после сна).
     debugPrint('[AppProvider] SETUP A1: _selectAndSetupPlaylist() START');
+    final suppressWasSet = _scheduleService.suppressAutoStartOnInit;
     _scheduleService.suppressAutoStartOnInit = true;
     try {
       await _selectAndSetupPlaylist();
     } finally {
-      _scheduleService.suppressAutoStartOnInit = false;
+      _scheduleService.suppressAutoStartOnInit = suppressWasSet;
     }
     debugPrint('[AppProvider] SETUP A1: _selectAndSetupPlaylist() DONE, isLoadingFirstTracks=$_isLoadingFirstTracks, stage=$_currentLoadingStage, megaTracks=${_scheduleService.megaPlaylistTracks.length}');
 

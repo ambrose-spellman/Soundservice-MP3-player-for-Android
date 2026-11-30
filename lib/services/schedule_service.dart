@@ -153,6 +153,12 @@ class ScheduleService extends ChangeNotifier {
   // узкое окно, где плеер и так уже настраивается явно.
   bool suppressAutoStartOnInit = false;
 
+  // play() от canAutoStart асинхронный: пока он не поставил трек, следующий
+  // _reconcileQueue() (их зовут подряд — прелоад, докачка, таймер) снова
+  // видит "текущего нет, буфер не пуст" и вызывает второй play(), который
+  // вытаскивает из очереди ДРУГОЙ трек. Один auto-start за раз.
+  bool _autoStartInFlight = false;
+
   // Отслеживание состояния интернета
   bool _isOnline = true;
   bool _wasDownloadingWhenOffline = false;
@@ -219,10 +225,19 @@ class ScheduleService extends ChangeNotifier {
         !_audioService.isPausedByUser &&
         !suppressAutoStartOnInit &&
         !_isSwitchingPlaylist) {
+      if (_autoStartInFlight) {
+        debugPrint(
+          '[ScheduleService] Queue can auto-start, but previous auto-start still in flight — skipping',
+        );
+        return;
+      }
       debugPrint(
         '[ScheduleService] Queue can auto-start (was stopped, active playlist now available) — resuming',
       );
-      unawaited(_audioService.play());
+      _autoStartInFlight = true;
+      unawaited(
+        _audioService.play().whenComplete(() => _autoStartInFlight = false),
+      );
     } else if (result.canAutoStart &&
         (suppressAutoStartOnInit || _isSwitchingPlaylist)) {
       debugPrint(
