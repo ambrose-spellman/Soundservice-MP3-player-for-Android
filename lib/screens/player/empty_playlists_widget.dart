@@ -11,7 +11,25 @@ import '../../theme/redesign_tokens.dart';
 /// расписание перепроверяется раз в минуту (ScheduleService
 /// _playlistCheckTimer) и экран сам сменится плеером.
 class EmptyPlaylistsWidget extends StatelessWidget {
-  const EmptyPlaylistsWidget({super.key});
+  const EmptyPlaylistsWidget({super.key})
+    : title = 'Нет плейлистов',
+      message = 'На вашем аккаунте пока нет плейлистов. Добавьте их '
+          'в личном кабинете.',
+      hint = 'После добавления плейлисты появятся здесь автоматически';
+
+  /// Активный по расписанию плейлист есть, но треков в нём нет (пустой или
+  /// всё в ЧС). Тоже внутри навигации: раньше этот экран рисовался на весь
+  /// экран без единой кнопки — оператор не мог ни выйти, ни открыть
+  /// настройки, а «Назад» закрывал приложение.
+  const EmptyPlaylistsWidget.emptyTracks({super.key})
+    : title = 'В плейлисте нет треков',
+      message = 'Сейчас по расписанию активен плейлист без треков. Добавьте '
+          'треки в личном кабинете — плеер начнёт играть автоматически',
+      hint = 'Плейлисты будут автоматически активироваться согласно расписанию';
+
+  final String title;
+  final String message;
+  final String hint;
 
   @override
   Widget build(BuildContext context) {
@@ -49,20 +67,19 @@ class EmptyPlaylistsWidget extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: RSpacing.xl),
-                    const Text(
-                      'Нет плейлистов',
+                    Text(
+                      title,
                       style: RText.screenTitle,
                       textAlign: TextAlign.center,
                     ),
                     const SizedBox(height: RSpacing.md),
-                    const Text(
-                      'На вашем аккаунте пока нет плейлистов. Добавьте их '
-                      'в личном кабинете.',
+                    Text(
+                      message,
                       style: RText.body,
                       textAlign: TextAlign.center,
                     ),
                     const SizedBox(height: RSpacing.xl),
-                    const _InfoToast(),
+                    _InfoToast(text: hint),
                   ],
                 ),
               ),
@@ -75,7 +92,9 @@ class EmptyPlaylistsWidget extends StatelessWidget {
 }
 
 class _InfoToast extends StatelessWidget {
-  const _InfoToast();
+  const _InfoToast({required this.text});
+
+  final String text;
 
   @override
   Widget build(BuildContext context) {
@@ -102,11 +121,8 @@ class _InfoToast extends StatelessWidget {
             ),
           ),
           const SizedBox(width: RSpacing.sm),
-          const Flexible(
-            child: Text(
-              'После добавления плейлисты появятся здесь автоматически',
-              style: RText.toastText,
-            ),
+          Flexible(
+            child: Text(text, style: RText.toastText),
           ),
         ],
       ),

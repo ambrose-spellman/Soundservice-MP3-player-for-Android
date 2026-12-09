@@ -80,7 +80,8 @@ void main() {
           onRetry: () {},
         ),
         'Нет активных плейлистов': const NoActivePlaylistsWidget(),
-        'В плейлисте нет треков': const NoActivePlaylistsWidget.emptyTracks(),
+        'В плейлисте нет треков':
+            const Scaffold(body: EmptyPlaylistsWidget.emptyTracks()),
       };
       for (final entry in screens.entries) {
         await tester.pumpWidget(MaterialApp(home: entry.value));

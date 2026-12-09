@@ -22,6 +22,23 @@ class SegmentedCodeInput extends StatefulWidget {
   final bool hasError;
   final int length;
 
+  /// onCompleted — только когда код СТАЛ полным вводом в ПОСЛЕДНЮЮ клетку
+  /// (обычный ввод по порядку). Раньше он звался на каждое изменение уже
+  /// полного кода, и исправление символа в середине (клетка держит один
+  /// символ: стереть → ввести заново) уводило фокус на кнопку «Запустить
+  /// плеер», на телефоне ещё и пряча клавиатуру — дальше исправлять было
+  /// нельзя без повторного тапа.
+  @visibleForTesting
+  static bool shouldFireCompleted({
+    required String previous,
+    required String current,
+    required int length,
+    required int editedIndex,
+  }) =>
+      current.length == length &&
+      previous.length < length &&
+      editedIndex == length - 1;
+
   @override
   State<SegmentedCodeInput> createState() => _SegmentedCodeInputState();
 }
@@ -61,20 +78,35 @@ class _SegmentedCodeInputState extends State<SegmentedCodeInput> {
 
   String get _combinedCode => _controllers.map((c) => c.text).join();
 
+  /// Код на момент предыдущего изменения — чтобы ловить именно переход
+  /// "неполный → полный".
+  String _lastCode = '';
+
+
   void _handleChanged(int index, String value) {
     if (value.isNotEmpty && index < widget.length - 1) {
       _focusNodes[index + 1].requestFocus();
     }
     final code = _combinedCode;
+    final previous = _lastCode;
+    _lastCode = code;
     widget.onChanged(code);
-    if (code.length == widget.length) widget.onCompleted?.call(code);
+    if (SegmentedCodeInput.shouldFireCompleted(
+      previous: previous,
+      current: code,
+      length: widget.length,
+      editedIndex: index,
+    )) {
+      widget.onCompleted?.call(code);
+    }
   }
 
   void _handleBackspace(int index) {
     if (_controllers[index].text.isEmpty && index > 0) {
       _focusNodes[index - 1].requestFocus();
       _controllers[index - 1].clear();
-      widget.onChanged(_combinedCode);
+      _lastCode = _combinedCode;
+      widget.onChanged(_lastCode);
     }
   }
 

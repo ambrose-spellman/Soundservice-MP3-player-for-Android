@@ -114,6 +114,16 @@ class RModalCard extends StatelessWidget {
   /// Слой под контентом поверх navBackground (напр. glow-картинка попапа).
   final Widget? background;
 
+  /// [value], ужатое до [available], но не меньше 0.
+  ///
+  /// ВАЖНО: num.clamp(0, max) бросает ArgumentError, когда max < 0. При
+  /// свёрнутом окне Windows Flutter сообщает размер 0x0, "экран минус
+  /// отступы" становится отрицательным — и открытый попап падал красным
+  /// экраном ошибки.
+  @visibleForTesting
+  static double clampToAvailable(double value, double available) =>
+      value.clamp(0.0, available < 0 ? 0.0 : available);
+
   @override
   Widget build(BuildContext context) {
     final isSheet = context.isCompact;
@@ -129,7 +139,7 @@ class RModalCard extends StatelessWidget {
       effectiveHeight = isSheet
           ? screen.height * compactHeightFactor
           // Окно десктопа может быть ниже макетных 476px.
-          : height!.clamp(0.0, screen.height - RSpacing.xxl * 2);
+          : clampToAvailable(height!, screen.height - RSpacing.xxl * 2);
     }
 
     final resolvedPadding = (isSheet ? compactPadding : padding).add(
@@ -153,7 +163,7 @@ class RModalCard extends StatelessWidget {
         // Окно уже макетной карточки (600–670px) — сжимаем, а не обрезаем.
         width: isSheet
             ? screen.width
-            : width.clamp(0.0, screen.width - RSpacing.lg * 2),
+            : clampToAvailable(width, screen.width - RSpacing.lg * 2),
         height: effectiveHeight,
         child: ClipRRect(
           borderRadius: radius,

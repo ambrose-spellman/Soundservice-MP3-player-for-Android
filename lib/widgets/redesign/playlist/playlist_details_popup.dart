@@ -360,8 +360,16 @@ class _DetailsTab extends StatelessWidget {
                       'Период:',
                       '${playlist.startDate} - ${playlist.endDate}',
                     ),
-                    const SizedBox(height: RSpacing.xl),
-                    ShimmerProgressBar(downloaded: downloaded, total: total),
+                    // Анимированный бар читается как "идёт загрузка" — для
+                    // полностью скачанного плейлиста он вводил в заблуждение.
+                    // Тогда показываем обычную строку, как остальные детали.
+                    if (total > 0 && downloaded >= total) ...[
+                      const SizedBox(height: RSpacing.lg),
+                      _detailRow('Кэш:', 'Все песни скачаны ($total)'),
+                    ] else ...[
+                      const SizedBox(height: RSpacing.xl),
+                      ShimmerProgressBar(downloaded: downloaded, total: total),
+                    ],
                   ],
                 ),
                 // Wrap, а не Row: на узком телефоне две подписи

@@ -7,20 +7,14 @@ import '../../widgets/redesign/sound_service_logo.dart';
 /// Экран "Нет активных плейлистов" (Figma node 1:1348) — показывается, когда
 /// в расписании сейчас нет плейлистов для воспроизведения.
 ///
-/// [NoActivePlaylistsWidget.emptyTracks] — тот же экран для случая, когда
-/// активный плейлист есть, но треков в нём нет (пустой или всё в ЧС).
+/// Случай "активный плейлист есть, но треков нет" — EmptyPlaylistsWidget
+/// .emptyTracks (внутри навигации, а не на весь экран).
 class NoActivePlaylistsWidget extends StatelessWidget {
   const NoActivePlaylistsWidget({
     super.key,
     this.title = 'Нет активных плейлистов',
     this.message = 'Проверьте расписание в вашем личном кабинете',
   });
-
-  const NoActivePlaylistsWidget.emptyTracks({super.key})
-    : title = 'В плейлисте нет треков',
-      message =
-          'Сейчас по расписанию активен плейлист без треков. Добавьте треки '
-          'в личном кабинете — плеер начнёт играть автоматически';
 
   final String title;
   final String message;

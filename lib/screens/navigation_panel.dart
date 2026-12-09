@@ -100,11 +100,15 @@ class _NavigationPanelState extends State<NavigationPanel> {
           // Плейлисты/настройки — самостоятельные разделы, не завязанные на
           // воспроизведение, поэтому полноэкранное офлайн/пусто-состояние
           // подменяет собой только раздел "Сейчас в эфире".
+          // «В плейлисте нет треков» (hasEmptyActivePlaylists) — НЕ
+          // полноэкранный: на нём нет кнопок, и без навигации оператор не
+          // мог ни выйти, ни открыть настройки. Рисуется внутри навигации
+          // через PlayerScreen (EmptyPlaylistsWidget.emptyTracks).
           final showFullScreenState =
               _currentSection == NavSection.nowPlaying &&
               (provider.isOfflineNoTracks ||
-                  ((provider.hasNoActivePlaylists ||
-                          provider.hasEmptyActivePlaylists) &&
+                  (provider.hasNoActivePlaylists &&
+                      !provider.hasEmptyActivePlaylists &&
                       !hasCurrentTrack));
 
           if (showFullScreenState) {

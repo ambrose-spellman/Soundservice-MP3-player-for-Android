@@ -287,15 +287,21 @@ class _NowPlayingCardState extends State<NowPlayingCard> {
                 // ширину (в узкие 213px текст переносился и наезжал на
                 // заголовок). Широкий экран — справа сверху, как в макете.
                 isCompact
+                    // Не фиксированная высота 48, а минимум 48: длинное
+                    // сообщение («Лимит: не больше 10 треков в час…») на
+                    // телефоне 320–360dp переносится на 2–3 строки и в 48px
+                    // давало полосу overflow / обрезанный текст.
                     ? Positioned(
                         top: 0,
                         left: 0,
                         right: 0,
-                        height: 48,
-                        child: Center(
-                          child: _BlacklistToast(
-                            message: _toastMessage!,
-                            maxWidth: double.infinity,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(minHeight: 48),
+                          child: Center(
+                            child: _BlacklistToast(
+                              message: _toastMessage!,
+                              maxWidth: double.infinity,
+                            ),
                           ),
                         ),
                       )
