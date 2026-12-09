@@ -16,6 +16,12 @@ class CachedTrack {
   // превышении лимита кэша. null для треков, скачанных но ни разу не
   // сыгранных (тогда для сортировки LRU используем cachedAt как fallback).
   final DateTime? lastPlayedAt;
+  // true — размер файла при скачивании совпал с Content-Length сервера,
+  // т.е. файл точно целый. Тогда расхождение с длительностью из API — ошибка
+  // базы, а не обрезанная загрузка, и файл НЕ удаляется (иначе трек с
+  // неверной длительностью в базе перекачивался при каждом проигрывании).
+  // null — скачан до этой версии или сервер не прислал Content-Length.
+  final bool? audioSizeConfirmedByServer;
 
   CachedTrack({
     required this.id,
@@ -29,6 +35,7 @@ class CachedTrack {
     required this.cachedAt,
     this.expectedAudioSize,
     this.lastPlayedAt,
+    this.audioSizeConfirmedByServer,
   });
 
   CachedTrack copyWith({DateTime? lastPlayedAt}) {
@@ -44,6 +51,7 @@ class CachedTrack {
       cachedAt: cachedAt,
       expectedAudioSize: expectedAudioSize,
       lastPlayedAt: lastPlayedAt ?? this.lastPlayedAt,
+      audioSizeConfirmedByServer: audioSizeConfirmedByServer,
     );
   }
 
@@ -162,6 +170,7 @@ class CachedTrack {
       lastPlayedAt: json['last_played_at'] != null
           ? DateTime.tryParse(json['last_played_at'])
           : null,
+      audioSizeConfirmedByServer: json['audio_size_confirmed'] as bool?,
     );
   }
 
@@ -178,6 +187,7 @@ class CachedTrack {
       'cached_at': cachedAt.toIso8601String(),
       'expected_audio_size': expectedAudioSize,
       'last_played_at': lastPlayedAt?.toIso8601String(),
+      'audio_size_confirmed': audioSizeConfirmedByServer,
     };
   }
 

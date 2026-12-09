@@ -2,7 +2,6 @@
 import 'dart:io';
 import 'dart:async';
 import 'package:path/path.dart';
-import 'package:path_provider/path_provider.dart';
 import '../utils/app_directories.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:dio/dio.dart';
@@ -105,11 +104,11 @@ class CacheService {
   /// байтах, выставляется из AppProvider.setCacheLimitGb().
   static int? cacheLimitBytes;
 
-  /// ID трека, который сейчас реально играет — если задан, автоматическая
-  /// LRU-эвикция ниже (см. isOverCacheLimit gate в downloadAndCacheTrackWithCover)
-  /// никогда не удалит именно его, даже если он самый "давний" по LRU.
-  /// Выставляется один раз из ScheduleService.
-  static int? Function()? currentlyPlayingTrackIdProvider;
+  /// Состав плейлистов точки: playlistId → id треков. Выставляется из
+  /// ScheduleService; возвращает null, пока плейлисты ещё не загружены.
+  /// Нужен лимиту кэша, чтобы делить место между плейлистами по долям
+  /// (см. hasRoomForDownload) и отличать треки расписания от снятых.
+  static Map<int, Set<int>>? Function()? playlistTrackIdsProvider;
 
   /// Текущий известный размер кэша в байтах — считается один раз через
   /// полный обход диска (ensureCacheSizeInitialized), затем обновляется
@@ -118,23 +117,193 @@ class CacheService {
   static int _cachedTotalBytes = 0;
   static bool _cacheSizeInitialized = false;
 
+  /// Размер каждого скачанного трека (audio + cover), trackId → байты.
+  /// Поддерживается вместе с _cachedTotalBytes — по нему считается, сколько
+  /// места уже занял каждый плейлист, без обхода диска на каждой загрузке.
+  static final Map<int, int> _trackBytes = {};
+
   /// Считает реальный размер кэша с диска один раз за процесс (или когда
   /// [force] — например, после ручной операции в обход этого класса).
   /// Дальше размер поддерживается инкрементально.
   Future<void> ensureCacheSizeInitialized({bool force = false}) async {
     if (_cacheSizeInitialized && !force) return;
     _cachedTotalBytes = await getCacheSizeBytes();
+    _trackBytes
+      ..clear()
+      ..addAll(await _scanTrackBytes());
     _cacheSizeInitialized = true;
     foundation.debugPrint(
       '[CacheService] Cache size initialized: '
-      '${(_cachedTotalBytes / 1024 / 1024).toStringAsFixed(1)} MB',
+      '${(_cachedTotalBytes / 1024 / 1024).toStringAsFixed(1)} MB, '
+      '${_trackBytes.length} tracks',
     );
+  }
+
+  Future<Map<int, int>> _scanTrackBytes({Directory? cacheDir}) async {
+    final result = <int, int>{};
+    try {
+      final dir = cacheDir ?? await getAppCacheDirectory();
+      final trackCacheDir = Directory(join(dir.path, 'track_cache'));
+      if (!await trackCacheDir.exists()) return result;
+      await for (final entity in trackCacheDir.list()) {
+        if (entity is! Directory) continue;
+        final id = int.tryParse(entity.path.split(Platform.pathSeparator).last);
+        if (id == null) continue;
+        final audio = File(join(entity.path, 'audio.mp3'));
+        if (!await audio.exists()) continue;
+        var size = await audio.length();
+        final cover = File(join(entity.path, 'cover.jpg'));
+        if (await cover.exists()) size += await cover.length();
+        result[id] = size;
+      }
+    } catch (_) {}
+    return result;
+  }
+
+  /// Убирает трек из счётчиков размера после удаления его файлов.
+  static void _forgetTrackBytes(int trackId) {
+    final size = _trackBytes.remove(trackId);
+    if (size != null) {
+      _cachedTotalBytes = (_cachedTotalBytes - size).clamp(0, 1 << 62);
+    }
   }
 
   int get cachedTotalBytes => _cachedTotalBytes;
 
   bool get isOverCacheLimit =>
       cacheLimitBytes != null && _cachedTotalBytes >= cacheLimitBytes!;
+
+  /// Можно ли качать НОВЫЙ трек [trackId] при лимите [limitBytes].
+  ///
+  /// Треки расписания из кэша не удаляются, поэтому место делится между
+  /// плейлистами заранее: доля плейлиста = лимит × (его треков / всех).
+  /// - Кэш заполнен → нельзя.
+  /// - Плейлист трека ещё не добрал долю → можно.
+  /// - Добрал → можно, только если останется место под недобранные доли
+  ///   других плейлистов, которым ещё есть что качать (маленький, уже
+  ///   скачанный целиком плейлист своё неиспользованное место отдаёт).
+  /// Нет данных о плейлистах (ещё не загружены) → решает только общий лимит.
+  @foundation.visibleForTesting
+  static bool hasRoomForDownload({
+    required int trackId,
+    required Map<int, int> trackBytes,
+    required int totalBytes,
+    required int limitBytes,
+    Map<int, Set<int>>? playlistTrackIds,
+  }) {
+    if (totalBytes >= limitBytes) return false;
+    if (playlistTrackIds == null || playlistTrackIds.isEmpty) return true;
+
+    final totalTracks =
+        playlistTrackIds.values.fold<int>(0, (s, ids) => s + ids.length);
+    if (totalTracks == 0) return true;
+    double shareOf(Set<int> ids) => limitBytes * ids.length / totalTracks;
+    int usedBy(Set<int> ids) =>
+        ids.fold<int>(0, (s, id) => s + (trackBytes[id] ?? 0));
+
+    final requesting = <int>{
+      for (final e in playlistTrackIds.entries)
+        if (e.value.contains(trackId)) e.key,
+    };
+    if (requesting.isEmpty) return true;
+    for (final id in requesting) {
+      final ids = playlistTrackIds[id]!;
+      if (usedBy(ids) < shareOf(ids)) return true;
+    }
+
+    var reserved = 0.0;
+    for (final e in playlistTrackIds.entries) {
+      if (requesting.contains(e.key)) continue;
+      final complete = e.value.every(trackBytes.containsKey);
+      if (complete) continue;
+      final free = shareOf(e.value) - usedBy(e.value);
+      if (free > 0) reserved += free;
+    }
+    return totalBytes + reserved < limitBytes;
+  }
+
+  /// true — последняя попытка новой загрузки упёрлась в лимит (часть
+  /// песен расписания не скачается, пока лимит не увеличат). Сбрасывается
+  /// при первой загрузке, прошедшей гейт, и при смене лимита.
+  static bool _downloadsBlockedByLimit = false;
+  static bool get downloadsBlockedByLimit => _downloadsBlockedByLimit;
+  static void onCacheLimitChanged() {
+    _downloadsBlockedByLimit = false;
+    _lastBlockedLogKey = null;
+  }
+
+  /// Сколько уникальных песен расписания уже в кэше из скольких всего.
+  /// null — плейлисты ещё не загружены. Для предупреждения в настройках
+  /// "в кэш помещается X из Y песен".
+  static ({int cached, int total})? scheduleCacheCoverage() {
+    final playlists = playlistTrackIdsProvider?.call();
+    if (playlists == null) return null;
+    final ids = <int>{for (final s in playlists.values) ...s};
+    return (cached: ids.where(_trackBytes.containsKey).length, total: ids.length);
+  }
+
+  /// Быстрая (без I/O) проверка до перебора плейлиста: пустит ли гейт
+  /// лимита новую загрузку трека [trackId]. Циклы докачки в ScheduleService
+  /// иначе перебирали весь плейлист (сотни isTrackCached) на каждый
+  /// сыгранный трек, хотя ни одна загрузка всё равно не пройдёт.
+  bool canStartNewDownload(int trackId) {
+    final limit = cacheLimitBytes;
+    if (limit == null || !_cacheSizeInitialized) return true;
+    return hasRoomForDownload(
+      trackId: trackId,
+      trackBytes: _trackBytes,
+      totalBytes: _cachedTotalBytes,
+      limitBytes: limit,
+      playlistTrackIds: playlistTrackIdsProvider?.call(),
+    );
+  }
+
+  static String? _lastBlockedLogKey;
+
+  /// Одна строка в лог на каждое новое состояние кэша, а не на каждый
+  /// трек: циклы докачки при заполненном кэше перебирают сотни треков.
+  void _logDownloadBlockedOnce(int trackId, int limit) {
+    final key = '$limit:${_trackBytes.length}';
+    if (_lastBlockedLogKey == key) return;
+    _lastBlockedLogKey = key;
+    foundation.debugPrint(
+      '[CacheService] Cache limit: no room for new downloads '
+      '(${(_cachedTotalBytes / 1024 / 1024).toStringAsFixed(0)} MB / '
+      '${(limit / 1024 / 1024).toStringAsFixed(0)} MB, '
+      '${_trackBytes.length} tracks cached, first blocked track $trackId) — '
+      'playing from cache only',
+    );
+  }
+
+  static bool? _loggedContentLengthPresence;
+
+  /// Один раз за запуск (и при смене) пишет, присылает ли бакет
+  /// Content-Length. От этого зависит, ловятся ли обрезанные загрузки по
+  /// размеру (надёжно) или только по длительности из API (менее надёжно).
+  void _logContentLengthPresenceOnce(bool present) {
+    if (_loggedContentLengthPresence == present) return;
+    _loggedContentLengthPresence = present;
+    foundation.debugPrint(
+      '[CacheService] Audio download: Content-Length '
+      '${present ? "present — size verified by server" : "ABSENT — only duration-based checks apply"}',
+    );
+  }
+
+  static DateTime? _lastInactiveCleanupAt;
+
+  /// Не чаще раза в час: удаляет треки, которых нет ни в одном плейлисте
+  /// (см. evictInactiveTracksIfOverLimit), если кэш упёрся в лимит.
+  void _requestInactiveCleanup() {
+    final limit = cacheLimitBytes;
+    final playlists = playlistTrackIdsProvider?.call();
+    if (limit == null || playlists == null || playlists.isEmpty) return;
+    final now = DateTime.now();
+    final last = _lastInactiveCleanupAt;
+    if (last != null && now.difference(last) < const Duration(hours: 1)) return;
+    _lastInactiveCleanupAt = now;
+    final activeIds = <int>{for (final ids in playlists.values) ...ids};
+    unawaited(evictInactiveTracksIfOverLimit(activeIds, maxBytes: limit));
+  }
 
   /// Консервативный нижний порог размера аудиофайла для его заявленной
   /// длительности (в секундах) — ~64 Кбит/с (8000 байт/с), ниже которого
@@ -184,6 +353,7 @@ class CacheService {
       final audioFile = File(join(trackDir, 'audio.mp3'));
       if (await audioFile.exists()) {
         await audioFile.delete();
+        _forgetTrackBytes(trackId);
         debugPrint('[CacheService] Deleted corrupt audio file for track $trackId');
       }
       final metadataFile = File(join(trackDir, 'metadata.json'));
@@ -301,6 +471,9 @@ class CacheService {
     _downloadCancelToken.cancel('logout');
     _downloadCancelToken = CancelToken();
     _downloadingTracks.clear();
+    // Отменённые загрузки сами завершатся с null; новые вызовы после
+    // logout не должны присоединяться к ним (см. identical в singleFlight).
+    _inFlightDownloads.clear();
     _currentTrackDownloadReceived = 0;
     _currentTrackDownloadTotal = 0;
     // Сбрасываем счётчик попыток — после logout новая сессия с нуля.
@@ -336,6 +509,7 @@ class CacheService {
       debugPrint('[CacheService] Error deleting cached files: $e');
     }
     _cachedTotalBytes = 0;
+    _trackBytes.clear();
     _cacheSizeInitialized = true;
   }
 
@@ -352,202 +526,44 @@ class CacheService {
     }
   }
 
-  /// Скачивает аудиофайл по url, если его нет локально, и возвращает путь к файлу
-  /// ОБНОВЛЕНО: Использует новую структуру кеша, но сохраняет совместимость
-  Future<String?> downloadAndCacheAudio(
-    String url,
-    int trackId, {
-    int maxRetries = 5, // Увеличиваем количество попыток
-    bool forceRedownload = false,
-  }) async {
-    // Сначала проверяем новую структуру кеша
-    final cachedTrack = await loadCachedTrack(trackId);
-    if (cachedTrack != null && await cachedTrack.hasAudio()) {
-      if (!forceRedownload) {
-        debugPrint(
-          '[CacheService] Аудио уже существует в новой структуре: ${cachedTrack.audioPath}',
-        );
-        return cachedTrack.audioPath;
-      } else {
-        debugPrint(
-          '[CacheService] Принудительная перезагрузка, удаляем старый файл',
-        );
-        final oldFile = File(cachedTrack.audioPath);
-        if (await oldFile.exists()) {
-          await oldFile.delete();
-        }
-      }
+  /// Загрузки, которые идут прямо сейчас: trackId → общий Future.
+  ///
+  /// ВАЖНО: раньше защита от дублей была флагом `_downloadingTracks[id]`,
+  /// который ставился только ПОСЛЕ нескольких await (папка, размер кэша,
+  /// эвикция). Пять независимых мест запускают загрузку параллельно
+  /// (onTrackStarted, preloadAllPlaylists, _preloadPlaylistFirstTracksForAll,
+  /// кроссфейд-прелоад, _setCurrentTrack) — два из них успевали пройти
+  /// проверку для одного трека, и файл качался дважды (а проигравший ещё и
+  /// удалял .tmp победителя и снимал его флаг). На новых точках это
+  /// давало лишний трафик бакета. Теперь запись в таблицу делается
+  /// синхронно, до первого await, и повторный вызов ждёт ту же загрузку.
+  /// STATIC: экземпляров CacheService несколько (см. комментарий выше у
+  /// _downloadAttemptsBySession), а дубль должен ловиться между всеми.
+  static final Map<int, Future<CachedTrack?>> _inFlightDownloads = {};
+
+  /// Single-flight: если для [key] уже идёт [start], возвращает тот же
+  /// Future, иначе запускает [start] и регистрирует его до первого await.
+  /// Запись снимается, когда Future завершается (успехом или ошибкой).
+  @foundation.visibleForTesting
+  static Future<T> singleFlight<T>(
+    Map<int, Future<T>> inFlight,
+    int key,
+    Future<T> Function() start,
+  ) {
+    final existing = inFlight[key];
+    if (existing != null) return existing;
+    final future = start();
+    inFlight[key] = future;
+    void release() {
+      // identical: запись могли очистить (logout) и уже заменить новой.
+      if (identical(inFlight[key], future)) inFlight.remove(key);
     }
-
-    // Fallback к старой структуре для совместимости
-    final dir = await getAppCacheDirectory();
-    final filePath = join(dir.path, 'audio_cache', '$trackId.mp3');
-    final file = File(filePath);
-
-    // Если файл существует и не требуется принудительная перезагрузка
-    if (!forceRedownload && await file.exists()) {
-      // Проверяем, что файл не поврежден (размер > 0)
-      final fileSize = await file.length();
-      if (fileSize > 0) {
-        debugPrint(
-          '[CacheService] Файл уже существует: $filePath (размер: $fileSize байт)',
-        );
-        return filePath;
-      } else {
-        debugPrint(
-          '[CacheService] Файл поврежден (размер: 0), перезагружаем...',
-        );
-        await file.delete(); // Удаляем поврежденный файл
-      }
-    }
-
-    // Помечаем трек как скачиваемый
-    _downloadingTracks[trackId] = true;
-    _downloadStatusController.add(Map.from(_downloadingTracks));
-
-    // Логируем попытку — если это не 1-я в сессии, значит что-то заставляет
-    // нас качать тот же трек повторно (см. dumpDownloadAttemptsSummary).
-    _logDownloadAttempt(trackId, 'downloadAndCacheAudio');
-
-    // Создаём новую структуру кеша
-    final trackDir = join(dir.path, 'track_cache', '$trackId');
-    final trackDirFile = Directory(trackDir);
-    await trackDirFile.create(recursive: true);
-
-    for (int attempt = 1; attempt <= maxRetries; attempt++) {
-      try {
-        debugPrint(
-          '[CacheService] Попытка $attempt/$maxRetries скачивания трека $trackId',
-        );
-
-        final newAudioPath = join(trackDir, 'audio.mp3');
-        final tempAudioPath = join(trackDir, 'audio.mp3.tmp');
-        final tempAudioFile = File(tempAudioPath);
-
-        // Удаляем временный файл от предыдущей неудачной попытки
-        if (await tempAudioFile.exists()) {
-          await tempAudioFile.delete();
-        }
-
-        // Скачиваем файл с увеличенными таймаутами
-        final dio = Dio();
-        dio.options.connectTimeout = const Duration(
-          seconds: 45,
-        ); // Увеличиваем таймауты
-        dio.options.receiveTimeout = const Duration(seconds: 120);
-        dio.options.sendTimeout = const Duration(seconds: 45);
-
-        // Добавляем обработчик прогресса и получаем ожидаемый размер
-        int? expectedSize;
-        await dio.download(
-          url,
-          tempAudioPath,
-          cancelToken: _downloadCancelToken,
-          onReceiveProgress: (received, total) {
-            if (total != -1) {
-              expectedSize =
-                  total; // Сохраняем ожидаемый размер из Content-Length
-              // Прогресс скачивания скрыт для уменьшения логов
-              // final progress = (received / total * 100).toStringAsFixed(1);
-              // debugPrint('[CacheService] Прогресс скачивания $trackId: $progress%');
-            }
-          },
-        );
-
-        // Проверяем, что файл скачался корректно
-        if (await tempAudioFile.exists()) {
-          final fileSize = await tempAudioFile.length();
-
-          // Проверка 1: Файл не пустой
-          if (fileSize == 0) {
-            throw Exception('Файл скачался, но размер равен 0');
-          }
-
-          // Проверка 2: Если известен ожидаемый размер - проверяем полноту скачивания
-          if (expectedSize != null && fileSize != expectedSize) {
-            debugPrint(
-              '[CacheService] ВНИМАНИЕ: Размер файла ($fileSize байт) не совпадает с ожидаемым ($expectedSize байт)',
-            );
-            throw Exception(
-              'Файл скачался не полностью: получено $fileSize из $expectedSize байт',
-            );
-          }
-
-          // Проверка 3: Файл должен быть минимум 10 KB (защита от пустых ответов)
-          if (fileSize < 10240) {
-            debugPrint(
-              '[CacheService] ВНИМАНИЕ: Файл слишком маленький ($fileSize байт), возможно поврежден',
-            );
-            throw Exception('Файл слишком маленький: $fileSize байт');
-          }
-
-          // Все проверки пройдены — атомарно переименовываем temp → final
-          await tempAudioFile.rename(newAudioPath);
-          debugPrint(
-            '[CacheService] Трек $trackId успешно скачан в новую структуру (размер: $fileSize байт)',
-          );
-
-          // Создаем базовые метаданные с сохранением ожидаемого размера
-          final metadataPath = join(trackDir, 'metadata.json');
-          final basicCachedTrack = CachedTrack(
-            id: trackId,
-            title: 'Unknown',
-            artist: 'Unknown',
-            url: url,
-            duration: 0,
-            audioPath: newAudioPath,
-            cachedAt: DateTime.now(),
-            expectedAudioSize:
-                fileSize, // Сохраняем фактический размер как ожидаемый
-          );
-
-          await basicCachedTrack.saveMetadata(metadataPath);
-
-          // Убираем трек из списка скачиваемых
-          _downloadingTracks.remove(trackId);
-          _downloadStatusController.add(Map.from(_downloadingTracks));
-          return newAudioPath;
-        } else {
-          throw Exception('Файл не был создан');
-        }
-      } catch (e) {
-        debugPrint(
-          '[CacheService] Ошибка попытки $attempt скачивания трека $trackId: $e',
-        );
-
-        // Удаляем временный файл (если остался после неудачной попытки)
-        final tmpPath = join(trackDir, 'audio.mp3.tmp');
-        final tmpFile = File(tmpPath);
-        if (await tmpFile.exists()) {
-          await tmpFile.delete();
-        }
-
-        if (attempt == maxRetries) {
-          debugPrint(
-            '[CacheService] Не удалось скачать трек $trackId после $maxRetries попыток',
-          );
-          // Убираем трек из списка скачиваемых
-          _downloadingTracks.remove(trackId);
-          _downloadStatusController.add(Map.from(_downloadingTracks));
-          return null;
-        }
-
-        // Экспоненциальная задержка между попытками
-        final delaySeconds = attempt * 3; // 3, 6, 9, 12 секунд
-        debugPrint(
-          '[CacheService] Ждем $delaySeconds секунд перед следующей попыткой...',
-        );
-        await Future.delayed(Duration(seconds: delaySeconds));
-      }
-    }
-
-    // Убираем трек из списка скачиваемых
-    _downloadingTracks.remove(trackId);
-    _downloadStatusController.add(Map.from(_downloadingTracks));
-    return null;
+    future.then((_) => release(), onError: (_) => release());
+    return future;
   }
 
-  /// Скачивает трек с обложкой в единую папку
+  /// Скачивает трек с обложкой в единую папку. Одновременные вызовы для
+  /// одного trackId получают одну и ту же загрузку (см. _inFlightDownloads).
   Future<CachedTrack?> downloadAndCacheTrackWithCover({
     required int trackId,
     required String title,
@@ -555,18 +571,36 @@ class CacheService {
     required String audioUrl,
     String? coverUrl,
     required int duration,
-  }) async {
-    if (_downloadingTracks[trackId] == true) {
-      debugPrint('[CacheService] Track $trackId already downloading, skipping duplicate');
-      return null;
+  }) {
+    if (_inFlightDownloads.containsKey(trackId)) {
+      debugPrint('[CacheService] Track $trackId already downloading — joining it');
     }
+    return singleFlight(
+      _inFlightDownloads,
+      trackId,
+      () => _downloadAndCacheTrackWithCover(
+        trackId: trackId,
+        title: title,
+        artist: artist,
+        audioUrl: audioUrl,
+        coverUrl: coverUrl,
+        duration: duration,
+      ),
+    );
+  }
+
+  Future<CachedTrack?> _downloadAndCacheTrackWithCover({
+    required int trackId,
+    required String title,
+    required String artist,
+    required String audioUrl,
+    String? coverUrl,
+    required int duration,
+  }) async {
     try {
       final dir = await getAppCacheDirectory();
       final trackDir = join(dir.path, 'track_cache', '$trackId');
       final trackDirFile = Directory(trackDir);
-
-      // Создаём папку для трека
-      await trackDirFile.create(recursive: true);
 
       final audioPath = join(trackDir, 'audio.mp3');
       final tempAudioPath = join(trackDir, 'audio.mp3.tmp');
@@ -577,45 +611,47 @@ class CacheService {
       final audioFile = File(audioPath);
       int? expectedSize;
       var audioWasNewlyDownloaded = false;
+      // true — размер файла совпал с Content-Length от сервера, т.е. файл
+      // точно скачан целиком. null — файл был скачан раньше (берём из
+      // метаданных). Сохраняется в metadata.json, см. CachedTrack.
+      bool? sizeConfirmedByServer;
 
       if (!await audioFile.exists()) {
         // Гейт лимита кэша — только для НОВЫХ закачек, не для уже
         // скачанных файлов (та ветка ниже просто читает существующий
         // размер, места на диске не прибавляет).
         await ensureCacheSizeInitialized();
-        if (isOverCacheLimit) {
-          // ВАЖНО: раньше это было тупиковым — лимит выставляется один раз
-          // из AppProvider._loadCacheLimitGb() при каждом старте приложения,
-          // но LRU-эвикция (evictLruUntilUnderLimit) запускалась ТОЛЬКО из
-          // интерактивного тапа по 1/3/6 ГБ в настройках. Как только кэш
-          // естественным образом достигал лимита в фоне (без участия
-          // пользователя), ВСЕ новые закачки блокировались навсегда — даже
-          // для плейлиста, который вот-вот станет активным по расписанию.
-          // Utром плейлист активировался, но у него не было ни одного
-          // скачанного трека и взяться им было неоткуда — плеер не мог
-          // ни автостартовать (canAutoStart ждёт хоть один играбельный
-          // трек), ни завестись по ручному Play. Теперь при упоре в лимит
-          // сначала пробуем вытеснить по LRU (не трогая трек, который
-          // играет прямо сейчас) и только если места всё равно не
-          // хватило — пропускаем закачку, как раньше.
-          debugPrint(
-            '[CacheService] Cache limit reached '
-            '(${(_cachedTotalBytes / 1024 / 1024).toStringAsFixed(0)} MB / '
-            '${(cacheLimitBytes! / 1024 / 1024).toStringAsFixed(0)} MB) — '
-            'attempting LRU eviction to make room for track $trackId',
-          );
-          await evictLruUntilUnderLimit(
-            cacheLimitBytes!,
-            protectedTrackId: currentlyPlayingTrackIdProvider?.call(),
-          );
-          if (isOverCacheLimit) {
-            debugPrint(
-              '[CacheService] Still over cache limit after LRU eviction — '
-              'skipping download of track $trackId',
-            );
-            return null;
-          }
+        final limit = cacheLimitBytes;
+        if (limit != null &&
+            !hasRoomForDownload(
+              trackId: trackId,
+              trackBytes: _trackBytes,
+              totalBytes: _cachedTotalBytes,
+              limitBytes: limit,
+              playlistTrackIds: playlistTrackIdsProvider?.call(),
+            )) {
+          // ВАЖНО: раньше при упоре в лимит здесь запускалась LRU-эвикция
+          // треков расписания, а onTrackStarted докачивал 2 новых трека на
+          // каждый сыгранный. Если библиотека больше лимита (Тоймарт:
+          // ~800 треков ≈ 8 ГБ при лимите 6 ГБ), точка навсегда входила в
+          // цикл "удалить → скачать", 3–4 ГБ трафика в сутки. Теперь треки
+          // расписания не удаляются никогда: плейлист, добравший свою долю
+          // лимита, просто перестаёт качать и играет из скачанного.
+          // Доли (а не "кто первый занял") нужны, чтобы утренний плейлист
+          // не остался без треков, когда место заняли другие — тот самый
+          // баг "утром плеер не стартовал", ради которого когда-то и
+          // добавили эвикцию.
+          _downloadsBlockedByLimit = true;
+          _logDownloadBlockedOnce(trackId, limit);
+          // Место могут занимать треки, снятые со всех плейлистов, — их
+          // удаление повторной загрузки не вызывает.
+          _requestInactiveCleanup();
+          return null;
         }
+        _downloadsBlockedByLimit = false;
+        // Папку создаём только после гейта лимита — иначе каждая
+        // отклонённая загрузка оставляла бы пустую папку трека.
+        await trackDirFile.create(recursive: true);
         _downloadingTracks[trackId] = true;
         _downloadStatusController.add(Map.from(_downloadingTracks));
         // Логируем попытку — WARN если уже была за эту сессию (orphan dir?
@@ -693,8 +729,16 @@ class CacheService {
             // теперь считается от заявленной длительности трека (~64 Кбит/с
             // — ниже этого реальный микс почти никогда не бывает), а не от
             // фиксированных 10 КБ.
+            //
+            // ВАЖНО: порог нужен ТОЛЬКО когда Content-Length не пришёл. Если
+            // размер совпал с Content-Length, файл гарантированно целый, а
+            // "слишком маленький для длительности" значит, что неверна
+            // длительность в базе (её считают по исходнику, а отдают
+            // нормализованный файл). Раньше такой целый файл отклонялся и
+            // перекачивался при каждой попытке, бесконечно.
+            sizeConfirmedByServer = expectedSize != null;
             final minBytes = minExpectedAudioBytes(duration);
-            if (fileSize < minBytes) {
+            if (!sizeConfirmedByServer && fileSize < minBytes) {
               debugPrint(
                 '[CacheService] ВНИМАНИЕ: Аудио файл слишком маленький для длительности ${duration}с '
                 '($fileSize байт, ожидался минимум $minBytes байт)',
@@ -703,6 +747,15 @@ class CacheService {
                 'Аудио файл слишком маленький для длительности ${duration}с: $fileSize байт',
               );
             }
+
+            if (sizeConfirmedByServer && fileSize < minBytes) {
+              foundation.debugPrint(
+                '[CacheService] ⚠️ Track $trackId: file is complete '
+                '(Content-Length $fileSize bytes) but small for duration '
+                '${duration}s from API — duration in DB is likely wrong',
+              );
+            }
+            _logContentLengthPresenceOnce(sizeConfirmedByServer);
 
             // Атомарно переименовываем temp → final
             await tempFile.rename(audioPath);
@@ -728,6 +781,10 @@ class CacheService {
       } else {
         // Файл уже существует - получаем его размер для метаданных
         expectedSize = await audioFile.length();
+        // Не теряем отметку о проверке сервером при пере-сохранении
+        // метаданных (например, когда докачивается только обложка).
+        sizeConfirmedByServer =
+            (await CachedTrack.loadMetadata(metadataPath))?.audioSizeConfirmedByServer;
       }
 
       // Скачиваем обложку, если есть URL
@@ -802,6 +859,7 @@ class CacheService {
         coverPath: finalCoverPath,
         cachedAt: DateTime.now(),
         expectedAudioSize: expectedSize, // Сохраняем ожидаемый размер файла
+        audioSizeConfirmedByServer: sizeConfirmedByServer,
       );
 
       // Сохраняем метаданные
@@ -818,6 +876,7 @@ class CacheService {
           } catch (_) {}
         }
         _cachedTotalBytes += addedBytes;
+        _trackBytes[trackId] = (_trackBytes[trackId] ?? 0) + addedBytes;
       }
 
       debugPrint('[CacheService] Трек $trackId полностью кеширован');
@@ -986,6 +1045,7 @@ class CacheService {
             final file = File(cachedTrack.audioPath);
             if (await file.exists()) {
               await file.delete();
+              _forgetTrackBytes(trackId);
             }
           } catch (e) {
             debugPrint('[CacheService] Error deleting corrupted file: $e');
@@ -1418,6 +1478,7 @@ class CacheService {
         try {
           final size = await audioFile.length();
           await entity.delete(recursive: true);
+          _trackBytes.remove(trackId);
           evicted++;
           evictedBytes += size;
           currentSize -= size;
@@ -1440,11 +1501,13 @@ class CacheService {
     }
   }
 
-  /// Вытесняет треки по LRU (давнее всего не игранные — первыми), пока
-  /// суммарный размер кэша не впишется в [limitBytes]. Используется для
-  /// пользовательского лимита кэша (1/3/6 ГБ) — в отличие от
-  /// evictInactiveTracksIfOverLimit(), не смотрит на "активен ли плейлист"
-  /// и не ждёт 30 дней: жёсткий лимит должен соблюдаться сразу.
+  /// Вытесняет треки, пока суммарный размер кэша не впишется в [limitBytes]:
+  /// сначала снятые со всех плейлистов, затем по LRU (давнее всего не
+  /// игранные). Вызывается ТОЛЬКО когда пользователь сам уменьшил лимит
+  /// (AppProvider.setCacheLimitGb) — разово. Автоматически треки
+  /// расписания не вытесняются (см. hasRoomForDownload): после такого
+  /// разового сокращения кэш заполнен, новые загрузки остановлены, цикла
+  /// "удалить → скачать" нет.
   ///
   /// [protectedTrackId] — обычно текущий играющий трек, никогда не удаляется
   /// (иначе рискуем оборвать воспроизведение прямо во время эвикции).
@@ -1485,7 +1548,10 @@ class CacheService {
         );
         if (trackId == null) continue;
         if (trackId == protectedTrackId) continue;
-        if (_downloadingTracks[trackId] == true) continue;
+        if (_downloadingTracks[trackId] == true ||
+            _inFlightDownloads.containsKey(trackId)) {
+          continue;
+        }
 
         final audioFile = File(join(entity.path, 'audio.mp3'));
         if (!await audioFile.exists()) continue; // orphan — не наш случай тут
@@ -1508,8 +1574,18 @@ class CacheService {
         candidates.add(_LruCandidate(trackId, entity, size, lruTime));
       }
 
-      // Давнее всего не тронутые — первыми на вылет.
-      candidates.sort((a, b) => a.lruTime.compareTo(b.lruTime));
+      // Сначала треки, которых нет ни в одном плейлисте (их удаление
+      // повторной загрузки не вызовет), затем — давнее всего не тронутые.
+      final playlists = playlistTrackIdsProvider?.call();
+      final scheduled = <int>{
+        if (playlists != null)
+          for (final ids in playlists.values) ...ids,
+      };
+      candidates.sort((a, b) {
+        final byScheduled = (scheduled.contains(a.trackId) ? 1 : 0)
+            .compareTo(scheduled.contains(b.trackId) ? 1 : 0);
+        return byScheduled != 0 ? byScheduled : a.lruTime.compareTo(b.lruTime);
+      });
 
       int evicted = 0;
       int evictedBytes = 0;
@@ -1518,6 +1594,7 @@ class CacheService {
         if (currentSize <= limitBytes) break;
         try {
           await c.dir.delete(recursive: true);
+          _trackBytes.remove(c.trackId);
           evicted++;
           evictedBytes += c.size;
           currentSize -= c.size;
@@ -1568,11 +1645,4 @@ class _DownloadTask {
     this.coverUrl,
     this.duration,
   });
-}
-
-class _CacheDirEntry {
-  final String path;
-  final int size;
-  final DateTime lastMod;
-  _CacheDirEntry(this.path, this.size, this.lastMod);
 }

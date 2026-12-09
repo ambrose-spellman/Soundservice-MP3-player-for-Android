@@ -319,9 +319,10 @@ class _AdVolumeRow extends StatelessWidget {
 }
 
 /// Реальный лимит объёма кэша — режимы из AppProvider.cacheLimitGbOptions
-/// (2/4/6/15 ГБ) плюс "без ограничений" (по умолчанию, ни одна кнопка не
-/// активна). Кнопки-переключатели: тап по уже активной кнопке возвращает
-/// "без ограничений" (см. AppProvider.cacheLimitGb/setCacheLimitGb).
+/// (2/4/6/16 ГБ) плюс "без ограничений" (ни одна кнопка не активна).
+/// Кнопки-переключатели: тап по уже активной кнопке возвращает "без
+/// ограничений" (см. AppProvider.cacheLimitGb/setCacheLimitGb). Если лимит
+/// не вмещает библиотеку точки — под кнопками предупреждение.
 class _CacheLimitRow extends StatelessWidget {
   const _CacheLimitRow({required this.provider});
 
@@ -365,11 +366,32 @@ class _CacheLimitRow extends StatelessWidget {
             ),
           );
           const label = Text('Объем кэширования', style: RText.navItem);
+          final shortfall = provider.cacheLimitShortfall;
+          final warning = shortfall == null
+              ? null
+              : Padding(
+                  padding: const EdgeInsets.only(
+                    top: RSpacing.xs,
+                    bottom: RSpacing.sm,
+                    right: RSpacing.md - RSpacing.xs,
+                  ),
+                  child: Text(
+                    'В кэш помещается ${shortfall.cached} из ${shortfall.total} '
+                    'песен — остальные не играют. Увеличьте объём кэширования.',
+                    style: RText.caption.copyWith(color: RColors.accent),
+                  ),
+                );
 
           if (!stacked) {
-            return Row(
+            final row = Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [label, options],
+            );
+            if (warning == null) return row;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [row, warning],
             );
           }
           return Padding(
@@ -382,6 +404,7 @@ class _CacheLimitRow extends StatelessWidget {
                   child: label,
                 ),
                 options,
+                ?warning,
               ],
             ),
           );

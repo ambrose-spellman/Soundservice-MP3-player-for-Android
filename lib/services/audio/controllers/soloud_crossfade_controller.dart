@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_soloud/flutter_soloud.dart';
 import 'package:just_audio/just_audio.dart' as ja;
 import '../adapters/i_audio_player.dart';
+import '../../../utils/serial_task_queue.dart';
 import '../../../utils/windows_sleep.dart';
 
 /// Контроллер воспроизведения на базе SoLoud с поддержкой истинного crossfade.
@@ -74,6 +75,23 @@ class SoLoudCrossfadeController implements IAudioPlayer {
       StreamController<bool>.broadcast();
 
   SoLoudCrossfadeController();
+
+  /// setSource() и play() выполняются строго по одной.
+  ///
+  /// ВАЖНО: в _playInternal() между проверкой "_currentHandle ещё нет" и
+  /// присвоением нового handle есть await (audio session, сам play). Два
+  /// почти одновременных play() (автостарт очереди, автостарт после
+  /// настройки, восстановление после сна…) оба проходили проверку и оба
+  /// запускали ТОТ ЖЕ трек — первый handle перезаписывался и терялся, но
+  /// продолжал звучать: "микс играет дважды, после Стоп в фоне играет ещё
+  /// один" (1.4.32). На 20-минутных миксах окно — секунды (долгий
+  /// loadFile), поэтому проявлялось именно на них.
+  final SerialTaskQueue _voiceOps = SerialTaskQueue();
+
+  /// Увеличивается в stop()/setSource(): play(), начатый до них, после
+  /// своего await видит смену поколения и не оставляет за собой handle
+  /// (иначе Стоп во время старта трека не останавливал бы его).
+  int _voiceGeneration = 0;
 
   /// Сбросить флаг инициализации.
   /// Вызывается после пробуждения ПК из сна — SoLoud C++ движок
@@ -455,9 +473,13 @@ class SoLoudCrossfadeController implements IAudioPlayer {
   }
 
   @override
-  Future<void> setSource(String url) async {
+  Future<void> setSource(String url) =>
+      _voiceOps.run(() => _setSourceInternal(url));
+
+  Future<void> _setSourceInternal(String url) async {
     try {
       await _ensureInitialized();
+      _voiceGeneration++;
       _isChangingSource = true;
       _currentSourceUri = url;
 
@@ -526,17 +548,21 @@ class SoLoudCrossfadeController implements IAudioPlayer {
   }
 
   @override
-  Future<void> play() async {
+  Future<void> play() => _voiceOps.run(_playSerialized);
+
+  Future<void> _playSerialized() async {
     if (_currentSource == null && _currentSourceUri == null) return;
     await _ensureInitialized();
 
     try {
       await _playInternal();
     } on SoLoudSoundHashNotFoundCppException {
-      // Source стал невалидным в C++ движке — перезагружаем
+      // Source стал невалидным в C++ движке — перезагружаем.
+      // Внутренние версии: мы уже внутри _voiceOps, публичный setSource()
+      // встал бы в очередь за самим собой (deadlock).
       debugPrint('[SoLoud] Source hash invalid, reloading: $_currentSourceUri');
       if (_currentSourceUri != null) {
-        await setSource(_currentSourceUri!);
+        await _setSourceInternal(_currentSourceUri!);
         await _playInternal();
       } else {
         debugPrint('[SoLoud] Cannot reload — no source URI saved');
@@ -550,6 +576,7 @@ class SoLoudCrossfadeController implements IAudioPlayer {
   /// Внутренняя логика воспроизведения (без retry).
   Future<void> _playInternal() async {
     if (_currentSource == null) return;
+    final generation = _voiceGeneration;
 
     // Запрашиваем audio focus (останавливает другие плееры)
     try {
@@ -557,6 +584,13 @@ class SoLoudCrossfadeController implements IAudioPlayer {
       await session.setActive(true);
     } catch (e) {
       debugPrint('[SoLoud] Error setting audio session active: $e');
+    }
+
+    // Пока ждали audio session, нажали Стоп (или сменили источник) — не
+    // запускаем звук, который уже никто не ждёт.
+    if (generation != _voiceGeneration || _currentSource == null) {
+      debugPrint('[SoLoud] play() superseded by stop/setSource — not starting');
+      return;
     }
 
     // Запрещаем Windows засыпать пока играет музыка
@@ -578,10 +612,19 @@ class SoLoudCrossfadeController implements IAudioPlayer {
         } catch (_) {}
       }
       // Запускаем новое воспроизведение
-      _currentHandle = await _soloud.play(
+      final handle = await _soloud.play(
         _currentSource!,
         volume: _volume,
       );
+      if (generation != _voiceGeneration) {
+        // Стоп пришёл во время самого play — этот handle никому не нужен.
+        try {
+          await _soloud.stop(handle);
+        } catch (_) {}
+        debugPrint('[SoLoud] play() superseded during start — stopped new handle');
+        return;
+      }
+      _currentHandle = handle;
     }
 
     _isPlaying = true;
@@ -646,6 +689,10 @@ class SoLoudCrossfadeController implements IAudioPlayer {
 
   @override
   Future<void> stop() async {
+    // Не через _voiceOps: Стоп должен срабатывать сразу, а не ждать
+    // загрузки 20-минутного файла. Уже начатый play() увидит новое
+    // поколение и не оставит handle.
+    _voiceGeneration++;
     _stopPositionPolling();
     if (_currentHandle != null) {
       try {

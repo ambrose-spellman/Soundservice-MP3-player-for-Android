@@ -328,6 +328,7 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     );
     // Переключаемся на экран авторизации после logout
     _currentScreen = AppScreen.auth;
+    _resetNoTracksScreens();
     _isInitialLoading = false;
     _isLoadingFirstTracks = false;
     _currentLoadingStage = LoadingStage.none;
@@ -422,9 +423,15 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     // Экран «в плейлисте нет треков»: как только сервер вернул треки
     // (добавили в кабинете / сменили расписание) — сами перезапускаем
     // настройку плеера, без кнопки «Повторить».
+    //
+    // ВАЖНО: условие — «в активном плейлисте есть что играть», а не
+    // «!activePlaylistsHaveNoTracks»: второе true и когда плейлистов нет
+    // вовсе. Сразу после logout/во время нового входа _playlists пуст, и
+    // этот авто-ретрай стартовал параллельно с настройкой плеера при входе
+    // — два setPlaylist() гонялись, в UI один трек, играет другой.
     if (_hasEmptyActivePlaylists &&
         !_isRetryingSetup &&
-        !_scheduleService.activePlaylistsHaveNoTracks) {
+        _scheduleService.activePlaylistsHavePlayableTracks) {
       debugPrint(
         '[AppProvider] Active playlists got tracks — leaving empty-playlist screen',
       );
@@ -795,6 +802,15 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
   bool get hasNoActivePlaylists => _hasNoActivePlaylists;
   bool get isOfflineNoTracks => _isOfflineNoTracks;
   bool get hasEmptyActivePlaylists => _hasEmptyActivePlaylists;
+
+  /// Флаги экранов «нет треков» относятся к прошлой сессии — при выходе
+  /// сбрасываем, иначе _hasEmptyActivePlaylists перетекал в следующий вход
+  /// и запускал там лишний retryPlayerSetup() (см. _onScheduleServiceChanged).
+  void _resetNoTracksScreens() {
+    _hasEmptyActivePlaylists = false;
+    _hasNoActivePlaylists = false;
+    _isOfflineNoTracks = false;
+  }
 
   /// Закачка остановилась, а мега-плейлист пуст. Раньше это всегда считалось
   /// офлайном — и при живом интернете показывался экран «Нет подключения»,
@@ -1403,6 +1419,14 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     _firstTracksTotal = _scheduleService.minTracksBeforePlay;
     notifyListeners();
 
+    // ВАЖНО: как и при входе (_initializeApp, STEP 2–5), гасим canAutoStart
+    // на ВСЮ настройку, а не только на A1 внутри _setupPlayerAfterAuth.
+    // Иначе во время A2 (_waitForFirstTracks) первый докачанный трек
+    // запускал play() из _reconcileQueue, а A2b тут же звал setPlaylist() —
+    // в UI один трек, играет другой. Теперь, когда ретрай стартует сам (экран
+    // «нет треков» → треки появились), это стало частым путём.
+    final suppressWasSet = _scheduleService.suppressAutoStartOnInit;
+    _scheduleService.suppressAutoStartOnInit = true;
     try {
       // A startup network failure can happen before ScheduleService has any
       // playlists. In that case retry the complete schedule initialization,
@@ -1419,6 +1443,7 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
         _scheduleService.finishInitialization();
       }
       await _setupPlayerAfterAuth();
+      _scheduleService.suppressAutoStartOnInit = suppressWasSet;
       if (!_hasNoActivePlaylists && !_scheduleService.audioService.isPausedByUser) {
         await _autoStartPlayer();
       }
@@ -1426,6 +1451,7 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       debugPrint('[AppProvider] retryPlayerSetup error: $e');
       _isOfflineNoTracks = true;
     } finally {
+      _scheduleService.suppressAutoStartOnInit = suppressWasSet;
       _isRetryingSetup = false;
       _isLoadingFirstTracks = false;
       notifyListeners();
@@ -1983,6 +2009,7 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
 
       // Переключаем экран на авторизацию
       _currentScreen = AppScreen.auth;
+      _resetNoTracksScreens();
 
       // Отменяем все таймеры
       _trackLoadingTimer?.cancel();
@@ -2027,18 +2054,18 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   // ===== ЛИМИТ ОБЪЁМА КЭША =====
   //
-  // 4 режима: без ограничений (gb=0 — кнопка не нажата ни одна) / 2 / 4 /
-  // 6 ГБ. Снижено с 10/15/20 — у многих клиентских точек физически меньше
-  // 5 ГБ свободного места на диске (мини-ПК с маленьким накопителем), так
-  // что 10+ ГБ лимит был бы бессмысленным (или "без ограничений" забил бы
-  // диск под ноль). По умолчанию — 6 ГБ (defaultCacheLimitGb), не "без
-  // ограничений". Кнопки-переключатели: повторный тап на активную
+  // Режимы: без ограничений (gb=0 — кнопка не нажата ни одна) / 2 / 4 / 6 /
+  // 16 ГБ. У многих клиентских точек меньше 5 ГБ свободного места (мини-ПК
+  // с маленьким накопителем) — для них 2/4/6. 16 ГБ — для точек с большим
+  // диском и большой библиотекой (Тоймарт ~800 треков ≈ 8 ГБ): треки
+  // расписания не вытесняются, так что при лимите меньше библиотеки часть
+  // песен просто не скачается. По умолчанию — 6 ГБ (defaultCacheLimitGb). Кнопки-переключатели: повторный тап на активную
   // возвращает "без ограничений". CacheService.cacheLimitBytes — static
   // (см. комментарий в cache_service.dart), поэтому достаточно выставить
   // его один раз здесь, а не пробрасывать через весь стек вызовов.
   static const _cacheLimitKey = 'cache_limit_gb';
   static const _cacheLimitPromptSeenKey = 'cache_limit_prompt_seen';
-  static const List<int> cacheLimitGbOptions = [2, 4, 6, 15];
+  static const List<int> cacheLimitGbOptions = [2, 4, 6, 16];
   static const int defaultCacheLimitGb = 6;
 
   int _cacheLimitGb = defaultCacheLimitGb;
@@ -2064,32 +2091,43 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   int? _cacheLimitBytesFor(int gb) => gb <= 0 ? null : gb * 1024 * 1024 * 1024;
 
+  /// Не null, когда лимит кэша не даёт скачать часть песен расписания:
+  /// (сколько скачано, сколько всего). Для предупреждения в настройках —
+  /// без него техники не узнают, что часть библиотеки точки не звучит.
+  ({int cached, int total})? get cacheLimitShortfall {
+    if (CacheService.cacheLimitBytes == null) return null;
+    if (!CacheService.downloadsBlockedByLimit) return null;
+    final coverage = CacheService.scheduleCacheCoverage();
+    if (coverage == null || coverage.cached >= coverage.total) return null;
+    return coverage;
+  }
+
+  /// Сохранённое значение лимита → допустимое. 0 — валидное значение ("без
+  /// ограничений" выбрали явно через toggle-off), отдельно от "ключа в prefs
+  /// нет" (null → по умолчанию). 15 ГБ заменили на 16 — сохранённые 15
+  /// переносим на 16, а не сбрасываем на 6 (иначе точка с большим диском
+  /// после обновления молча потеряла бы 9 ГБ лимита).
+  @visibleForTesting
+  static int normalizeSavedCacheLimitGb(int? saved) {
+    if (saved == null) return defaultCacheLimitGb;
+    if (saved == 0 || cacheLimitGbOptions.contains(saved)) return saved;
+    if (saved == 15) return 16;
+    return defaultCacheLimitGb;
+  }
+
   Future<void> _loadCacheLimitGb() async {
     final prefs = await SharedPreferences.getInstance();
-    final saved = prefs.getInt(_cacheLimitKey) ?? defaultCacheLimitGb;
-    // 0 — валидное сохранённое значение ("без ограничений" выбрали явно
-    // через toggle-off), отдельно от "ключа в prefs вообще нет" выше.
-    _cacheLimitGb = (saved == 0 || cacheLimitGbOptions.contains(saved))
-        ? saved
-        : defaultCacheLimitGb;
+    _cacheLimitGb = normalizeSavedCacheLimitGb(prefs.getInt(_cacheLimitKey));
     CacheService.cacheLimitBytes = _cacheLimitBytesFor(_cacheLimitGb);
     await _scheduleService.cacheService.ensureCacheSizeInitialized();
 
-    // ВАЖНО: лимит из прошлой сессии применяется на каждом старте, но раньше
-    // ничего не проверяло, не вырос ли кэш выше него, пока приложение не
-    // работало (например плейлисты на сервере поменялись). Эвикция раньше
-    // запускалась только из интерактивного тапа по 1/3/6 ГБ в setCacheLimitGb()
-    // — если лимит уже был превышен при старте, все новые закачки блокировались
-    // без единой попытки освободить место (см. также авто-эвикцию в
-    // CacheService.downloadAndCacheTrackWithCover — этот вызов страхует
-    // именно момент холодного старта, до первой попытки скачивания).
-    final limitBytes = CacheService.cacheLimitBytes;
-    if (limitBytes != null) {
-      await _scheduleService.cacheService.evictLruUntilUnderLimit(
-        limitBytes,
-        protectedTrackId: _scheduleService.audioService.currentTrack?.id,
-      );
-    }
+    // ВАЖНО: раньше здесь на каждом старте запускалась LRU-эвикция треков
+    // расписания, если кэш был выше лимита. Теперь треки расписания
+    // автоматически не удаляются никогда (см. CacheService.hasRoomForDownload):
+    // кэш выше лимита просто означает, что новые загрузки остановлены.
+    // Удаляются только треки, снятые со всех плейлистов (после загрузки
+    // плейлистов, ScheduleService._evictInactiveTracksIfOverLimit), и
+    // вытеснение при ручном уменьшении лимита (setCacheLimitGb).
 
     _hasSeenCacheLimitPrompt = prefs.getBool(_cacheLimitPromptSeenKey) ?? false;
     notifyListeners();
@@ -2101,6 +2139,7 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     final newGb = _cacheLimitGb == gb ? 0 : gb;
     _cacheLimitGb = newGb;
     CacheService.cacheLimitBytes = _cacheLimitBytesFor(newGb);
+    CacheService.onCacheLimitChanged();
     notifyListeners();
 
     final prefs = await SharedPreferences.getInstance();

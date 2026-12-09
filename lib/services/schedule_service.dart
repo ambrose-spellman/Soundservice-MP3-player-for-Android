@@ -1012,11 +1012,15 @@ class ScheduleService extends ChangeNotifier {
     // флапа интернета (баг 79).
     _audioService.getIsOnline = () => _isOnline;
 
-    // Защищает реально играющий трек от авто-эвикции по LRU, когда
-    // упираемся в пользовательский лимит кэша (см. CacheService.
-    // currentlyPlayingTrackIdProvider / downloadAndCacheTrackWithCover).
-    CacheService.currentlyPlayingTrackIdProvider =
-        () => _audioService.currentTrack?.id;
+    // Состав плейлистов для лимита кэша: место делится между плейлистами
+    // по долям, треки расписания не вытесняются (см. CacheService.
+    // hasRoomForDownload). null — плейлисты ещё не загружены.
+    CacheService.playlistTrackIdsProvider = () => _playlists.isEmpty
+        ? null
+        : {
+            for (final p in _playlists)
+              p.id: {for (final t in p.tracks) t.id},
+          };
 
     // Передаем сервисы в AudioPlayerService
     _audioService.setCacheService(_cacheService);
@@ -1289,10 +1293,30 @@ class ScheduleService extends ChangeNotifier {
   /// Активные сейчас по расписанию плейлисты есть, но ни в одном нет треков
   /// (пустые на сервере или все треки ушли в чёрный список). Это НЕ офлайн:
   /// интернет есть, просто играть нечего, пока в кабинете не добавят треки.
-  bool get activePlaylistsHaveNoTracks {
-    final active = getAllActivePlaylists();
-    return active.isNotEmpty && active.every((p) => p.tracks.isEmpty);
-  }
+  bool get activePlaylistsHaveNoTracks =>
+      hasNoPlayableTracks(getAllActivePlaylists(), _playbackQueue.isBanned);
+
+  /// Есть активный плейлист хотя бы с одним не забаненным треком — только
+  /// тогда есть смысл уходить с экрана «в плейлисте нет треков». Отдельно
+  /// от !activePlaylistsHaveNoTracks: тот true и когда активных плейлистов
+  /// нет вовсе (например, сразу после logout, пока _playlists пуст).
+  bool get activePlaylistsHavePlayableTracks =>
+      getAllActivePlaylists()
+          .any((p) => p.tracks.any((t) => !_playbackQueue.isBanned(t.id)));
+
+  /// Активные плейлисты есть, но играть нечего: треков нет или все в ЧС.
+  ///
+  /// ВАЖНО: сервер продолжает отдавать забаненные треки в playlist.tracks
+  /// (отфильтровывает их только PlaybackQueue). Раньше проверялось лишь
+  /// tracks.isEmpty — если в плейлисте забанили все треки, плеер считал,
+  /// что треки есть, и показывал «Нет подключения» при живом интернете.
+  @visibleForTesting
+  static bool hasNoPlayableTracks(
+    List<Playlist> active,
+    bool Function(int trackId) isBanned,
+  ) =>
+      active.isNotEmpty &&
+      active.every((p) => p.tracks.every((t) => isBanned(t.id)));
   Playlist? get currentActivePlaylist => _currentActivePlaylist;
   AudioPlayerService get audioService => _audioService;
   CacheService get cacheService => _cacheService;
@@ -4308,6 +4332,11 @@ class ScheduleService extends ChangeNotifier {
     final alreadyDownloaded = _playlistDownloadedCount[playlist.id] ?? 0;
     if (alreadyDownloaded >= 2) return false; // цель уже достигнута
 
+    // Нет места по лимиту кэша — не перебираем плейлист впустую.
+    if (!_cacheService.canStartNewDownload(shuffledTracks.first.id)) {
+      return false;
+    }
+
     var trackIndex = _preloadScanCursor[playlist.id] ?? 0;
 
     while (trackIndex < shuffledTracks.length) {
@@ -4395,6 +4424,11 @@ class ScheduleService extends ChangeNotifier {
       debugPrint(
         '[ScheduleService] Playlist ${playlist.name} already has 2+ tracks, skipping preload',
       );
+      return;
+    }
+
+    // Нет места по лимиту кэша — не перебираем плейлист впустую.
+    if (!_cacheService.canStartNewDownload(shuffledTracks.first.id)) {
       return;
     }
 
@@ -4699,6 +4733,13 @@ class ScheduleService extends ChangeNotifier {
       shuffledTracks = List<Track>.from(playlist.tracks);
       shuffledTracks.shuffle();
       _playlistShuffledTracks[playlistId] = shuffledTracks;
+    }
+
+    // Плейлист добрал свою долю лимита кэша — новых загрузок не будет,
+    // не перебираем сотни треков впустую на каждый сыгранный.
+    if (shuffledTracks.isNotEmpty &&
+        !_cacheService.canStartNewDownload(shuffledTracks.first.id)) {
+      return;
     }
 
     // Находим первый нескачанный трек
@@ -5111,8 +5152,14 @@ class ScheduleService extends ChangeNotifier {
         activeTrackIds.add(track.id);
       }
     }
-    _cacheService
-        .evictInactiveTracksIfOverLimit(activeTrackIds)
+    // ВАЖНО: раньше сюда не передавался лимит пользователя, и порог был
+    // defaultCacheLimitBytes — при лимите 6 ГБ снятые с расписания треки
+    // практически никогда не удалялись и занимали место новых.
+    final limit = CacheService.cacheLimitBytes;
+    final cleanup = limit != null
+        ? _cacheService.evictInactiveTracksIfOverLimit(activeTrackIds, maxBytes: limit)
+        : _cacheService.evictInactiveTracksIfOverLimit(activeTrackIds);
+    cleanup
         .catchError(
           (e) => debugPrint('[ScheduleService] evict error: $e'),
         );

@@ -58,6 +58,23 @@ class AudioPlayerService {
     return actual < expected * 0.9;
   }
 
+  /// Удалять ли кешированный файл из-за короткой декодированной длительности.
+  ///
+  /// ВАЖНО: если при скачивании размер совпал с Content-Length
+  /// ([sizeConfirmedByServer] == true), файл целый, а расхождение значит,
+  /// что неверна длительность в базе (её считают по исходнику, а плееру
+  /// отдают нормализованный файл). Раньше такой файл удалялся после
+  /// каждого проигрывания и перекачивался — на каждой точке, бесконечно.
+  @visibleForTesting
+  static bool shouldDeleteForShortDuration({
+    required Duration actual,
+    required int expectedSeconds,
+    required bool? sizeConfirmedByServer,
+  }) {
+    if (sizeConfirmedByServer == true) return false;
+    return isDurationSuspiciouslyShort(actual, expectedSeconds);
+  }
+
   // ── Shared state (accessed by extracted controllers) ──
   late final AudioServiceState _state;
   late final VolumeFadeController _volumeFade;
@@ -1709,7 +1726,13 @@ class AudioPlayerService {
     }
 
     _isNavigating = true;
-    _startNavWatchdog(const Duration(seconds: 20)); // crossfade до 6с + запас
+    // ВАЖНО: prepareNextTrack() следующего 20-минутного микса (loadFile)
+    // на слабом мини-ПК/TV-боксе может идти дольше 20 с. Раньше watchdog
+    // в этот момент сбрасывал _isNavigating/_autoCrossfadeTriggered прямо
+    // посреди живого кроссфейда — таймер позиции запускал второй
+    // кроссфейд, и очередь сдвигалась дважды. Пока идёт загрузка — длинный
+    // страховочный таймаут; после неё — обычные 20 с на сам кроссфейд.
+    _startNavWatchdog(const Duration(minutes: 2));
     // Отменяем completion guard timer — crossfade сам обработает переключение трека
     _completionGuardTimer?.cancel();
     _completionGuardTimer = null;
@@ -1755,6 +1778,7 @@ class AudioPlayerService {
         debugPrint('[AudioService] Skipping prepareNextTrack (pre-loaded in phase 1)');
       }
       debugPrint('[AudioService] Standby player ready, starting 6s crossfade overlay');
+      _startNavWatchdog(const Duration(seconds: 20)); // crossfade до 6с + запас
       await _audioPlayer.executeCrossfade(
         duration: const Duration(seconds: 6),
         normalVolume: _normalVolume,
@@ -2085,15 +2109,37 @@ class AudioPlayerService {
             // перекачали трек заново — саму уже начавшуюся заглючившую
             // проигрышку это не чинит (поздно), но следующий заход будет
             // нормальным.
-            if (resolvedDuration != null &&
+            //
+            // Но если сервер подтвердил полный размер файла при скачивании —
+            // файл целый, неверна длительность в базе: не удаляем (см.
+            // shouldDeleteForShortDuration), иначе бесконечная перекачка.
+            final cache = _cacheService;
+            if (cache != null &&
+                resolvedDuration != null &&
                 isDurationSuspiciouslyShort(resolvedDuration, track.duration)) {
-              debugPrint(
-                '[AudioService] ⚠️ Decoded duration ($resolvedDuration) much shorter than '
-                'expected (${track.duration}s) for track ${track.id} "${track.title}" — '
-                'likely a truncated download. Deleting cached file for re-download.',
-              );
-              _cacheService?.deleteCorruptTrackFile(track.id).catchError((e) {
-                debugPrint('[AudioService] Error deleting suspected-corrupt file: $e');
+              Future(() async {
+                final meta = await cache.loadCachedTrack(track.id);
+                if (shouldDeleteForShortDuration(
+                  actual: resolvedDuration,
+                  expectedSeconds: track.duration,
+                  sizeConfirmedByServer: meta?.audioSizeConfirmedByServer,
+                )) {
+                  debugPrint(
+                    '[AudioService] ⚠️ Decoded duration ($resolvedDuration) much shorter than '
+                    'expected (${track.duration}s) for track ${track.id} "${track.title}" — '
+                    'likely a truncated download. Deleting cached file for re-download.',
+                  );
+                  await cache.deleteCorruptTrackFile(track.id);
+                } else {
+                  debugPrint(
+                    '[AudioService] ⚠️ Track ${track.id} "${track.title}": decoded '
+                    'duration $resolvedDuration vs ${track.duration}s from API, but the '
+                    'file size was confirmed by the server — duration in DB is likely '
+                    'wrong. Keeping the file.',
+                  );
+                }
+              }).catchError((e) {
+                debugPrint('[AudioService] Error handling short decoded duration: $e');
               });
             }
           })
@@ -3079,8 +3125,26 @@ class AudioPlayerService {
     }
   }
 
+  /// Включать ли звук после бана трека, который НЕ играл в момент бана.
+  ///
+  /// ВАЖНО: раньше play() звался всегда, когда трек не играл. Но "не играл"
+  /// — это не только пауза пользователя: плеер мог быть остановлен вне
+  /// расписания (бан включал музыку в нерабочие часы), а бан из списка песен
+  /// в попапе молча снимал паузу, которую пользователь поставил специально.
+  /// Продолжаем только после паузы пользователя и только для кнопки бана
+  /// на "Сейчас в эфире" — там ЧС означает "убери трек и играй дальше".
+  @visibleForTesting
+  static bool shouldResumeAfterBan({
+    required bool wasPlaying,
+    required bool isPausedByUser,
+    required bool fromNowPlaying,
+  }) =>
+      !wasPlaying && isPausedByUser && fromNowPlaying;
+
   // Добавление текущего трека в черный список (оптимизированная версия)
-  Future<void> addCurrentTrackToBlacklist() async {
+  // [fromNowPlaying] — бан с кнопки "Сейчас в эфире" (false — из списка
+  // песен попапа, см. addTrackToBlacklist).
+  Future<void> addCurrentTrackToBlacklist({bool fromNowPlaying = true}) async {
     // Защита от множественных вызовов - проверяем в начале
     if (_isAddingToBlacklist) {
       debugPrint(
@@ -3242,12 +3306,18 @@ class AudioPlayerService {
           _wasPlaying = true;
         }
       } else {
-        // Не играл (стоял на паузе). ЧС для пользователя — это «убери трек
-        // и играй дальше»: после бана на паузе плеер раньше молча оставался
-        // на следующем треке без звука (наблюдалось на телефоне). play() —
-        // тот же путь, что и кнопка Play (снимает пользовательскую паузу).
+        // Не играл. ЧС с кнопки "Сейчас в эфире" на паузе — это «убери трек
+        // и играй дальше»: раньше плеер молча оставался на следующем треке
+        // без звука (наблюдалось на телефоне). Но только после паузы
+        // пользователя — см. shouldResumeAfterBan.
         await _setCurrentTrackQuick(_currentTrackIndex);
-        await play();
+        if (shouldResumeAfterBan(
+          wasPlaying: wasPlaying,
+          isPausedByUser: _isPausedByUser,
+          fromNowPlaying: fromNowPlaying,
+        )) {
+          await play();
+        }
       }
     } catch (e) {
       debugPrint('[AudioService] Error adding to blacklist: $e');
@@ -3270,7 +3340,7 @@ class AudioPlayerService {
     // дёшев (no-op если нечего поправлять) и убирает этот edge case.
     await syncCurrentTrackWithPlayer();
     if (currentTrack?.id == trackId) {
-      return addCurrentTrackToBlacklist();
+      return addCurrentTrackToBlacklist(fromNowPlaying: false);
     }
 
     if (_isAddingToBlacklist) {
