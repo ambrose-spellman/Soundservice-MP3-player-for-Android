@@ -9,6 +9,14 @@
 # packages, and plugins designed to encourage good coding practices.
 include: package:flutter_lints/flutter.yaml
 
+analyzer:
+  # Форк flutter_soloud — отдельный пакет со своими примерами/тестами;
+  # его ошибки (26 шт., все в example/ и тестах форка) не относятся к
+  # приложению и топили реальные предупреждения lib/ в выводе analyze.
+  exclude:
+    - flutter_soloud_fork/**
+    - build/**
+
 linter:
   # The lint rules applied to this project can be customized in the
   # section below to disable rules from the `package:flutter_lints/flutter.yaml`
