@@ -33,11 +33,12 @@ void main() {
     await api.sendCurrentSong(1, 'CODE');
 
     expect(captured.headers['X-Player-Version'], '1.4.35');
-    expect(captured.headers['User-Agent'], startsWith('SoundService/1.4.35 ('));
+    expect(captured.headers['User-Agent'], ApiService.userAgent);
   });
 
-  test('User-Agent for bucket downloads carries the version too', () {
-    ApiService.appVersion = '1.4.35';
-    expect(ApiService.userAgent, matches(RegExp(r'^SoundService/1\.4\.35 \(\w+\)$')));
+  test('User-Agent format agreed with backend: flutter-<os>-<version>', () {
+    expect(ApiService.buildUserAgent('windows', '1.4.35'), 'flutter-win-1.4.35');
+    expect(ApiService.buildUserAgent('android', '1.4.35'),
+        'flutter-android-1.4.35');
   });
 }

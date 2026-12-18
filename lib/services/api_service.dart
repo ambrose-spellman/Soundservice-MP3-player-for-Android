@@ -86,8 +86,12 @@ class ApiService {
 
   /// User-Agent для API и для скачивания файлов из бакета — версия попадает
   /// в стандартные access-логи без настройки сервера.
-  static String get userAgent =>
-      'SoundService/$appVersion (${Platform.operatingSystem})';
+  /// Формат согласован с бэкендом: `flutter-<os>-<версия>`, например
+  /// flutter-win-1.4.35, flutter-android-1.4.35.
+  static String get userAgent => buildUserAgent(Platform.operatingSystem, appVersion);
+
+  static String buildUserAgent(String os, String version) =>
+      'flutter-${os == 'windows' ? 'win' : os}-$version';
 
   /// [dio] — тестовый seam: позволяет подставить Dio с моком
   /// httpClientAdapter вместо реальной сети (см. test/services/api_service_test.dart).
