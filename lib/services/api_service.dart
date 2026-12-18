@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'dart:io' show HttpDate;
+import 'dart:io' show HttpDate, Platform;
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import '../models/playlist.dart';
@@ -78,6 +78,17 @@ class ApiService {
     }
   }
 
+  /// Версия плеера (из pubspec), выставляется в main() до первых запросов.
+  /// Сервер видит её в каждом запросе (X-Player-Version и User-Agent): без
+  /// неё по логам сервера и бакета нельзя было понять, какая точка на какой
+  /// версии, и откуда приходит лишний трафик.
+  static String appVersion = 'unknown';
+
+  /// User-Agent для API и для скачивания файлов из бакета — версия попадает
+  /// в стандартные access-логи без настройки сервера.
+  static String get userAgent =>
+      'SoundService/$appVersion (${Platform.operatingSystem})';
+
   /// [dio] — тестовый seam: позволяет подставить Dio с моком
   /// httpClientAdapter вместо реальной сети (см. test/services/api_service_test.dart).
   ApiService({Dio? dio}) : _dio = dio ?? Dio() {
@@ -88,7 +99,6 @@ class ApiService {
 
     // Настройка заголовков по умолчанию
     _dio.options.headers = {
-      'User-Agent': 'SoundService/1.0',
       'Accept': 'application/json',
       'Content-Type': 'application/json',
       'Cache-Control': 'no-cache, no-store, must-revalidate',
@@ -98,6 +108,13 @@ class ApiService {
 
     _dio.interceptors.add(
       InterceptorsWrapper(
+        // В interceptor, а не в options.headers конструктора: ApiService
+        // создаётся полями сервисов раньше, чем main() узнаёт версию.
+        onRequest: (options, handler) {
+          options.headers['User-Agent'] = userAgent;
+          options.headers['X-Player-Version'] = appVersion;
+          handler.next(options);
+        },
         onResponse: (response, handler) {
           _captureServerDate(response.headers.value('date'));
           handler.next(response);

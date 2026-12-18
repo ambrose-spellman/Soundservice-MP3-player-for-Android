@@ -8,6 +8,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' as foundation; // Добавляем этот импорт
 import '../models/playlist.dart';
 import '../models/cached_track.dart';
+import 'api_service.dart';
 
 const bool _cacheServiceLogsEnabled = false;
 
@@ -660,6 +661,7 @@ class CacheService {
         try {
           debugPrint('[CacheService] Скачиваем аудио для трека $trackId');
           final dio = Dio();
+          dio.options.headers['User-Agent'] = ApiService.userAgent;
           dio.options.connectTimeout = const Duration(seconds: 45);
           dio.options.receiveTimeout = const Duration(seconds: 120);
           dio.options.sendTimeout = const Duration(seconds: 45);
@@ -813,6 +815,7 @@ class CacheService {
 
             debugPrint('[CacheService] Скачиваем обложку для трека $trackId');
             final dio = Dio();
+            dio.options.headers['User-Agent'] = ApiService.userAgent;
             int? coverExpectedSize;
             await dio.download(
               coverUrl,

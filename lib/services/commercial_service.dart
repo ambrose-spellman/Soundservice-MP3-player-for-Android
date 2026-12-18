@@ -557,6 +557,7 @@ class CommercialService extends ChangeNotifier {
       if (await tempFile.exists()) await tempFile.delete();
 
       final dio = Dio();
+      dio.options.headers['User-Agent'] = ApiService.userAgent;
       await dio.download(
         track.url,
         tempPath,

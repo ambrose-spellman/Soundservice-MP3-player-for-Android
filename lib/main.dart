@@ -15,6 +15,8 @@ import 'widgets/splash_screen.dart';
 import 'widgets/loading_skeleton.dart';
 import 'services/log_service.dart';
 import 'services/cache_service.dart';
+import 'services/api_service.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 
 void main() {
   // ВАЖНО: Без этого перехвата необработанное исключение (в build() виджета
@@ -79,6 +81,14 @@ Future<void> _runApp() async {
       origPrint(message, wrapWidth: wrapWidth);
     };
   }
+
+  // Версия плеера уходит на сервер в каждом запросе (ApiService.appVersion).
+  try {
+    ApiService.appVersion = (await PackageInfo.fromPlatform()).version;
+  } catch (e) {
+    AppLogger.log('[main] PackageInfo error: $e');
+  }
+  AppLogger.log('[main] Player version ${ApiService.appVersion}');
 
   // Pre-warm SharedPreferences — на FORESEE SSD / eMMC первый вызов может
   // занимать секунды (path_provider → SHGetKnownFolderPath → файл на диске).
