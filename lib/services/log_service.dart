@@ -16,12 +16,28 @@ import '../utils/app_directories.dart';
 /// запись не останавливается никогда: части ротируются, а при превышении
 /// общего бюджета удаляются САМЫЕ СТАРЫЕ файлы — последние часы всегда на
 /// диске. Плюс периодический шум режется фильтром (см. shouldWrite).
+///
+/// Хранение (selectLogsToDelete): логи старше 7 дней удаляются; последние
+/// двое суток защищены — при нехватке места сначала уходят дни 3–7.
+/// ВАЖНО: раньше удаление по возрасту шло только при запуске, а точки
+/// работают неделями без перезапуска — теперь чистка идёт и при смене суток.
 class AppLogger {
   AppLogger._();
 
   static const int _maxPartBytes = 4 * 1024 * 1024; // 4 МБ на часть
-  static const int _maxTotalBytes = 40 * 1024 * 1024; // 40 МБ на все логи
-  static const int _keepDays = 3;
+  /// Потолок на все логи вместе.
+  static const int maxTotalBytes = 100 * 1024 * 1024;
+
+  /// Потолок на защищённые последние сутки: зацикливание или массовые
+  /// загрузки на свежей точке не должны забить диск TV-приставки.
+  static const int maxRecentBytes = 60 * 1024 * 1024;
+
+  /// Сегодня + 6 предыдущих дней.
+  static const int keepDays = 7;
+
+  /// Сегодня, вчера и позавчера: при любом времени суток это не меньше
+  /// 48 часов истории.
+  static const int protectedDays = 3;
 
   static String _logsDir = '';
   static File? _file;
@@ -146,7 +162,7 @@ class AppLogger {
         _logsDir = dir.path;
 
         await _openTodayFile();
-        _deleteOldLogs(); // в фоне, не ждём
+        _cleanupLogs();
         _initialized = true;
         lastInitError = null;
         return;
@@ -204,7 +220,7 @@ class AppLogger {
     // Если наступила новая дата — открываем новый файл
     if (_dayKeyOf(today) != _dayKey) {
       flush();
-      _openTodayFile();
+      _openTodayFile().then((_) => _cleanupLogs());
     }
 
     if (!shouldWrite(message, today)) return;
@@ -248,29 +264,93 @@ class AppLogger {
       '[continued from ${partFileName(_dayKey, next - 1)}]\n',
       mode: FileMode.append,
     );
-    _enforceTotalBudget();
+    _cleanupLogs();
   }
 
-  /// Удаляет самые старые лог-файлы, пока суммарный размер не впишется в
-  /// [_maxTotalBytes]. Текущий файл не трогает никогда.
-  static void _enforceTotalBudget() {
+  /// Удаляет файлы, которые выбрал [selectLogsToDelete]. Текущий файл не
+  /// трогает никогда.
+  static void _cleanupLogs() {
     try {
       final files = Directory(_logsDir)
           .listSync()
           .whereType<File>()
           .where((f) => _fileDateRe.hasMatch(f.path))
-          .toList()
-        ..sort((a, b) => a.path.compareTo(b.path)); // старые первыми
-      var total = files.fold<int>(0, (s, f) => s + f.lengthSync());
-      for (final f in files) {
-        if (total <= _maxTotalBytes) break;
-        if (f.path == _file?.path) continue;
-        final size = f.lengthSync();
-        f.deleteSync();
-        total -= size;
+          .toList();
+      final sizes = {for (final f in files) f.path: f.lengthSync()};
+      final doomed = selectLogsToDelete(
+        sizes: sizes,
+        now: DateTime.now(),
+        currentPath: _file?.path,
+      );
+      for (final path in doomed) {
+        try {
+          File(path).deleteSync();
+        } catch (_) {}
       }
     } catch (_) {}
   }
+
+  /// Какие лог-файлы удалить. Чистая логика — вынесена для тестов.
+  /// [sizes] — путь → размер; файлы с чужими именами не трогаются.
+  ///
+  /// 1. Старше [keepDays] дней — удаляются всегда.
+  /// 2. Пока всё вместе больше [maxTotalBytes] — удаляются самые старые из
+  ///    НЕзащищённых дней (последние [protectedDays] суток не трогаются).
+  /// 3. Если сами защищённые сутки больше [maxRecentBytes] — удаляются их
+  ///    самые старые части, кроме текущего файла.
+  static List<String> selectLogsToDelete({
+    required Map<String, int> sizes,
+    required DateTime now,
+    String? currentPath,
+    int keepDays = AppLogger.keepDays,
+    int protectedDays = AppLogger.protectedDays,
+    int maxTotalBytes = AppLogger.maxTotalBytes,
+    int maxRecentBytes = AppLogger.maxRecentBytes,
+  }) {
+    final today = DateTime(now.year, now.month, now.day);
+    final keepFrom = today.subtract(Duration(days: keepDays - 1));
+    final protectFrom = today.subtract(Duration(days: protectedDays - 1));
+
+    final doomed = <String>[];
+    final older = <String>[];
+    final recent = <String>[];
+    // Лексическая сортировка имён = хронология (см. partFileName).
+    final paths = sizes.keys.where((p) => _fileDateRe.hasMatch(p)).toList()
+      ..sort((a, b) => _baseName(a).compareTo(_baseName(b)));
+    for (final path in paths) {
+      final m = _fileDateRe.firstMatch(path)!;
+      final date = DateTime(int.parse(m.group(1)!), int.parse(m.group(2)!),
+          int.parse(m.group(3)!));
+      if (path == currentPath) {
+        recent.add(path);
+      } else if (date.isBefore(keepFrom)) {
+        doomed.add(path);
+      } else if (date.isBefore(protectFrom)) {
+        older.add(path);
+      } else {
+        recent.add(path);
+      }
+    }
+
+    int sum(List<String> l) => l.fold(0, (s, p) => s + sizes[p]!);
+    var recentTotal = sum(recent);
+    var total = recentTotal + sum(older);
+    for (final p in older) {
+      if (total <= maxTotalBytes) break;
+      doomed.add(p);
+      total -= sizes[p]!;
+    }
+    for (final p in recent) {
+      if (recentTotal <= maxRecentBytes) break;
+      if (p == currentPath) continue;
+      doomed.add(p);
+      recentTotal -= sizes[p]!;
+    }
+    return doomed;
+  }
+
+  static String _baseName(String path) =>
+      path.substring(path.lastIndexOf(RegExp(r'[\\/]')) + 1);
 
   /// Путь к папке логов — показываем в UI.
   static String get logsPath => _logsDir;
@@ -364,21 +444,6 @@ class AppLogger {
       }
     }
     return buf.toString();
-  }
-
-  static void _deleteOldLogs() async {
-    try {
-      final cutoff = DateTime.now().subtract(Duration(days: _keepDays));
-      final dir = Directory(_logsDir);
-      await for (final entity in dir.list()) {
-        if (entity is File) {
-          final stat = await entity.stat();
-          if (stat.modified.isBefore(cutoff)) {
-            await entity.delete().catchError((Object _) => entity);
-          }
-        }
-      }
-    } catch (_) {}
   }
 
   static String _pad(int v, [int width = 2]) => v.toString().padLeft(width, '0');
