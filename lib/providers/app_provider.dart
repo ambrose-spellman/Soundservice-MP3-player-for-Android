@@ -480,12 +480,16 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
           '[AppProvider] Updated current playlist to: ${newActivePlaylist.name}',
         );
       }
-      // Если плейлисты были пустыми ИЛИ не было активных по расписанию — перезапускаем воспроизведение
-      // Это покрывает случай утреннего запуска: плейлисты есть, но ни один не был активен до начала расписания
-      if ((wasEmpty || wasNoActivePlaylists) && megaPlaylistTracks.isNotEmpty) {
-        debugPrint('[AppProvider] Playlists became active (wasEmpty=$wasEmpty, wasNoActive=$wasNoActivePlaylists) — restarting audio');
-        unawaited(_restartAudioAfterEmpty(megaPlaylistTracks));
-      }
+      // ВАЖНО: здесь больше НЕ запускаем воспроизведение. Старт после
+      // "не было активных по расписанию / плейлисты были пустыми" делает
+      // только ScheduleService._reconcileQueue() (canAutoStart). Раньше тут
+      // был второй старт (_restartAudioAfterEmpty → setPlaylist → forceReinit),
+      // и с 1.4.29 они срабатывали одновременно: forceReinit деинитил движок
+      // прямо под play() из очереди, и плеер молча вставал на весь день
+      // (логи 19.12 и 20.12, 09:40 — playing=false track=... до ручного перезапуска).
+      debugPrint(
+        '[AppProvider] Playlists became active (wasEmpty=$wasEmpty, wasNoActive=$wasNoActivePlaylists) — start is handled by ScheduleService queue',
+      );
     } else if (!hasActivePlaylists && _playlists.isNotEmpty && !_isInitialLoading) {
       // Если есть плейлисты с сервера, но нет активных - это нормально.
       // Guard !_isInitialLoading: во время инициализации currentActivePlaylist ещё null,
@@ -1641,49 +1645,6 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       );
     } finally {
       _trackInitCompleter = null;
-    }
-  }
-
-  /// Перезапускает воспроизведение после того как плейлисты были полностью удалены и добавлены заново.
-  Future<void> _restartAudioAfterEmpty(List<Track> megaPlaylistTracks) async {
-    try {
-      // Если трек уже играет — не прерываем его. Это случается на границе расписания:
-      // окно [T-30, T] заканчивается → кратковременно «нет активных», затем сразу
-      // начинается следующее окно [T, T+30] — но трек всё это время шёл непрерывно.
-      if (_scheduleService.audioService.playing) {
-        debugPrint('[AppProvider] _restartAudioAfterEmpty: трек уже играет — пропускаем перезапуск');
-        notifyListeners();
-        return;
-      }
-
-      final megaPlaylist = Playlist(
-        id: -1,
-        name: 'Mega Playlist',
-        startTime: '00:00',
-        endTime: '23:59',
-        days: [1, 2, 3, 4, 5, 6, 7],
-        startDate: '',
-        endDate: '',
-        tracks: megaPlaylistTracks,
-      );
-      _currentPlaylist = megaPlaylist;
-      await _scheduleService.audioService.setPlaylist(
-        megaPlaylist,
-        isInitialization: true,
-        useExistingShuffle: true,
-      );
-      // Ждём инициализации трека
-      await _waitForTrackInitialization();
-      if (_scheduleService.audioService.currentTrack != null) {
-        // Сбрасываем isPausedByUser: переход "нет расписания → активно" —
-        // это системное событие, старая пауза пользователя относилась к другому контексту
-        _scheduleService.audioService.clearPausedByUser();
-        await _scheduleService.audioService.play();
-        debugPrint('[AppProvider] Audio restarted after playlists restored');
-      }
-      notifyListeners();
-    } catch (e) {
-      debugPrint('[AppProvider] Error restarting audio after empty: $e');
     }
   }
 

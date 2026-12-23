@@ -1737,6 +1737,7 @@ class ScheduleService extends ChangeNotifier {
 
     _playlistCheckTimer = Timer.periodic(const Duration(minutes: 1), (timer) {
       _logHeartbeat();
+      _checkStalledPlayback();
       _checkAndUpdatePlaylists();
     });
 
@@ -1744,6 +1745,76 @@ class ScheduleService extends ChangeNotifier {
     Timer(const Duration(seconds: 5), () {
       _checkAndUpdatePlaylists();
     });
+  }
+
+  /// Сколько подряд минутных тиков плеер "молчит без причины".
+  int _stalledTicks = 0;
+
+  /// Сколько тиков подряд считаем зависанием (1–2 минуты тишины).
+  static const int stalledTicksBeforeRecovery = 2;
+
+  /// "Плеер должен играть, но молчит": трек выбран, есть активные плейлисты,
+  /// а движок не играет и нет ни одной законной причины (пауза пользователя,
+  /// реклама, навигация). Именно так выглядело зависание 19.12/20.12 в 09:40
+  /// (playing=false track=... userPause=false active=4 час подряд).
+  static bool isPlaybackStalled({
+    required bool playing,
+    required bool hasCurrentTrack,
+    required bool pausedByUser,
+    required bool playingCommercial,
+    required bool navigating,
+    required int activePlaylists,
+  }) =>
+      !playing &&
+      hasCurrentTrack &&
+      !pausedByUser &&
+      !playingCommercial &&
+      !navigating &&
+      activePlaylists > 0;
+
+  /// Сторож от "тихих" зависаний: какую бы гонку мы ни пропустили, плеер
+  /// не должен молчать весь день до ручного перезапуска.
+  void _checkStalledPlayback() {
+    try {
+      final a = _audioService;
+      final stalled = isPlaybackStalled(
+        playing: a.playing,
+        hasCurrentTrack: a.currentTrack != null,
+        pausedByUser: a.isPausedByUser,
+        playingCommercial: a.isPlayingCommercial,
+        navigating: a.state.isNavigating,
+        activePlaylists: getAllActivePlaylists().length,
+      );
+      // Старт приложения и смена плейлиста сами управляют плеером — не мешаем.
+      if (!stalled || suppressAutoStartOnInit || _isSwitchingPlaylist) {
+        _stalledTicks = 0;
+        return;
+      }
+      _stalledTicks++;
+      if (_stalledTicks < stalledTicksBeforeRecovery || _autoStartInFlight) {
+        return;
+      }
+      _stalledTicks = 0;
+      debugPrint(
+        '[ScheduleService] ⚠️ STALL: active playlists, track=${a.currentTrack?.id}, '
+        'not playing and not paused for ~$stalledTicksBeforeRecovery min — restarting playback',
+      );
+      _autoStartInFlight = true;
+      unawaited(() async {
+        try {
+          await a.stop();
+          // timeout: если play() снова повиснет, не блокируем следующую попытку
+          // сторожа навсегда флагом _autoStartInFlight.
+          await a.play().timeout(const Duration(seconds: 30));
+        } catch (e) {
+          debugPrint('[ScheduleService] STALL recovery error: $e');
+        } finally {
+          _autoStartInFlight = false;
+        }
+      }());
+    } catch (e) {
+      debugPrint('[ScheduleService] STALL check error: $e');
+    }
   }
 
   /// Одна строка состояния плеера в минуту — "чёрный ящик" для редких
