@@ -158,6 +158,43 @@ class ScheduleService extends ChangeNotifier {
   // видит "текущего нет, буфер не пуст" и вызывает второй play(), который
   // вытаскивает из очереди ДРУГОЙ трек. Один auto-start за раз.
   bool _autoStartInFlight = false;
+  Future<void>? _autoStartFuture;
+  int _autoStartGen = 0;
+
+  /// Единственная точка запуска воспроизведения "само" (очередь и сторож):
+  /// ставит флаг, ограничивает попытку 30 с и снимает флаг только своей
+  /// попыткой — иначе зависший старый play(), завершившись позже, сбросил бы
+  /// флаг уже идущего восстановления сторожа.
+  void _launchAutoStart(String tag, Future<void> Function() action) {
+    final gen = ++_autoStartGen;
+    _autoStartInFlight = true;
+    final f = action()
+        .timeout(const Duration(seconds: 30))
+        .catchError((Object e) {
+      debugPrint('[ScheduleService] $tag error: $e');
+    }).whenComplete(() {
+      if (gen != _autoStartGen) return;
+      _autoStartInFlight = false;
+      _autoStartFuture = null;
+    });
+    _autoStartFuture = f;
+  }
+
+  /// Ждёт завершения auto-start из очереди, прежде чем кто-то другой
+  /// трогает плеер (clearAllTracks/setPlaylist → forceReinit). Лог 29.12
+  /// 09:30: очередь запустила трек, через 0,7 с путь "Active playlists
+  /// detected without initialized player" стёр его и деинитил движок прямо
+  /// под play() — плеер молчал до ручного перезапуска.
+  Future<void> _waitForQueueAutoStart() async {
+    final f = _autoStartFuture;
+    if (!_autoStartInFlight || f == null) return;
+    debugPrint(
+      '[ScheduleService] Waiting for in-flight queue auto-start before touching the player',
+    );
+    try {
+      await f.timeout(const Duration(seconds: 15));
+    } catch (_) {}
+  }
 
   // Отслеживание состояния интернета
   bool _isOnline = true;
@@ -234,10 +271,7 @@ class ScheduleService extends ChangeNotifier {
       debugPrint(
         '[ScheduleService] Queue can auto-start (was stopped, active playlist now available) — resuming',
       );
-      _autoStartInFlight = true;
-      unawaited(
-        _audioService.play().whenComplete(() => _autoStartInFlight = false),
-      );
+      _launchAutoStart('Queue auto-start', _audioService.play);
     } else if (result.canAutoStart &&
         (suppressAutoStartOnInit || _isSwitchingPlaylist)) {
       debugPrint(
@@ -1589,6 +1623,12 @@ class ScheduleService extends ChangeNotifier {
           _startScheduleTimer();
           _startPlaylistCheckTimer();
           _startServerTimeSyncTimer();
+          // Сюда попадаем и при медленной сети (таймаут 10 с), а не только
+          // офлайн. Без фоновой предзагрузки неактивные сейчас плейлисты не
+          // докачивались до перезапуска. Без сети загрузки просто не пройдут.
+          preloadAllPlaylists().catchError((e) {
+            debugPrint('[ScheduleService] Error in background preload (fallback): $e');
+          });
           _isInitializing = true;
         }
         return _playlists.isNotEmpty;
@@ -1696,8 +1736,15 @@ class ScheduleService extends ChangeNotifier {
         // Обновляем список активных плейлистов в AudioPlayerService
         _audioService.updateActivePlaylists([activePlaylist]);
 
-        // Проверяем готовность и запускаем загрузку если нужно
-        await _checkPlaylistReadiness(activePlaylist);
+        // Проверяем готовность и запускаем загрузку если нужно.
+        // ВАЖНО: НЕ ждём — внутри прогрессивная загрузка 5 треков. initialize()
+        // ждёт этот метод с таймаутом 10 с: после сброса кэша загрузка не
+        // успевала, initialize падал в "офлайн-режим" из кэша, где фоновая
+        // загрузка остальных плейлистов не запускается (лог 29.12 10:39 —
+        // скачаны 5 треков одного плейлиста, остальные только после перезапуска).
+        unawaited(_checkPlaylistReadiness(activePlaylist).catchError((Object e) {
+          debugPrint('[ScheduleService] Playlist readiness check error: $e');
+        }));
 
         // Уведомляем UI об обновлении
         notifyListeners();
@@ -1757,6 +1804,51 @@ class ScheduleService extends ChangeNotifier {
   /// а движок не играет и нет ни одной законной причины (пауза пользователя,
   /// реклама, навигация). Именно так выглядело зависание 19.12/20.12 в 09:40
   /// (playing=false track=... userPause=false active=4 час подряд).
+  /// Сверяет закэшированный перемешанный список треков плейлиста с его
+  /// текущим составом. Возвращает null, если состав не изменился.
+  ///
+  /// ВАЖНО: кэш _playlistShuffledTracks чистится только при старте/выходе.
+  /// Когда на сервере в плейлист добавляли треки, поиск недокачанных шёл по
+  /// старому списку и новых не видел: лог 28.12 00:02–09:30 — "4/41 tracks
+  /// not yet cached" и тут же "No undownloaded tracks found", 4 трека
+  /// скачались только после перезапуска. Порядок оставшихся треков и их
+  /// localPath сохраняем, новые добавляем в конец в случайном порядке,
+  /// удалённые с сервера убираем.
+  static List<Track>? syncShuffledTracks(
+    List<Track> cached,
+    List<Track> current,
+  ) {
+    final currentIds = current.map((t) => t.id).toSet();
+    final cachedIds = cached.map((t) => t.id).toSet();
+    if (cachedIds.length == currentIds.length &&
+        cachedIds.containsAll(currentIds)) {
+      return null;
+    }
+    final kept = cached.where((t) => currentIds.contains(t.id)).toList();
+    final added = current.where((t) => !cachedIds.contains(t.id)).toList()
+      ..shuffle();
+    return [...kept, ...added];
+  }
+
+  /// Перемешанный список треков плейлиста для загрузки, синхронный с его
+  /// текущим составом (см. [syncShuffledTracks]).
+  List<Track> _shuffledTracksFor(Playlist playlist) {
+    final cached = _playlistShuffledTracks[playlist.id];
+    if (cached == null || cached.isEmpty) {
+      final fresh = List<Track>.from(playlist.tracks)..shuffle();
+      _playlistShuffledTracks[playlist.id] = fresh;
+      return fresh;
+    }
+    final synced = syncShuffledTracks(cached, playlist.tracks);
+    if (synced == null) return cached;
+    debugPrint(
+      '[ScheduleService] Playlist ${playlist.id} composition changed '
+      '(${cached.length} → ${synced.length} tracks), shuffle list refreshed',
+    );
+    _playlistShuffledTracks[playlist.id] = synced;
+    return synced;
+  }
+
   static bool isPlaybackStalled({
     required bool playing,
     required bool hasCurrentTrack,
@@ -1791,6 +1883,9 @@ class ScheduleService extends ChangeNotifier {
         return;
       }
       _stalledTicks++;
+      // Идущий старт ждём: он сам снимет флаг максимум через 30 с (таймаут в
+      // _launchAutoStart). 29.12 play() так и не вернулся, и без таймаута
+      // сторож час ждал его вместо восстановления.
       if (_stalledTicks < stalledTicksBeforeRecovery || _autoStartInFlight) {
         return;
       }
@@ -1799,19 +1894,10 @@ class ScheduleService extends ChangeNotifier {
         '[ScheduleService] ⚠️ STALL: active playlists, track=${a.currentTrack?.id}, '
         'not playing and not paused for ~$stalledTicksBeforeRecovery min — restarting playback',
       );
-      _autoStartInFlight = true;
-      unawaited(() async {
-        try {
-          await a.stop();
-          // timeout: если play() снова повиснет, не блокируем следующую попытку
-          // сторожа навсегда флагом _autoStartInFlight.
-          await a.play().timeout(const Duration(seconds: 30));
-        } catch (e) {
-          debugPrint('[ScheduleService] STALL recovery error: $e');
-        } finally {
-          _autoStartInFlight = false;
-        }
-      }());
+      _launchAutoStart('STALL recovery', () async {
+        await a.stop();
+        await a.play();
+      });
     } catch (e) {
       debugPrint('[ScheduleService] STALL check error: $e');
     }
@@ -2486,13 +2572,19 @@ class ScheduleService extends ChangeNotifier {
               );
 
               // ВАЖНО: Всегда полностью очищаем мегаплейлист и треки в аудиосервисе
-              // перед созданием нового, чтобы гарантировать чистый старт с первого трека
+              // перед созданием нового, чтобы гарантировать чистый старт с первого трека.
+              // Но если очередь уже запускает/играет трек — треки плеера НЕ трогаем:
+              // clearAllTracks под идущим play() и есть зависание 29.12 (см.
+              // _waitForQueueAutoStart). Ниже isPlayerActive уведёт в безопасное
+              // обновление без setPlaylist.
+              await _waitForQueueAutoStart();
               _megaPlaylistTracks.clear();
-              // Полностью очищаем треки в аудиосервисе, чтобы начать с нуля
-              _audioService.clearAllTracks();
+              final playerIdle =
+                  !_audioService.playing && _audioService.currentTrack == null;
+              if (playerIdle) _audioService.clearAllTracks();
 
               debugPrint(
-                '[ScheduleService] Cleared all tracks, creating fresh mega playlist from scratch',
+                '[ScheduleService] ${playerIdle ? 'Cleared all tracks' : 'Player busy, tracks kept'}, creating fresh mega playlist from scratch',
               );
 
               await _createMegaPlaylist();
@@ -2510,6 +2602,11 @@ class ScheduleService extends ChangeNotifier {
                   endDate: '',
                   tracks: _megaPlaylistTracks,
                 );
+
+                // _createMegaPlaylist() выше зовёт _reconcileQueue() — очередь
+                // могла как раз сейчас начать auto-start. Дожидаемся его, иначе
+                // setPlaylist ниже деинитит движок под ним.
+                await _waitForQueueAutoStart();
 
                 // ВАЖНО: Проверяем, активен ли плеер (играет или есть текущий трек)
                 // Если активен, используем безопасное обновление вместо setPlaylist
@@ -4393,11 +4490,7 @@ class ScheduleService extends ChangeNotifier {
     if (_isDisposed || _isDownloadPaused) return false;
     if (playlist.tracks.isEmpty) return false;
 
-    var shuffledTracks = _playlistShuffledTracks[playlist.id];
-    if (shuffledTracks == null) {
-      shuffledTracks = List<Track>.from(playlist.tracks)..shuffle();
-      _playlistShuffledTracks[playlist.id] = shuffledTracks;
-    }
+    final shuffledTracks = _shuffledTracksFor(playlist);
 
     await _updatePlaylistDownloadProgress(playlist.id);
     final alreadyDownloaded = _playlistDownloadedCount[playlist.id] ?? 0;
@@ -4775,36 +4868,26 @@ class ScheduleService extends ChangeNotifier {
       return;
     }
 
-    // Инициализируем shuffledTracks, если они еще не инициализированы
-    var shuffledTracks = _playlistShuffledTracks[playlistId];
-    if (shuffledTracks == null || shuffledTracks.isEmpty) {
-      // Находим плейлист и инициализируем его треки
-      final playlist = _playlists.firstWhere(
-        (p) => p.id == playlistId,
-        orElse: () => Playlist(
-          id: -1,
-          name: '',
-          startTime: '',
-          endTime: '',
-          days: [],
-          startDate: '',
-          endDate: '',
-          tracks: [],
-        ),
+    final playlist = _playlists.firstWhere(
+      (p) => p.id == playlistId,
+      orElse: () => Playlist(
+        id: -1,
+        name: '',
+        startTime: '',
+        endTime: '',
+        days: [],
+        startDate: '',
+        endDate: '',
+        tracks: [],
+      ),
+    );
+    if (playlist.id == -1) {
+      debugPrint(
+        '[ScheduleService] Playlist $playlistId not found, cannot download',
       );
-
-      if (playlist.id == -1) {
-        debugPrint(
-          '[ScheduleService] Playlist $playlistId not found, cannot download',
-        );
-        return;
-      }
-
-      // Инициализируем перемешанные треки
-      shuffledTracks = List<Track>.from(playlist.tracks);
-      shuffledTracks.shuffle();
-      _playlistShuffledTracks[playlistId] = shuffledTracks;
+      return;
     }
+    final shuffledTracks = _shuffledTracksFor(playlist);
 
     // Плейлист добрал свою долю лимита кэша — новых загрузок не будет,
     // не перебираем сотни треков впустую на каждый сыгранный.

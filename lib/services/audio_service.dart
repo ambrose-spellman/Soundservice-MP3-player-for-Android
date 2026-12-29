@@ -1490,8 +1490,13 @@ class AudioPlayerService {
       timer,
     ) async {
       if (_currentPlaylist != null) {
-        // Проверяем интернет перед обновлением
-        if (await _isOnline()) {
+        // Проверяем интернет перед обновлением.
+        // ВАЖНО: берём состояние сети ScheduleService (getIsOnline), а не сырой
+        // Connectivity: на мини-ПК он стабильно отдавал "нет сети" при рабочем
+        // интернете — лог 28.12, "Нет интернета, пропускаем обновление треков"
+        // каждые 10 минут весь день, обновление треков не выполнялось ни разу.
+        final online = getIsOnline != null ? getIsOnline!() : await _isOnline();
+        if (online) {
           await refreshDownloadedTracks();
         } else {
           debugPrint(
